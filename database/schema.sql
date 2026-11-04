@@ -1,0 +1,562 @@
+-- AxomKart SQLite schema v1.0-CANDIDATE (extends the tested v0_2; NOT frozen until the owner approves and the V3.5.27 audit passes)
+-- Names kept from v0_2 (bills, bill_lines, items) so the existing triggers and their tests stay valid.
+-- Conventions
+--   money    = INTEGER paise (Rs 1 = 100)          qty = INTEGER thousandths (1.5 kg = 1500)
+--   dates    = ISO text 'YYYY-MM-DD'; timestamps = 'YYYY-MM-DD HH:MM:SS' (local, IST)
+--   rates    = INTEGER basis points (5% = 500)
+--   Posted records are immutable. Corrections = returns / reversing journal entries.
+--   Documents use open->posted (bills, returns, journal) or draft->posted (purchases);
+--   posting runs the balance/total checks inside the database itself.
+PRAGMA foreign_keys = ON;
+PRAGMA journal_mode = WAL;
+
+-- ---------- Settings / users ----------
+CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT);
+INSERT INTO settings(key,value) VALUES
+ ('shop_name','AxomKart'),('shop_gst_state_code','18'),('tax_mode_default','inclusive'),
+ ('round_bills_to_rupee','Yes'),('round_noncash_too','Yes'),
+ ('max_negative_milli','5000'),            -- negative stock allowed ONLY with manager override (0 = never)
+ ('cash_variance_pin_threshold','5000'),  -- Rs 50
+ ('require_pin_returns','Yes'),('require_pin_stock_adj','Yes'),
+ ('period_locked_through',''),            -- blank = all open
+ ('next_invoice_no','1001'),
+ ('upi_id',''),('default_payment_mode','cash'),('loyalty_paise_per_point','10000'),('loyalty_point_value_paise','100'),
+ ('shop_tagline',''),('shop_address',''),('shop_phone',''),('shop_email',''),('shop_gstin',''),('shop_fssai',''),
+ ('alert_email',''),('whatsapp_country_code','91'),('currency','INR');
+
+CREATE TABLE users (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE,
+  role TEXT NOT NULL CHECK (role IN ('owner','manager','cashier','viewer')),
+  pin_hash TEXT,                              -- never store the PIN in plain text
+  active INTEGER NOT NULL DEFAULT 1
+);
+
+-- ---------- Master data ----------
+CREATE TABLE suppliers (
+  id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE,         -- SUP001
+  name TEXT NOT NULL, phone TEXT, gstin TEXT, address TEXT, state_code TEXT,
+  opening_balance INTEGER NOT NULL DEFAULT 0,                 -- + = we owe them
+  active INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE customers (
+  id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE,         -- C001
+  name TEXT NOT NULL, phone TEXT, gstin TEXT, address TEXT,
+  opening_balance INTEGER NOT NULL DEFAULT 0,                 -- + = they owe us
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT, notes TEXT                                 -- workbook Customers: Created On, Notes
+);
+CREATE TABLE items (
+  id INTEGER PRIMARY KEY, sku TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
+  category TEXT, brand TEXT, unit TEXT NOT NULL,              -- Bag, Bottle, Pack, kg ...
+  allow_fraction INTEGER NOT NULL DEFAULT 0,                  -- 1 for loose/weight items
+  cost_price INTEGER NOT NULL DEFAULT 0,                      -- master purchase price (workbook costing basis)
+  sell_price INTEGER NOT NULL CHECK (sell_price >= 0),
+  gst_rate_bp INTEGER NOT NULL DEFAULT 0, hsn TEXT,
+  reorder_level_milli INTEGER NOT NULL DEFAULT 0,
+  default_supplier_id INTEGER REFERENCES suppliers(id),
+  track_expiry INTEGER NOT NULL DEFAULT 0,
+  base_item_id INTEGER REFERENCES items(id),                  -- Product_Master col O: this SKU is a pack of that base SKU
+  base_units_milli INTEGER,                                   -- col P: base units in 1 pack (x1000); stock is kept on the base item
+  active INTEGER NOT NULL DEFAULT 1,
+  CHECK ((base_item_id IS NULL) = (base_units_milli IS NULL)),
+  CHECK (base_item_id IS NULL OR (base_units_milli > 0 AND base_item_id <> id))
+);
+CREATE TABLE item_barcodes (barcode TEXT PRIMARY KEY, item_id INTEGER NOT NULL REFERENCES items(id));
+CREATE TABLE item_batches (                                    -- Expiry_Tracking
+  id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL REFERENCES items(id),
+  batch_no TEXT NOT NULL, expiry_date TEXT, supplier_id INTEGER REFERENCES suppliers(id),
+  UNIQUE (item_id, batch_no)
+);
+
+-- ---------- Chart of accounts ----------
+CREATE TABLE accounts (
+  id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
+  type TEXT NOT NULL CHECK (type IN ('Asset','Liability','Equity','Income','Expense'))
+);
+INSERT INTO accounts(code,name,type) VALUES
+ ('1000','Cash','Asset'),('1010','Bank/UPI','Asset'),('1100','Inventory','Asset'),
+ ('1200','Customer Receivables','Asset'),('1201','Input CGST','Asset'),('1202','Input SGST','Asset'),('1203','Input IGST','Asset'),
+ ('2000','Supplier Payables','Liability'),('2100','Output CGST','Liability'),('2101','Output SGST','Liability'),
+ ('2102','Output IGST','Liability'),('2200','GST Payable (after set-off)','Liability'),
+ ('3000','Owner Capital','Equity'),('3100','Retained Earnings','Equity'),('9990','Opening Balance Suspense','Equity'),
+ ('4000','Sales','Income'),('4100','Sales Returns','Income'),('4900','Bill Round-Off','Income'),
+ ('5000','Purchases/COGS','Expense'),('5100','Rent','Expense'),('5200','Electricity','Expense'),
+ ('5300','Salary/Wages','Expense'),('5400','Transport','Expense'),('5500','Other Expenses','Expense'),
+ ('5600','Stock Adjustment / Shrinkage','Expense');
+
+-- ---------- Sales ----------
+CREATE TABLE bills (
+  id INTEGER PRIMARY KEY, invoice_no TEXT NOT NULL UNIQUE,
+  device_bill_id TEXT UNIQUE,                                  -- mobile/offline idempotency key
+  bill_at TEXT NOT NULL, customer_id INTEGER REFERENCES customers(id),
+  cashier_id INTEGER NOT NULL REFERENCES users(id),
+  tax_mode TEXT NOT NULL CHECK (tax_mode IN ('inclusive','exclusive')),
+  taxable INTEGER NOT NULL, cgst INTEGER NOT NULL DEFAULT 0, sgst INTEGER NOT NULL DEFAULT 0, igst INTEGER NOT NULL DEFAULT 0,
+  round_off INTEGER NOT NULL DEFAULT 0, net_total INTEGER NOT NULL, credit_due INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','posted')),
+  CHECK (net_total = taxable + cgst + sgst + igst + round_off),
+  CHECK (credit_due >= 0 AND (credit_due = 0 OR customer_id IS NOT NULL))   -- credit needs a customer
+);
+CREATE TABLE bill_lines (
+  id INTEGER PRIMARY KEY, bill_id INTEGER NOT NULL REFERENCES bills(id), line_no INTEGER NOT NULL,
+  item_id INTEGER NOT NULL REFERENCES items(id), barcode TEXT, product TEXT NOT NULL, hsn TEXT,
+  batch_id INTEGER REFERENCES item_batches(id),
+  qty_milli INTEGER NOT NULL CHECK (qty_milli > 0), unit_price INTEGER NOT NULL, discount INTEGER NOT NULL DEFAULT 0 CHECK (discount >= 0),   -- total discount on the line (manual + offer), paise
+  offer_id INTEGER REFERENCES offers(id), offer_discount INTEGER NOT NULL DEFAULT 0 CHECK (offer_discount >= 0),   -- the offer part of discount
+  taxable INTEGER NOT NULL, gst_rate_bp INTEGER NOT NULL,
+  cgst INTEGER NOT NULL DEFAULT 0, sgst INTEGER NOT NULL DEFAULT 0, igst INTEGER NOT NULL DEFAULT 0,
+  line_total INTEGER NOT NULL, unit_cost INTEGER NOT NULL, cogs INTEGER NOT NULL,   -- cost snapshot at sale
+  UNIQUE (bill_id, line_no), CHECK (line_total = taxable + cgst + sgst + igst),
+  CHECK (offer_discount = 0 OR (offer_id IS NOT NULL AND offer_discount = discount))   -- an offer REPLACES a smaller manual discount; no stacking (V3.5.27)
+);
+CREATE TABLE payments (
+  id INTEGER PRIMARY KEY, bill_id INTEGER NOT NULL REFERENCES bills(id),
+  mode TEXT NOT NULL CHECK (mode IN ('cash','upi','card','credit','other')),
+  amount INTEGER NOT NULL CHECK (amount > 0), ref TEXT,
+  tendered INTEGER,                                   -- cash handed over; change = tendered - amount (cash rows only)
+  CHECK (tendered IS NULL OR (mode = 'cash' AND tendered >= amount))
+);
+
+CREATE TABLE sales_returns (
+  id INTEGER PRIMARY KEY, return_no TEXT NOT NULL UNIQUE, return_at TEXT NOT NULL,
+  bill_id INTEGER NOT NULL REFERENCES bills(id), customer_id INTEGER REFERENCES customers(id),
+  refund_mode TEXT NOT NULL CHECK (refund_mode IN ('cash','upi','card','credit_adjust')),
+  refund_amount INTEGER NOT NULL, taxable INTEGER NOT NULL,
+  cgst INTEGER NOT NULL DEFAULT 0, sgst INTEGER NOT NULL DEFAULT 0, igst INTEGER NOT NULL DEFAULT 0, cogs INTEGER NOT NULL DEFAULT 0,
+  reason TEXT, cashier_id INTEGER NOT NULL REFERENCES users(id), approved_by INTEGER REFERENCES users(id),
+  loyalty_points_reversed INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','posted')),
+  CHECK (refund_amount = taxable + cgst + sgst + igst)
+);
+CREATE TABLE sales_return_lines (
+  id INTEGER PRIMARY KEY, return_id INTEGER NOT NULL REFERENCES sales_returns(id),
+  bill_line_id INTEGER NOT NULL REFERENCES bill_lines(id), item_id INTEGER NOT NULL REFERENCES items(id),
+  qty_milli INTEGER NOT NULL CHECK (qty_milli > 0), taxable INTEGER NOT NULL,
+  cgst INTEGER NOT NULL DEFAULT 0, sgst INTEGER NOT NULL DEFAULT 0, igst INTEGER NOT NULL DEFAULT 0, cogs INTEGER NOT NULL DEFAULT 0
+);
+
+-- ---------- Purchases (staging folded in: status 'draft' = Purchase_Staging PENDING_REVIEW) ----------
+CREATE TABLE purchases (
+  id INTEGER PRIMARY KEY, supplier_id INTEGER NOT NULL REFERENCES suppliers(id),
+  bill_no TEXT NOT NULL, bill_date TEXT NOT NULL,
+  supply_type TEXT NOT NULL CHECK (supply_type IN ('intra','inter')),   -- intra = CGST+SGST, inter = IGST
+  payment_mode TEXT NOT NULL CHECK (payment_mode IN ('cash','upi','card','bank','credit')),
+  taxable INTEGER NOT NULL DEFAULT 0, cgst INTEGER NOT NULL DEFAULT 0, sgst INTEGER NOT NULL DEFAULT 0, igst INTEGER NOT NULL DEFAULT 0,
+  total INTEGER NOT NULL DEFAULT 0,
+  source TEXT NOT NULL DEFAULT 'manual' CHECK (source IN ('manual','ocr')),
+  source_file TEXT, match_confidence INTEGER, staging_json TEXT,          -- raw OCR extract
+  reviewed_by INTEGER REFERENCES users(id), reviewed_at TEXT,
+  status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','posted')),
+  UNIQUE (supplier_id, bill_no),                                          -- duplicate-bill protection
+  CHECK (total = taxable + cgst + sgst + igst)
+);
+CREATE TABLE purchase_lines (
+  id INTEGER PRIMARY KEY, purchase_id INTEGER NOT NULL REFERENCES purchases(id),
+  item_id INTEGER NOT NULL REFERENCES items(id), barcode TEXT, hsn TEXT,
+  qty_milli INTEGER NOT NULL CHECK (qty_milli > 0), unit_cost INTEGER NOT NULL, gst_rate_bp INTEGER NOT NULL DEFAULT 0,
+  taxable INTEGER NOT NULL, cgst INTEGER NOT NULL DEFAULT 0, sgst INTEGER NOT NULL DEFAULT 0, igst INTEGER NOT NULL DEFAULT 0,
+  line_total INTEGER NOT NULL, batch_no TEXT, expiry_date TEXT,
+  CHECK (line_total = taxable + cgst + sgst + igst)
+);
+CREATE TABLE purchase_returns (
+  id INTEGER PRIMARY KEY, return_no TEXT NOT NULL UNIQUE, return_at TEXT NOT NULL,
+  purchase_id INTEGER NOT NULL REFERENCES purchases(id), supplier_id INTEGER NOT NULL REFERENCES suppliers(id),
+  settlement_mode TEXT NOT NULL CHECK (settlement_mode IN ('cash','upi','bank','credit_adjust')),
+  taxable INTEGER NOT NULL, cgst INTEGER NOT NULL DEFAULT 0, sgst INTEGER NOT NULL DEFAULT 0, igst INTEGER NOT NULL DEFAULT 0,
+  total INTEGER NOT NULL, reason TEXT, cashier_id INTEGER NOT NULL REFERENCES users(id),
+  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','posted')),
+  CHECK (total = taxable + cgst + sgst + igst)
+);
+CREATE TABLE purchase_return_lines (
+  id INTEGER PRIMARY KEY, return_id INTEGER NOT NULL REFERENCES purchase_returns(id),
+  purchase_line_id INTEGER NOT NULL REFERENCES purchase_lines(id), item_id INTEGER NOT NULL REFERENCES items(id),
+  qty_milli INTEGER NOT NULL CHECK (qty_milli > 0), taxable INTEGER NOT NULL,
+  cgst INTEGER NOT NULL DEFAULT 0, sgst INTEGER NOT NULL DEFAULT 0, igst INTEGER NOT NULL DEFAULT 0
+);
+
+-- ---------- Money in / out ----------
+CREATE TABLE customer_receipts (                                -- Customer_Payments (khata)
+  id INTEGER PRIMARY KEY, receipt_no TEXT NOT NULL UNIQUE, received_at TEXT NOT NULL,
+  customer_id INTEGER NOT NULL REFERENCES customers(id), amount INTEGER NOT NULL CHECK (amount > 0),
+  mode TEXT NOT NULL CHECK (mode IN ('cash','upi','card','bank')), notes TEXT, cashier_id INTEGER NOT NULL REFERENCES users(id)
+);
+CREATE TABLE supplier_payments (
+  id INTEGER PRIMARY KEY, payment_no TEXT NOT NULL UNIQUE, paid_at TEXT NOT NULL,
+  supplier_id INTEGER NOT NULL REFERENCES suppliers(id), amount INTEGER NOT NULL CHECK (amount > 0),
+  mode TEXT NOT NULL CHECK (mode IN ('cash','upi','card','bank')), notes TEXT, cashier_id INTEGER NOT NULL REFERENCES users(id)
+);
+CREATE TABLE expenses (
+  id INTEGER PRIMARY KEY, expense_no TEXT NOT NULL UNIQUE, expense_date TEXT NOT NULL,
+  account_id INTEGER NOT NULL REFERENCES accounts(id), description TEXT,
+  amount INTEGER NOT NULL CHECK (amount > 0), mode TEXT NOT NULL CHECK (mode IN ('cash','upi','card','bank')), notes TEXT
+);
+
+-- ---------- Stock ledger (on-hand is ALWAYS derived) ----------
+CREATE TABLE stock_movements (
+  id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL REFERENCES items(id), batch_id INTEGER REFERENCES item_batches(id),
+  moved_at TEXT NOT NULL, qty_change_milli INTEGER NOT NULL CHECK (qty_change_milli <> 0),
+  reason TEXT NOT NULL CHECK (reason IN ('opening','purchase','purchase_return','sale','sale_return','adjustment','wastage')),
+  ref_table TEXT, ref_id INTEGER, adjustment_reason TEXT,
+  user_id INTEGER REFERENCES users(id), override_by INTEGER REFERENCES users(id)   -- manager override for negative stock
+);
+CREATE INDEX idx_stock_item ON stock_movements(item_id);
+
+CREATE TABLE loyalty_ledger (
+  id INTEGER PRIMARY KEY, customer_id INTEGER NOT NULL REFERENCES customers(id), at TEXT NOT NULL,
+  points INTEGER NOT NULL, reason TEXT NOT NULL CHECK (reason IN ('earned','redeemed','return_reversal','adjustment')),
+  ref_table TEXT, ref_id INTEGER,
+  approved_by INTEGER REFERENCES users(id),     -- required to redeem or adjust ("only if the cashier allows it")
+  CHECK ((reason = 'earned' AND points > 0) OR (reason IN ('redeemed','return_reversal') AND points < 0) OR (reason = 'adjustment' AND points <> 0)),
+  CHECK ((reason = 'earned' AND ref_table = 'bills' AND ref_id IS NOT NULL)
+      OR (reason = 'return_reversal' AND ref_table = 'sales_returns' AND ref_id IS NOT NULL)
+      OR reason IN ('redeemed','adjustment')),
+  CHECK (reason NOT IN ('redeemed','adjustment') OR approved_by IS NOT NULL)
+);
+CREATE UNIQUE INDEX uq_loyalty_earned_per_bill ON loyalty_ledger(ref_id) WHERE reason = 'earned';
+
+-- ---------- Double-entry ----------
+CREATE TABLE journal_entries (
+  id INTEGER PRIMARY KEY, journal_no TEXT NOT NULL UNIQUE, entry_date TEXT NOT NULL,
+  source_type TEXT NOT NULL, source_ref TEXT, memo TEXT, posted_by INTEGER REFERENCES users(id),
+  reverses_entry_id INTEGER REFERENCES journal_entries(id),
+  status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','posted'))
+);
+-- one journal per source document (stops double posting); reversals are exempt
+CREATE UNIQUE INDEX uq_journal_source ON journal_entries(source_type, source_ref) WHERE reverses_entry_id IS NULL;
+CREATE TABLE journal_lines (
+  id INTEGER PRIMARY KEY, entry_id INTEGER NOT NULL REFERENCES journal_entries(id),
+  account_id INTEGER NOT NULL REFERENCES accounts(id),
+  debit INTEGER NOT NULL DEFAULT 0 CHECK (debit >= 0), credit INTEGER NOT NULL DEFAULT 0 CHECK (credit >= 0),
+  party_type TEXT CHECK (party_type IN ('customer','supplier')), party_id INTEGER,
+  CHECK ((debit = 0) <> (credit = 0))
+);
+CREATE INDEX idx_jl_entry ON journal_lines(entry_id);
+CREATE INDEX idx_jl_acct  ON journal_lines(account_id);
+
+-- ---------- Close / audit ----------
+CREATE TABLE day_close (
+  business_date TEXT PRIMARY KEY, opening_cash INTEGER NOT NULL, expected_cash INTEGER NOT NULL, counted_cash INTEGER NOT NULL,
+  variance INTEGER NOT NULL, approved_by INTEGER REFERENCES users(id), closed_by INTEGER NOT NULL REFERENCES users(id), closed_at TEXT NOT NULL
+);
+CREATE TABLE fy_close (
+  id INTEGER PRIMARY KEY, fy_label TEXT NOT NULL UNIQUE, close_date TEXT NOT NULL, net_sales INTEGER, cogs INTEGER,
+  expenses INTEGER, net_profit INTEGER, journal_entry_id INTEGER REFERENCES journal_entries(id), closed_by INTEGER REFERENCES users(id), notes TEXT
+);
+CREATE TABLE audit_log (
+  id INTEGER PRIMARY KEY, at TEXT NOT NULL DEFAULT (datetime('now','+5 hours','30 minutes')),
+  user_id INTEGER, action TEXT NOT NULL, reference TEXT, details TEXT, amount INTEGER
+);
+
+-- =====================================================================
+-- V1.0-candidate ADDITIONS (not in v0_2): offers, voids, purchase orders, aliases,
+-- dues follow-up, GST set-off/payments, idempotency, document numbers
+-- =====================================================================
+
+-- ---------- Offers (workbook sheet Offers) ----------
+-- ITEM_PCT: value1 = basis points off one item.   BUY_X_GET_Y: value1 = buy, value2 = free (whole units).
+-- BILL_PCT: value1 = basis points off the whole bill.   BILL_AMT: value1 = paise off the whole bill.
+-- Rule (V3.5.27): per line the best offer wins; offers do not stack; an offer applies only if it beats the manual discount.
+CREATE TABLE offers (
+  id INTEGER PRIMARY KEY, offer_code TEXT NOT NULL UNIQUE,
+  active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0,1)),
+  type TEXT NOT NULL CHECK (type IN ('ITEM_PCT','BUY_X_GET_Y','BILL_PCT','BILL_AMT')),
+  item_id INTEGER REFERENCES items(id),
+  value1 INTEGER NOT NULL CHECK (value1 >= 0), value2 INTEGER NOT NULL DEFAULT 0 CHECK (value2 >= 0),
+  min_bill INTEGER NOT NULL DEFAULT 0 CHECK (min_bill >= 0),
+  start_date TEXT, end_date TEXT, note TEXT,
+  CHECK (type NOT IN ('ITEM_PCT','BUY_X_GET_Y') OR item_id IS NOT NULL),
+  CHECK (type NOT IN ('ITEM_PCT','BILL_PCT') OR value1 <= 10000),
+  CHECK (type <> 'BUY_X_GET_Y' OR (value1 > 0 AND value2 > 0)),
+  CHECK (start_date IS NULL OR end_date IS NULL OR start_date <= end_date)
+);
+
+-- ---------- Voids ----------
+-- V3.5.27 voids a bill by posting a full sales return of its lines (VD-<invoice>-n) plus a Void_Log row.
+-- V4 keeps that design: a void is a POSTED sales return that brings the bill's returned quantity to its sold quantity.
+CREATE TABLE bill_voids (
+  id INTEGER PRIMARY KEY, bill_id INTEGER NOT NULL UNIQUE REFERENCES bills(id),
+  return_id INTEGER NOT NULL UNIQUE REFERENCES sales_returns(id),
+  voided_at TEXT NOT NULL, voided_by INTEGER NOT NULL REFERENCES users(id), approved_by INTEGER REFERENCES users(id),
+  reason TEXT NOT NULL CHECK (length(trim(reason)) > 0),
+  amount_reversed INTEGER NOT NULL CHECK (amount_reversed >= 0)
+);
+
+-- ---------- Purchase orders (Purchase_Orders + PO_Lines) ----------
+CREATE TABLE purchase_orders (
+  id INTEGER PRIMARY KEY, po_no TEXT NOT NULL UNIQUE, po_date TEXT NOT NULL,
+  supplier_id INTEGER NOT NULL REFERENCES suppliers(id),
+  est_amount INTEGER NOT NULL DEFAULT 0 CHECK (est_amount >= 0),
+  status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open','sent','received','cancelled')),
+  sent_via_whatsapp INTEGER NOT NULL DEFAULT 0 CHECK (sent_via_whatsapp IN (0,1)),
+  created_by INTEGER REFERENCES users(id)
+);
+CREATE TABLE purchase_order_lines (
+  id INTEGER PRIMARY KEY, po_id INTEGER NOT NULL REFERENCES purchase_orders(id), line_no INTEGER NOT NULL,
+  item_id INTEGER NOT NULL REFERENCES items(id),
+  order_qty_milli INTEGER NOT NULL CHECK (order_qty_milli > 0),
+  est_rate INTEGER NOT NULL DEFAULT 0 CHECK (est_rate >= 0), est_amount INTEGER NOT NULL DEFAULT 0 CHECK (est_amount >= 0),
+  UNIQUE (po_id, line_no)
+);
+
+-- ---------- Supplier-bill product name -> item (Purchase_Aliases) ----------
+CREATE TABLE purchase_aliases (
+  id INTEGER PRIMARY KEY, alias_name TEXT NOT NULL CHECK (length(trim(alias_name)) > 0),   -- normalised bill product name
+  item_id INTEGER NOT NULL REFERENCES items(id), supplier_id INTEGER REFERENCES suppliers(id), last_used TEXT,
+  UNIQUE (alias_name, supplier_id)
+);
+CREATE UNIQUE INDEX uq_alias_no_supplier ON purchase_aliases(alias_name) WHERE supplier_id IS NULL;
+
+-- ---------- Dues follow-up log (Dues_Followup_Log) ----------
+CREATE TABLE dues_followups (
+  id INTEGER PRIMARY KEY, followup_date TEXT NOT NULL, customer_id INTEGER NOT NULL REFERENCES customers(id),
+  channel TEXT NOT NULL, outcome TEXT NOT NULL, promised_date TEXT,
+  promised_amount INTEGER CHECK (promised_amount IS NULL OR promised_amount >= 0),
+  recorded_by INTEGER REFERENCES users(id)
+);
+
+-- ---------- GST set-off and payment (month end) ----------
+CREATE TABLE gst_setoffs (
+  id INTEGER PRIMARY KEY, period_end TEXT NOT NULL UNIQUE,
+  igst_credit_used INTEGER NOT NULL DEFAULT 0 CHECK (igst_credit_used >= 0),
+  cgst_credit_used INTEGER NOT NULL DEFAULT 0 CHECK (cgst_credit_used >= 0),
+  sgst_credit_used INTEGER NOT NULL DEFAULT 0 CHECK (sgst_credit_used >= 0),
+  payable_igst INTEGER NOT NULL DEFAULT 0 CHECK (payable_igst >= 0),
+  payable_cgst INTEGER NOT NULL DEFAULT 0 CHECK (payable_cgst >= 0),
+  payable_sgst INTEGER NOT NULL DEFAULT 0 CHECK (payable_sgst >= 0),
+  journal_entry_id INTEGER NOT NULL UNIQUE REFERENCES journal_entries(id),
+  created_at TEXT, created_by INTEGER NOT NULL REFERENCES users(id)
+);
+CREATE TABLE gst_payments (
+  id INTEGER PRIMARY KEY, payment_no TEXT NOT NULL UNIQUE, payment_date TEXT NOT NULL,
+  amount INTEGER NOT NULL CHECK (amount > 0), mode TEXT NOT NULL CHECK (mode IN ('cash','upi','card','bank')),
+  challan_reference TEXT, journal_entry_id INTEGER NOT NULL UNIQUE REFERENCES journal_entries(id),
+  created_by INTEGER NOT NULL REFERENCES users(id)
+);
+
+-- ---------- Safe retries and document numbers ----------
+CREATE TABLE idempotency_keys (
+  id INTEGER PRIMARY KEY, idempotency_key TEXT NOT NULL UNIQUE, endpoint TEXT NOT NULL,
+  request_hash TEXT NOT NULL, ref_table TEXT, ref_id INTEGER, created_at TEXT NOT NULL
+);
+CREATE TABLE document_sequences (
+  document_type TEXT PRIMARY KEY, prefix TEXT NOT NULL DEFAULT '', next_number INTEGER NOT NULL CHECK (next_number > 0)
+);
+
+-- =====================================================================
+-- ENFORCED RULES
+-- =====================================================================
+-- audit log is append-only
+CREATE TRIGGER audit_no_update BEFORE UPDATE ON audit_log BEGIN SELECT RAISE(ABORT,'audit_log is append-only'); END;
+CREATE TRIGGER audit_no_delete BEFORE DELETE ON audit_log BEGIN SELECT RAISE(ABORT,'audit_log is append-only'); END;
+
+-- stock ledger immutable
+CREATE TRIGGER stock_no_update BEFORE UPDATE ON stock_movements BEGIN SELECT RAISE(ABORT,'Stock movements are immutable; post a reversing movement'); END;
+CREATE TRIGGER stock_no_delete BEFORE DELETE ON stock_movements BEGIN SELECT RAISE(ABORT,'Stock movements are immutable; post a reversing movement'); END;
+-- no negative stock, except manager override within max_negative_milli
+CREATE TRIGGER stock_no_negative BEFORE INSERT ON stock_movements
+WHEN NEW.qty_change_milli < 0 AND NEW.reason IN ('sale','wastage','adjustment','purchase_return') AND
+     ( (SELECT COALESCE(SUM(qty_change_milli),0) FROM stock_movements WHERE item_id=NEW.item_id) + NEW.qty_change_milli < 0 )
+ AND ( NEW.override_by IS NULL
+    OR (SELECT COALESCE(SUM(qty_change_milli),0) FROM stock_movements WHERE item_id=NEW.item_id) + NEW.qty_change_milli
+       < -CAST((SELECT value FROM settings WHERE key='max_negative_milli') AS INTEGER) )
+BEGIN SELECT RAISE(ABORT,'Insufficient stock'); END;
+-- fractional quantities only on items that allow them
+CREATE TRIGGER stock_fraction_check BEFORE INSERT ON stock_movements
+WHEN (NEW.qty_change_milli % 1000) <> 0 AND (SELECT allow_fraction FROM items WHERE id=NEW.item_id) = 0
+BEGIN SELECT RAISE(ABORT,'Fractional quantity not allowed for this item'); END;
+
+-- journal: draft -> posted once, must balance, then frozen
+CREATE TRIGGER je_period_lock BEFORE INSERT ON journal_entries
+WHEN COALESCE(NULLIF((SELECT value FROM settings WHERE key='period_locked_through'),''),'0000-00-00') >= NEW.entry_date
+BEGIN SELECT RAISE(ABORT,'Period is locked'); END;
+CREATE TRIGGER jl_only_draft BEFORE INSERT ON journal_lines
+WHEN (SELECT status FROM journal_entries WHERE id=NEW.entry_id) <> 'draft'
+BEGIN SELECT RAISE(ABORT,'Cannot add lines to a posted journal entry'); END;
+CREATE TRIGGER jl_no_update BEFORE UPDATE ON journal_lines
+WHEN (SELECT status FROM journal_entries WHERE id=OLD.entry_id) = 'posted'
+BEGIN SELECT RAISE(ABORT,'Posted journal lines are immutable; post a reversal'); END;
+CREATE TRIGGER jl_no_delete BEFORE DELETE ON journal_lines
+WHEN (SELECT status FROM journal_entries WHERE id=OLD.entry_id) = 'posted'
+BEGIN SELECT RAISE(ABORT,'Posted journal lines are immutable; post a reversal'); END;
+CREATE TRIGGER je_no_delete BEFORE DELETE ON journal_entries WHEN OLD.status='posted'
+BEGIN SELECT RAISE(ABORT,'Posted entries are immutable; post a reversal'); END;
+CREATE TRIGGER je_guard_update BEFORE UPDATE ON journal_entries
+WHEN NOT (OLD.status='draft' AND NEW.status='posted' AND NEW.id=OLD.id AND NEW.journal_no=OLD.journal_no
+          AND NEW.entry_date=OLD.entry_date AND NEW.source_type=OLD.source_type
+          AND IFNULL(NEW.source_ref,'')=IFNULL(OLD.source_ref,'') AND IFNULL(NEW.reverses_entry_id,0)=IFNULL(OLD.reverses_entry_id,0))
+BEGIN SELECT RAISE(ABORT,'Posted entries are immutable; only draft->posted is allowed'); END;
+CREATE TRIGGER je_post_check BEFORE UPDATE ON journal_entries
+WHEN OLD.status='draft' AND NEW.status='posted' AND
+     ( (SELECT COUNT(*) FROM journal_lines WHERE entry_id=NEW.id) < 2
+    OR (SELECT COALESCE(SUM(debit),0)-COALESCE(SUM(credit),0) FROM journal_lines WHERE entry_id=NEW.id) <> 0 )
+BEGIN SELECT RAISE(ABORT,'Journal entry must have 2+ lines and balance (debit = credit)'); END;
+
+-- bills: open -> posted once; header must equal lines and payments
+CREATE TRIGGER bill_lines_only_open BEFORE INSERT ON bill_lines
+WHEN (SELECT status FROM bills WHERE id=NEW.bill_id) <> 'open' BEGIN SELECT RAISE(ABORT,'Bill is posted'); END;
+CREATE TRIGGER payments_only_open BEFORE INSERT ON payments
+WHEN (SELECT status FROM bills WHERE id=NEW.bill_id) <> 'open' BEGIN SELECT RAISE(ABORT,'Bill is posted'); END;
+CREATE TRIGGER bill_lines_no_update BEFORE UPDATE ON bill_lines BEGIN SELECT RAISE(ABORT,'Bill lines are immutable'); END;
+CREATE TRIGGER bill_lines_no_delete BEFORE DELETE ON bill_lines
+WHEN (SELECT status FROM bills WHERE id=OLD.bill_id)='posted' BEGIN SELECT RAISE(ABORT,'Bill lines are immutable'); END;
+CREATE TRIGGER payments_no_update BEFORE UPDATE ON payments BEGIN SELECT RAISE(ABORT,'Payments are immutable'); END;
+CREATE TRIGGER payments_no_delete BEFORE DELETE ON payments
+WHEN (SELECT status FROM bills WHERE id=OLD.bill_id)='posted' BEGIN SELECT RAISE(ABORT,'Payments are immutable'); END;
+CREATE TRIGGER bills_no_delete BEFORE DELETE ON bills WHEN OLD.status='posted'
+BEGIN SELECT RAISE(ABORT,'Bills cannot be deleted; use a sales return'); END;
+CREATE TRIGGER bills_guard_update BEFORE UPDATE ON bills
+WHEN NOT (OLD.status='open' AND NEW.status='posted' AND NEW.id=OLD.id AND NEW.invoice_no=OLD.invoice_no AND NEW.bill_at=OLD.bill_at
+          AND NEW.taxable=OLD.taxable AND NEW.cgst=OLD.cgst AND NEW.sgst=OLD.sgst AND NEW.igst=OLD.igst
+          AND NEW.round_off=OLD.round_off AND NEW.net_total=OLD.net_total AND NEW.credit_due=OLD.credit_due
+          AND IFNULL(NEW.customer_id,0)=IFNULL(OLD.customer_id,0))
+BEGIN SELECT RAISE(ABORT,'Posted bills are immutable; only open->posted is allowed'); END;
+CREATE TRIGGER bills_post_check BEFORE UPDATE ON bills
+WHEN OLD.status='open' AND NEW.status='posted' AND
+     ( (SELECT COUNT(*) FROM bill_lines WHERE bill_id=NEW.id) = 0
+    OR (SELECT COALESCE(SUM(taxable),0) FROM bill_lines WHERE bill_id=NEW.id) <> NEW.taxable
+    OR (SELECT COALESCE(SUM(cgst),0)    FROM bill_lines WHERE bill_id=NEW.id) <> NEW.cgst
+    OR (SELECT COALESCE(SUM(sgst),0)    FROM bill_lines WHERE bill_id=NEW.id) <> NEW.sgst
+    OR (SELECT COALESCE(SUM(igst),0)    FROM bill_lines WHERE bill_id=NEW.id) <> NEW.igst
+    OR (SELECT COALESCE(SUM(amount),0)  FROM payments   WHERE bill_id=NEW.id) <> NEW.net_total
+    OR (SELECT COALESCE(SUM(amount),0)  FROM payments   WHERE bill_id=NEW.id AND mode='credit') <> NEW.credit_due )
+BEGIN SELECT RAISE(ABORT,'Bill header must equal its lines and payments'); END;
+
+-- sales returns: cannot return more than was sold; header must equal lines
+CREATE TRIGGER srl_over_return BEFORE INSERT ON sales_return_lines
+WHEN (SELECT COALESCE(SUM(qty_milli),0) FROM sales_return_lines WHERE bill_line_id=NEW.bill_line_id) + NEW.qty_milli
+     > (SELECT qty_milli FROM bill_lines WHERE id=NEW.bill_line_id)
+BEGIN SELECT RAISE(ABORT,'Return quantity exceeds quantity sold'); END;
+CREATE TRIGGER srl_only_open BEFORE INSERT ON sales_return_lines
+WHEN (SELECT status FROM sales_returns WHERE id=NEW.return_id) <> 'open' BEGIN SELECT RAISE(ABORT,'Return is posted'); END;
+CREATE TRIGGER srl_no_update BEFORE UPDATE ON sales_return_lines BEGIN SELECT RAISE(ABORT,'Return lines are immutable'); END;
+CREATE TRIGGER sr_no_delete BEFORE DELETE ON sales_returns WHEN OLD.status='posted' BEGIN SELECT RAISE(ABORT,'Returns cannot be deleted'); END;
+CREATE TRIGGER sr_post_check BEFORE UPDATE ON sales_returns
+WHEN OLD.status='posted' OR
+     (NEW.status='posted' AND
+       ( (SELECT COUNT(*) FROM sales_return_lines WHERE return_id=NEW.id) = 0
+      OR (SELECT COALESCE(SUM(taxable+cgst+sgst+igst),0) FROM sales_return_lines WHERE return_id=NEW.id) <> NEW.refund_amount ))
+BEGIN SELECT RAISE(ABORT,'Return is posted/immutable or header does not equal its lines'); END;
+
+-- purchases: editable only while draft; posting checks totals
+CREATE TRIGGER pl_only_draft_ins BEFORE INSERT ON purchase_lines
+WHEN (SELECT status FROM purchases WHERE id=NEW.purchase_id) <> 'draft' BEGIN SELECT RAISE(ABORT,'Purchase is posted'); END;
+CREATE TRIGGER pl_only_draft_upd BEFORE UPDATE ON purchase_lines
+WHEN (SELECT status FROM purchases WHERE id=OLD.purchase_id) <> 'draft' BEGIN SELECT RAISE(ABORT,'Purchase is posted'); END;
+CREATE TRIGGER pl_only_draft_del BEFORE DELETE ON purchase_lines
+WHEN (SELECT status FROM purchases WHERE id=OLD.purchase_id) <> 'draft' BEGIN SELECT RAISE(ABORT,'Purchase is posted'); END;
+CREATE TRIGGER p_no_delete BEFORE DELETE ON purchases WHEN OLD.status='posted' BEGIN SELECT RAISE(ABORT,'Posted purchases cannot be deleted; use a purchase return'); END;
+CREATE TRIGGER p_no_edit_posted BEFORE UPDATE ON purchases WHEN OLD.status='posted' BEGIN SELECT RAISE(ABORT,'Posted purchases are immutable'); END;
+CREATE TRIGGER p_post_check BEFORE UPDATE ON purchases
+WHEN OLD.status='draft' AND NEW.status='posted' AND
+     ( (SELECT COUNT(*) FROM purchase_lines WHERE purchase_id=NEW.id) = 0
+    OR (SELECT COALESCE(SUM(taxable),0)    FROM purchase_lines WHERE purchase_id=NEW.id) <> NEW.taxable
+    OR (SELECT COALESCE(SUM(line_total),0) FROM purchase_lines WHERE purchase_id=NEW.id) <> NEW.total
+    OR NEW.reviewed_by IS NULL )
+BEGIN SELECT RAISE(ABORT,'Purchase totals must equal its lines and it must be reviewed'); END;
+
+-- other ledgers: no delete/edit after entry
+CREATE TRIGGER cr_no_update BEFORE UPDATE ON customer_receipts BEGIN SELECT RAISE(ABORT,'Receipts are immutable'); END;
+CREATE TRIGGER cr_no_delete BEFORE DELETE ON customer_receipts BEGIN SELECT RAISE(ABORT,'Receipts are immutable'); END;
+CREATE TRIGGER sp_no_update BEFORE UPDATE ON supplier_payments BEGIN SELECT RAISE(ABORT,'Payments are immutable'); END;
+CREATE TRIGGER sp_no_delete BEFORE DELETE ON supplier_payments BEGIN SELECT RAISE(ABORT,'Payments are immutable'); END;
+CREATE TRIGGER ex_no_update BEFORE UPDATE ON expenses BEGIN SELECT RAISE(ABORT,'Expenses are immutable'); END;
+CREATE TRIGGER ex_no_delete BEFORE DELETE ON expenses BEGIN SELECT RAISE(ABORT,'Expenses are immutable'); END;
+
+-- ---- V1.0-candidate: voids must be a posted full return of the bill, and are immutable ----
+CREATE TRIGGER bv_check BEFORE INSERT ON bill_voids
+WHEN (SELECT bill_id FROM sales_returns WHERE id=NEW.return_id) IS NOT NEW.bill_id
+  OR (SELECT status FROM sales_returns WHERE id=NEW.return_id) IS NOT 'posted'
+  OR NEW.amount_reversed <> (SELECT refund_amount FROM sales_returns WHERE id=NEW.return_id)
+  OR (SELECT COALESCE(SUM(l.qty_milli),0) FROM sales_return_lines l JOIN sales_returns r ON r.id=l.return_id
+       WHERE r.bill_id=NEW.bill_id AND r.status='posted')
+     <> (SELECT COALESCE(SUM(qty_milli),0) FROM bill_lines WHERE bill_id=NEW.bill_id)
+BEGIN SELECT RAISE(ABORT,'A void must be a posted return that brings the bill fully back'); END;
+CREATE TRIGGER bv_no_update BEFORE UPDATE ON bill_voids BEGIN SELECT RAISE(ABORT,'Voids are immutable'); END;
+CREATE TRIGGER bv_no_delete BEFORE DELETE ON bill_voids BEGIN SELECT RAISE(ABORT,'Voids are immutable'); END;
+CREATE TRIGGER df_no_update BEFORE UPDATE ON dues_followups BEGIN SELECT RAISE(ABORT,'Follow-up log is append-only'); END;
+CREATE TRIGGER df_no_delete BEFORE DELETE ON dues_followups BEGIN SELECT RAISE(ABORT,'Follow-up log is append-only'); END;
+
+-- ---- pack items: a pack points at ONE base item (V3.5.27 Product_Master cols O and P); no chains of packs ----
+CREATE TRIGGER items_base_ins BEFORE INSERT ON items
+WHEN NEW.base_item_id IS NOT NULL AND (SELECT base_item_id FROM items WHERE id=NEW.base_item_id) IS NOT NULL
+BEGIN SELECT RAISE(ABORT,'Base SKU cannot itself be a pack'); END;
+CREATE TRIGGER items_base_upd BEFORE UPDATE OF base_item_id ON items
+WHEN NEW.base_item_id IS NOT NULL
+ AND ( (SELECT base_item_id FROM items WHERE id=NEW.base_item_id) IS NOT NULL
+    OR EXISTS (SELECT 1 FROM items WHERE base_item_id=NEW.id) )
+BEGIN SELECT RAISE(ABORT,'Base SKU cannot itself be a pack'); END;
+
+-- ---- loyalty: earned only on a posted bill of that same customer, on the part not left on credit, capped by the rate; reversals capped by what the bill earned ----
+CREATE TRIGGER ll_earned_check BEFORE INSERT ON loyalty_ledger
+WHEN NEW.reason = 'earned'
+ AND ( (SELECT status FROM bills WHERE id=NEW.ref_id) IS NOT 'posted'
+    OR (SELECT customer_id FROM bills WHERE id=NEW.ref_id) IS NOT NEW.customer_id
+    OR NEW.points > (SELECT net_total - credit_due FROM bills WHERE id=NEW.ref_id)
+                    / (SELECT CAST(value AS INTEGER) FROM settings WHERE key='loyalty_paise_per_point') )
+BEGIN SELECT RAISE(ABORT,'Points are earned once, on a posted bill of this customer, at the set rate'); END;
+CREATE TRIGGER ll_reversal_check BEFORE INSERT ON loyalty_ledger
+WHEN NEW.reason = 'return_reversal'
+ AND ( (SELECT customer_id FROM bills WHERE id=(SELECT bill_id FROM sales_returns WHERE id=NEW.ref_id)) IS NOT NEW.customer_id
+    OR COALESCE((SELECT SUM(-l.points) FROM loyalty_ledger l JOIN sales_returns r ON r.id=l.ref_id
+                  WHERE l.reason='return_reversal' AND l.ref_table='sales_returns'
+                    AND r.bill_id=(SELECT bill_id FROM sales_returns WHERE id=NEW.ref_id)),0) + (-NEW.points)
+       > COALESCE((SELECT SUM(points) FROM loyalty_ledger WHERE reason='earned' AND ref_table='bills'
+                    AND ref_id=(SELECT bill_id FROM sales_returns WHERE id=NEW.ref_id)),0) )
+BEGIN SELECT RAISE(ABORT,'Cannot reverse more points than the bill earned'); END;
+CREATE TRIGGER ll_no_overdraw BEFORE INSERT ON loyalty_ledger
+WHEN NEW.reason IN ('redeemed','adjustment') AND NEW.points < 0
+ AND (SELECT COALESCE(SUM(points),0) FROM loyalty_ledger WHERE customer_id=NEW.customer_id) + NEW.points < 0
+BEGIN SELECT RAISE(ABORT,'Not enough loyalty points'); END;
+CREATE TRIGGER ll_no_update BEFORE UPDATE ON loyalty_ledger BEGIN SELECT RAISE(ABORT,'Loyalty ledger is append-only'); END;
+CREATE TRIGGER ll_no_delete BEFORE DELETE ON loyalty_ledger BEGIN SELECT RAISE(ABORT,'Loyalty ledger is append-only'); END;
+
+-- =====================================================================
+-- VIEWS (reports are derived, never typed)
+-- =====================================================================
+CREATE VIEW stock_on_hand AS
+  SELECT i.id AS item_id, i.sku, i.name, COALESCE(SUM(m.qty_change_milli),0) AS qty_milli,
+         i.reorder_level_milli, i.cost_price,
+         COALESCE(SUM(m.qty_change_milli),0) * i.cost_price / 1000 AS stock_value_at_cost
+  FROM items i LEFT JOIN stock_movements m ON m.item_id = i.id GROUP BY i.id;
+
+CREATE VIEW trial_balance AS
+  SELECT a.code, a.name, a.type, COALESCE(SUM(l.debit),0) AS debit, COALESCE(SUM(l.credit),0) AS credit,
+         COALESCE(SUM(l.debit),0) - COALESCE(SUM(l.credit),0) AS net
+  FROM accounts a
+  LEFT JOIN journal_lines l ON l.account_id = a.id
+  LEFT JOIN journal_entries e ON e.id = l.entry_id AND e.status = 'posted'
+  WHERE l.id IS NULL OR e.id IS NOT NULL GROUP BY a.id;
+
+CREATE VIEW unbalanced_entries AS     -- integrity check: must return 0 rows
+  SELECT entry_id, SUM(debit) - SUM(credit) AS diff FROM journal_lines GROUP BY entry_id HAVING SUM(debit) <> SUM(credit);
+
+CREATE VIEW customer_balance AS       -- NOTE: differs from workbook Customer_Ledger; see audit finding F3
+  SELECT c.id AS customer_id, c.code, c.name,
+    c.opening_balance
+    + COALESCE((SELECT SUM(credit_due) FROM bills WHERE customer_id=c.id AND status='posted'),0)
+    - COALESCE((SELECT SUM(amount) FROM customer_receipts WHERE customer_id=c.id),0)
+    - COALESCE((SELECT SUM(refund_amount) FROM sales_returns WHERE customer_id=c.id AND refund_mode='credit_adjust' AND status='posted'),0)
+    AS balance
+  FROM customers c;
+
+CREATE VIEW supplier_balance AS
+  SELECT s.id AS supplier_id, s.code, s.name,
+    s.opening_balance
+    + COALESCE((SELECT SUM(total) FROM purchases WHERE supplier_id=s.id AND payment_mode='credit' AND status='posted'),0)
+    - COALESCE((SELECT SUM(amount) FROM supplier_payments WHERE supplier_id=s.id),0)
+    - COALESCE((SELECT SUM(total) FROM purchase_returns WHERE supplier_id=s.id AND settlement_mode='credit_adjust' AND status='posted'),0)
+    AS balance
+  FROM suppliers s;
+
+-- ONE final figure per bill: net_total (after discounts and offers) must equal what was paid (trigger bills_post_check).
+-- Change is only the cash the customer handed over beyond the cash share of that net total.
+CREATE VIEW bill_payment_summary AS
+  SELECT b.id AS bill_id, b.invoice_no, b.net_total,
+         COALESCE((SELECT SUM(amount) FROM payments WHERE bill_id=b.id),0) AS paid_total,
+         (SELECT SUM(tendered) FROM payments WHERE bill_id=b.id) AS cash_tendered,
+         COALESCE((SELECT SUM(tendered-amount) FROM payments WHERE bill_id=b.id AND tendered IS NOT NULL),0) AS change_due,
+         COALESCE((SELECT SUM(discount) FROM bill_lines WHERE bill_id=b.id),0) AS savings
+  FROM bills b;
+
+CREATE VIEW voided_bills AS
+  SELECT v.bill_id, b.invoice_no, v.voided_at, v.reason, v.amount_reversed FROM bill_voids v JOIN bills b ON b.id=v.bill_id;

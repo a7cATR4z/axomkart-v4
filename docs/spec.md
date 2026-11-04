@@ -1,0 +1,146 @@
+# AxomKart V4 Specification (DRAFT 1, for owner review)
+
+Status: candidate. Not frozen. Freeze only after the items in section 10 are done.
+Reference system: V3.5.27 (stays live until V4 passes reconciliation).
+Priority order: stability, correctness, simplicity, usability, automation, extra features.
+
+How each rule below is marked:
+- **[code]** read by Claude in the V3.5.27 Apps Script or workbook.
+- **[doc]** taken from the V4 architecture document or V3.5.27 notes; not re-verified in code.
+- **[decision]** a V4 choice made now.
+- **[assumption]** not found in V3.5.27; needs the owner's confirmation.
+
+## 1. Files and naming
+
+- `schema.sql` (database), `test_schema.py` (120 tests, all passing), this `spec.md`.
+- Table names follow the tested v0_2 file, not the earlier 37-table draft. [decision] Reason: its 46 triggers and tests depend on these names. The API may still use `/api/sales`; the table is `bills`.
+
+| Earlier draft | Schema name |
+|---|---|
+| sales, sale_items | bills, bill_lines |
+| products | items |
+| receipts | customer_receipts |
+
+## 2. Number formats (never float)
+
+- Money: integer paise. Rate: integer basis points (5% = 500). Quantity: integer milli-units (1.5 kg = 1500). [decision]
+- Dates: ISO text, Asia/Kolkata. Business dates are local dates.
+- Python `Decimal` with one explicit rounding function for all calculations. The rounding method must be written once and tested. [doc]
+
+## 3. Sales
+
+1. GST is inclusive or exclusive per bill (`tax_mode`). Tax is calculated per line, rounded to 2 decimals (paise). CGST and SGST split; IGST for inter-state. [code/doc]
+2. Bill-level round-off is applied on the invoice and never changes the saved line tax. Settings `round_bills_to_rupee` and `round_noncash_too`. [doc]
+3. `net_total = taxable + cgst + sgst + igst + round_off`; `line_total = taxable + tax`. Enforced by the database.
+4. A credit payment needs a customer. Enforced by the database.
+5. A payment link is not proof of payment. [doc]
+6. Cost per line is saved at sale time (`unit_cost`, `cogs`) and never recalculated. [doc]
+7. Packs: an item can be a pack of a base item (`base_item_id`, `base_units_milli`). Stock is held on the base item; selling one pack consumes `base_units_milli` of it. A pack cannot be its own base. [code: V3.5.27 FAILs a base that is itself or missing]
+   - [assumption] V4 also forbids a pack of a pack. V3.5.27 does not check for chains.
+
+## 4. Discounts and offers (the rule the owner asked for) [decision]
+
+**One final payable amount.** All discounts and offers are applied before payment. The screen shows the final payable total (`net_total`) before the cashier takes payment. Then:
+
+- The default paid amount is `net_total`.
+- The receipt, bill record, journal and cash/UPI/credit ledgers all use `net_total`.
+- The database refuses to post a bill unless the payment rows add up to exactly `net_total` (tested with the case "paid = full pre-offer amount, net is lower").
+- Change is only cash handed over beyond the cash amount: `change = payments.tendered - payments.amount` (cash rows only). It is never a leftover from the pre-discount total.
+
+**Offer matching** (V3.5.27 `applyOffersToPos_`) [code]:
+
+- An offer is active only if Active = Yes and today is within its start and end dates.
+- Types: `ITEM_PCT`, `BUY_X_GET_Y`, `BILL_PCT`, `BILL_AMT`.
+- Bill offers apply only when the bill's gross total reaches the offer's `min_bill`. `BILL_AMT` is converted to a percent of the gross total, capped at 100%.
+- `BUY_X_GET_Y` counts the item's total quantity across all lines: free units = floor(total / (buy + free)) x free, expressed as a percent of that quantity.
+- For each line, the best percent among item offers and the best bill offer wins. Offers do not stack with each other.
+- An offer replaces the line's manual discount only if it is larger. Otherwise the manual discount stays.
+- Percent is capped at 100 and rounded to 2 decimals.
+
+**How V4 stores it:** `bill_lines.discount` is the total discount in paise. If an offer won, `offer_id` is set and `offer_discount = discount`. If the manual discount won, `offer_id` is empty and `offer_discount = 0`. The database refuses stacking.
+
+**Where the discount goes (checked in the V3.5.29 POS sheet formulas)** [code]: the discount is a percent taken off each line before GST is worked out.
+- Exclusive mode: line value = qty x price x (1 - discount %); CGST and SGST are then calculated on that reduced value.
+- Inclusive mode: the discount comes off the tax-inclusive price, and the tax inside the reduced price is then extracted. Either way GST is charged on the value after discount, not on the original value.
+- Bill-level offers (`BILL_PCT`, `BILL_AMT`) are converted to a percent and spread over the lines, so they follow the same order.
+- V4 keeps this order. Under the GST law, a discount given at the time of supply and shown on the invoice reduces the taxable value; a discount given later needs separate conditions. Confirm with a CA or accountant before go-live. [not tax advice]
+
+## 4b. Split payments (new in V4) [decision]
+
+V3.5.27 and V3.5.28 take one payment mode and one Amount Paid per bill; a Credit bill must have Amount Paid = 0. [code] V4 allows one bill to be paid in parts.
+
+- A bill has one or more `payments` rows, one per mode (cash, UPI, card, other, credit). The database requires the rows to add up to exactly `net_total` before posting.
+- A credit part needs a named customer, and `bills.credit_due` must equal the credit rows. Both are enforced.
+- `tendered` is stored only on cash rows. Example: Rs 650 bill, Rs 325 UPI + Rs 325 cash, customer hands Rs 500 for the cash part: change = Rs 175.
+- Cash drawer, daily closing and the journal use the payment amounts (not the tendered amount), with Cash and Bank/UPI debited separately.
+- Payments cannot be added, edited or deleted after the bill is posted.
+- A refund on a split-paid bill uses one refund mode chosen by the cashier, as V3.5.27 does. [assumption] Split refunds are not built.
+
+## 5. Returns, voids, purchases
+
+1. A sales return cannot exceed the quantity sold less earlier returns. Enforced by the database. The final partial return absorbs rounding remainder so returns reconcile to the original line. [doc]
+2. A return uses the original line's saved price and tax, never the current product master. [doc]
+3. **A void is a posted return** that brings the bill's returned quantity back to its sold quantity, plus a row in `bill_voids` with who, approver, reason and amount. This matches V3.5.27, which posts `VD-<invoice>-n` returns and a Void_Log row. [code]
+   - The database refuses a void whose return is open, belongs to another bill, has the wrong amount, has no reason, or does not cover the full bill.
+   - [assumption] Voiding a bill that already had partial returns is allowed, as long as total returned equals total sold.
+4. Purchases are draft until reviewed and then posted; totals must equal their lines; a supplier bill number cannot repeat for the same supplier. Posted purchases are immutable. A purchase return uses the original purchase line's saved tax. [doc]
+5. Cost method: weighted average. New average = (old value + received value) / (old qty + received qty). [doc]
+
+## 6. Stock
+
+- Stock is the sum of `stock_movements`, never a typed number. Movements cannot be edited or deleted.
+- Negative stock is blocked, except with manager override up to `max_negative_milli`. [code via v0_2 test]
+- Fractions only for items with `allow_fraction`. Expired batches block sales; expiring-soon batches warn. [doc]
+
+## 7. Accounting
+
+- Chart of accounts is the existing one (v0_2 seed). It should be reviewed with the shop's accountant before go-live. [doc]
+- Every posted journal entry balances to the paisa, has two or more lines, and cannot be edited or deleted; corrections are reversals. One journal per source document. Period lock blocks posting on or before the lock date.
+- Customer balances must equal account 1200, supplier balances account 2000, inventory valuation account 1100. These are reconciliation checks run by the app. [doc]
+- Opening balances are posted as a journal entry with source type `opening`, plus opening stock movements and customer/supplier opening balances. There is no separate opening table. [decision]
+
+## 8. Optional features kept in the schema [decision]
+
+Owner uses these, so the tables exist now; the code is built last.
+
+| Feature | Tables | Note |
+|---|---|---|
+| Loyalty | `loyalty_ledger`, settings `loyalty_paise_per_point` = 10000, `loyalty_point_value_paise` = 100 | See section 8b. |
+| Purchase orders | `purchase_orders`, `purchase_order_lines` | Status list (`open`, `sent`, `received`, `cancelled`) is [assumption]. |
+| Dues follow-up | `dues_followups` | Append-only log. |
+| Supplier-bill aliases | `purchase_aliases` | Only useful once purchase import exists; V4 starts with manual purchase entry. |
+
+### 8b. Loyalty rules (owner's answer, 03-11-2026) [decision]
+
+- A registered customer earns 1 point per Rs 100 spent (floor of `net_total` / Rs 100), on a posted bill. One earning row per bill. Enforced by the database, including the rate cap and that the bill belongs to that customer.
+- Returns take points back. The database allows reversals only up to what the bill earned.
+  - **Decided by the owner:** reverse in proportion to the amount returned (Rs 325 returned = 3 of 6 points).
+  - A reversal may take the balance below zero if the points were already redeemed; the customer then earns it back.
+- Redemption needs a manager or cashier approver recorded on the row, and cannot exceed the balance. Enforced by the database.
+- Value of a point: Rs 1 (`loyalty_point_value_paise` = 100). [decision] This makes the scheme 1% back.
+- Ledger rows are append-only.
+- **Not built:** how redeemed points reduce the bill (as a discount before GST or as a payment after it) and how points are booked in the accounts. This is a tax and accounting question for the accountant, so no code for it yet.
+- **Credit sales** [decision]: points are earned only on the part paid at billing; the part left on credit earns none (so a customer cannot earn and redeem points on money they have not paid). Enforced by the database. Revisit when receipt allocations exist.
+
+## 9. Owner's answers (03-11-2026)
+
+1. Purchase order statuses: `open`, `sent`, `received`, `cancelled`. Accepted.
+2. Loyalty: see section 8b. Proportional reversal on returns confirmed.
+3. Voids after a partial return: allowed if the returns together bring the whole bill back. Accepted.
+4. Packs of packs: not allowed. Accepted.
+5. Discount rounding: per line to the paisa. Accepted.
+6. Chart of accounts: no accountant yet. Use the existing chart as a placeholder during development; review and change it before real transactions go live. Accepted.
+
+## 10. Still to do before a freeze
+
+- The line arithmetic (unit price x quantity - discount = taxable, tax-inclusive and exclusive) is checked by the app and tests, not by the database.
+- Receipt allocations (which invoice a customer payment settles) are not in this schema; khata balances are totals only, as in V3.5.27.
+- GST set-off figures and journals are recorded, not calculated, by the database.
+- Mobile and offline bills: only `device_bill_id` exists.
+- V3.5.28 (Perishable flag, expiry batch made from each purchase with the supplier bill number as batch) is not yet mapped: `items.track_expiry` and `item_batches` are the likely homes; confirm after the offers-fix build.
+- Daily closing, year-end roll-forward and the migration import need their own rules.
+- A full V3.5.27 audit against this schema has not been run. Do that before tagging a freeze.
+
+## 11. Git
+
+Commit these three files. Tag them `schema-candidate-2`. Use `schema-freeze-1` only after section 10 is done.
