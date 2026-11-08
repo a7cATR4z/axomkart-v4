@@ -48,3 +48,16 @@ def test_alembic_baseline_matches_direct_schema_application(tmp_path: Path):
     )
     assert result.returncode == 0, result.stdout
     assert _schema_objects(migrated_db) == _schema_objects(direct_db)
+def test_alembic_records_version_and_second_upgrade_is_a_noop(tmp_path: Path):
+    project_root = Path(__file__).resolve().parents[2]
+    db = tmp_path / "v.db"
+    env = {**os.environ, "DATABASE_URL": f"sqlite:///{db.as_posix()}"}
+    cmd = [sys.executable, "-m", "alembic", "-c",
+           str(project_root / "backend" / "alembic.ini"), "upgrade", "head"]
+    for _ in range(2):
+        result = subprocess.run(cmd, cwd=project_root, env=env, text=True,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
+        assert result.returncode == 0, result.stdout
+    with sqlite3.connect(db) as connection:
+        rows = connection.execute("SELECT version_num FROM alembic_version").fetchall()
+    assert rows == [("0001_schema_baseline",)]

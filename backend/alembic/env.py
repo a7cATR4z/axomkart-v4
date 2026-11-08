@@ -1,4 +1,4 @@
-from logging.config import fileConfig
+﻿from logging.config import fileConfig
 import os
 
 from alembic import context
@@ -45,6 +45,9 @@ def run_migrations_online():
         )
         with context.begin_transaction():
             context.run_migrations()
+        # The baseline commits itself via executescript; commit here so Alembic's
+        # version row is saved too (otherwise SQLAlchemy 2.0 rolls it back on close).
+        connection.commit()
     connectable.dispose()
 
 
