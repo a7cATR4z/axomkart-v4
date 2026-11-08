@@ -1,0 +1,2 @@
+AxomKart V4 schema.sql SHA-256 (frozen 2026-11-08)
+35e06272409417af5c5edfbb6179da4d148874a937b8a7f0c6911b399d57b4c1  schema.sql

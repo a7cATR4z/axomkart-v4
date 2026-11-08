@@ -1,4 +1,4 @@
--- AxomKart SQLite schema v1.0-CANDIDATE (extends the tested v0_2; NOT frozen until the owner approves and the V3.5.27 audit passes)
+-- AxomKart SQLite schema v1.0-CANDIDATE 6 (candidate 5 + allocations, batch quantity checks, repeat day-close, supplier credit days; extends the tested v0_2; FROZEN BASELINE — 2026-11-08)
 -- Names kept from v0_2 (bills, bill_lines, items) so the existing triggers and their tests stay valid.
 -- Conventions
 --   money    = INTEGER paise (Rs 1 = 100)          qty = INTEGER thousandths (1.5 kg = 1500)
@@ -36,6 +36,7 @@ CREATE TABLE suppliers (
   id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE,         -- SUP001
   name TEXT NOT NULL, phone TEXT, gstin TEXT, address TEXT, state_code TEXT,
   opening_balance INTEGER NOT NULL DEFAULT 0,                 -- + = we owe them
+  credit_days INTEGER NOT NULL DEFAULT 0 CHECK (credit_days >= 0),   -- candidate 6: bill is due bill_date + credit_days
   active INTEGER NOT NULL DEFAULT 1
 );
 CREATE TABLE customers (
@@ -78,11 +79,11 @@ INSERT INTO accounts(code,name,type) VALUES
  ('1200','Customer Receivables','Asset'),('1201','Input CGST','Asset'),('1202','Input SGST','Asset'),('1203','Input IGST','Asset'),
  ('2000','Supplier Payables','Liability'),('2100','Output CGST','Liability'),('2101','Output SGST','Liability'),
  ('2102','Output IGST','Liability'),('2200','GST Payable (after set-off)','Liability'),
- ('3000','Owner Capital','Equity'),('3100','Retained Earnings','Equity'),('9990','Opening Balance Suspense','Equity'),
+ ('3000','Owner Capital','Equity'),('3100','Retained Earnings','Equity'),('3200','Owner Drawings','Equity'),('9990','Opening Balance Suspense','Equity'),
  ('4000','Sales','Income'),('4100','Sales Returns','Income'),('4900','Bill Round-Off','Income'),
  ('5000','Purchases/COGS','Expense'),('5100','Rent','Expense'),('5200','Electricity','Expense'),
  ('5300','Salary/Wages','Expense'),('5400','Transport','Expense'),('5500','Other Expenses','Expense'),
- ('5600','Stock Adjustment / Shrinkage','Expense');
+ ('5600','Stock Adjustment / Shrinkage','Expense'),('5700','Purchase Price Variance','Expense'),('5800','Cash Over/Short','Expense');
 
 -- ---------- Sales ----------
 CREATE TABLE bills (
@@ -195,9 +196,11 @@ CREATE TABLE expenses (
 CREATE TABLE stock_movements (
   id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL REFERENCES items(id), batch_id INTEGER REFERENCES item_batches(id),
   moved_at TEXT NOT NULL, qty_change_milli INTEGER NOT NULL CHECK (qty_change_milli <> 0),
+  value_change INTEGER NOT NULL DEFAULT 0,      -- paise, same direction as the quantity: + received at cost, - cost taken out (weighted average)
   reason TEXT NOT NULL CHECK (reason IN ('opening','purchase','purchase_return','sale','sale_return','adjustment','wastage')),
   ref_table TEXT, ref_id INTEGER, adjustment_reason TEXT,
-  user_id INTEGER REFERENCES users(id), override_by INTEGER REFERENCES users(id)   -- manager override for negative stock
+  user_id INTEGER REFERENCES users(id), override_by INTEGER REFERENCES users(id),   -- manager override for negative stock
+  CHECK ((qty_change_milli > 0 AND value_change >= 0) OR (qty_change_milli < 0 AND value_change <= 0))
 );
 CREATE INDEX idx_stock_item ON stock_movements(item_id);
 
@@ -234,9 +237,11 @@ CREATE INDEX idx_jl_entry ON journal_lines(entry_id);
 CREATE INDEX idx_jl_acct  ON journal_lines(account_id);
 
 -- ---------- Close / audit ----------
-CREATE TABLE day_close (
-  business_date TEXT PRIMARY KEY, opening_cash INTEGER NOT NULL, expected_cash INTEGER NOT NULL, counted_cash INTEGER NOT NULL,
-  variance INTEGER NOT NULL, approved_by INTEGER REFERENCES users(id), closed_by INTEGER NOT NULL REFERENCES users(id), closed_at TEXT NOT NULL
+CREATE TABLE day_close (                                        -- candidate 6: a date can be closed again; each close is its own row
+  id INTEGER PRIMARY KEY, business_date TEXT NOT NULL, close_no INTEGER NOT NULL DEFAULT 1 CHECK (close_no >= 1),
+  opening_cash INTEGER NOT NULL, expected_cash INTEGER NOT NULL, counted_cash INTEGER NOT NULL,
+  variance INTEGER NOT NULL, approved_by INTEGER REFERENCES users(id), closed_by INTEGER NOT NULL REFERENCES users(id), closed_at TEXT NOT NULL,
+  UNIQUE (business_date, close_no)
 );
 CREATE TABLE fy_close (
   id INTEGER PRIMARY KEY, fy_label TEXT NOT NULL UNIQUE, close_date TEXT NOT NULL, net_sales INTEGER, cogs INTEGER,
@@ -340,6 +345,20 @@ CREATE TABLE idempotency_keys (
 );
 CREATE TABLE document_sequences (
   document_type TEXT PRIMARY KEY, prefix TEXT NOT NULL DEFAULT '', next_number INTEGER NOT NULL CHECK (next_number > 0)
+);
+
+-- ---------- Candidate 6: receipt and payment allocation (which bill a payment settles) ----------
+-- Totals in customer_balance / supplier_balance are unchanged. Allocations only say WHICH bills a receipt paid.
+-- Receipt not fully allocated = money on account (customer_unallocated / supplier_unallocated).
+CREATE TABLE receipt_allocations (
+  id INTEGER PRIMARY KEY, receipt_id INTEGER NOT NULL REFERENCES customer_receipts(id), bill_id INTEGER NOT NULL REFERENCES bills(id),
+  amount INTEGER NOT NULL CHECK (amount > 0), allocated_at TEXT NOT NULL, allocated_by INTEGER REFERENCES users(id),
+  UNIQUE (receipt_id, bill_id)
+);
+CREATE TABLE supplier_payment_allocations (
+  id INTEGER PRIMARY KEY, payment_id INTEGER NOT NULL REFERENCES supplier_payments(id), purchase_id INTEGER NOT NULL REFERENCES purchases(id),
+  amount INTEGER NOT NULL CHECK (amount > 0), allocated_at TEXT NOT NULL, allocated_by INTEGER REFERENCES users(id),
+  UNIQUE (payment_id, purchase_id)
 );
 
 -- =====================================================================
@@ -560,3 +579,121 @@ CREATE VIEW bill_payment_summary AS
 
 CREATE VIEW voided_bills AS
   SELECT v.bill_id, b.invoice_no, v.voided_at, v.reason, v.amount_reversed FROM bill_voids v JOIN bills b ON b.id=v.bill_id;
+
+-- Stock quantity and value from the movements. Average cost = value / quantity (weighted average, as the Sheets till).
+-- Sales, returns and adjustments take value out at value * qty_out / qty_on_hand, so inventory value always equals this view.
+CREATE VIEW stock_valuation AS
+  SELECT item_id, SUM(qty_change_milli) AS qty_milli, SUM(value_change) AS value_paise,
+         CASE WHEN SUM(qty_change_milli) > 0 AND SUM(value_change) >= 0
+              THEN (2 * SUM(value_change) * 1000 + SUM(qty_change_milli)) / (2 * SUM(qty_change_milli)) END AS avg_cost_paise_per_unit
+  FROM stock_movements GROUP BY item_id;
+
+-- Safety check for every stock-affecting transaction: the Inventory ledger (account 1100) must equal the stock value.
+-- difference must be 0. The tills show a warning (never block the counter); V4 can alert the same way.
+CREATE VIEW inventory_reconciliation AS
+  SELECT ledger_paise, stock_paise, ledger_paise - stock_paise AS difference FROM (
+    SELECT COALESCE((SELECT SUM(l.debit - l.credit) FROM journal_lines l
+                       JOIN journal_entries e ON e.id = l.entry_id JOIN accounts a ON a.id = l.account_id
+                      WHERE e.status = 'posted' AND a.code = '1100'), 0) AS ledger_paise,
+           COALESCE((SELECT SUM(value_change) FROM stock_movements), 0) AS stock_paise);
+
+-- =====================================================================
+-- CANDIDATE 6 ADDITIONS (triggers and views)
+-- =====================================================================
+-- ---- daily close: a repeat close of the same date needs a manager or owner approval; closes are numbered 1, 2, 3 ... and immutable ----
+CREATE TRIGGER dc_sequence BEFORE INSERT ON day_close
+WHEN NEW.close_no <> COALESCE((SELECT MAX(close_no) FROM day_close WHERE business_date = NEW.business_date), 0) + 1
+BEGIN SELECT RAISE(ABORT,'Close number must be the next one for this date'); END;
+CREATE TRIGGER dc_repeat_needs_approval BEFORE INSERT ON day_close
+WHEN NEW.close_no > 1 AND (NEW.approved_by IS NULL OR (SELECT role FROM users WHERE id = NEW.approved_by) NOT IN ('owner','manager'))
+BEGIN SELECT RAISE(ABORT,'Closing a day again needs a manager or owner approval'); END;
+CREATE TRIGGER dc_no_update BEFORE UPDATE ON day_close BEGIN SELECT RAISE(ABORT,'Day close rows are immutable; close again with approval'); END;
+CREATE TRIGGER dc_no_delete BEFORE DELETE ON day_close BEGIN SELECT RAISE(ABORT,'Day close rows are immutable; close again with approval'); END;
+
+-- ---- batches: a movement that names a batch must use that batch's item, and a batch can never go below zero ----
+CREATE TRIGGER stock_batch_item_match BEFORE INSERT ON stock_movements
+WHEN NEW.batch_id IS NOT NULL AND (SELECT item_id FROM item_batches WHERE id = NEW.batch_id) IS NOT NEW.item_id
+BEGIN SELECT RAISE(ABORT,'Batch belongs to a different item'); END;
+CREATE TRIGGER stock_batch_no_negative BEFORE INSERT ON stock_movements
+WHEN NEW.batch_id IS NOT NULL AND NEW.qty_change_milli < 0
+ AND (SELECT COALESCE(SUM(qty_change_milli),0) FROM stock_movements WHERE batch_id = NEW.batch_id) + NEW.qty_change_milli < 0
+BEGIN SELECT RAISE(ABORT,'Batch quantity cannot go below zero'); END;
+
+-- ---- customer receipt allocation ----
+CREATE TRIGGER ra_same_customer BEFORE INSERT ON receipt_allocations
+WHEN (SELECT customer_id FROM bills WHERE id = NEW.bill_id) IS NOT (SELECT customer_id FROM customer_receipts WHERE id = NEW.receipt_id)
+BEGIN SELECT RAISE(ABORT,'Receipt and bill belong to different customers'); END;
+CREATE TRIGGER ra_bill_posted BEFORE INSERT ON receipt_allocations
+WHEN (SELECT status FROM bills WHERE id = NEW.bill_id) <> 'posted'
+BEGIN SELECT RAISE(ABORT,'Only a posted bill can be settled'); END;
+CREATE TRIGGER ra_within_receipt BEFORE INSERT ON receipt_allocations
+WHEN (SELECT COALESCE(SUM(amount),0) FROM receipt_allocations WHERE receipt_id = NEW.receipt_id) + NEW.amount
+     > (SELECT amount FROM customer_receipts WHERE id = NEW.receipt_id)
+BEGIN SELECT RAISE(ABORT,'Allocations exceed the receipt amount'); END;
+CREATE TRIGGER ra_within_bill BEFORE INSERT ON receipt_allocations
+WHEN NEW.amount > (SELECT credit_due FROM bills WHERE id = NEW.bill_id)
+                 - (SELECT COALESCE(SUM(amount),0) FROM receipt_allocations WHERE bill_id = NEW.bill_id)
+                 - (SELECT COALESCE(SUM(refund_amount),0) FROM sales_returns WHERE bill_id = NEW.bill_id AND refund_mode = 'credit_adjust' AND status = 'posted')
+BEGIN SELECT RAISE(ABORT,'Allocation exceeds what is still owed on the bill'); END;
+CREATE TRIGGER ra_no_update BEFORE UPDATE ON receipt_allocations BEGIN SELECT RAISE(ABORT,'Allocations are immutable'); END;
+CREATE TRIGGER ra_no_delete BEFORE DELETE ON receipt_allocations BEGIN SELECT RAISE(ABORT,'Allocations are immutable'); END;
+
+-- ---- supplier payment allocation ----
+CREATE TRIGGER spa_same_supplier BEFORE INSERT ON supplier_payment_allocations
+WHEN (SELECT supplier_id FROM purchases WHERE id = NEW.purchase_id) IS NOT (SELECT supplier_id FROM supplier_payments WHERE id = NEW.payment_id)
+BEGIN SELECT RAISE(ABORT,'Payment and purchase belong to different suppliers'); END;
+CREATE TRIGGER spa_purchase_ok BEFORE INSERT ON supplier_payment_allocations
+WHEN (SELECT status FROM purchases WHERE id = NEW.purchase_id) <> 'posted' OR (SELECT payment_mode FROM purchases WHERE id = NEW.purchase_id) <> 'credit'
+BEGIN SELECT RAISE(ABORT,'Only a posted credit purchase can be settled'); END;
+CREATE TRIGGER spa_within_payment BEFORE INSERT ON supplier_payment_allocations
+WHEN (SELECT COALESCE(SUM(amount),0) FROM supplier_payment_allocations WHERE payment_id = NEW.payment_id) + NEW.amount
+     > (SELECT amount FROM supplier_payments WHERE id = NEW.payment_id)
+BEGIN SELECT RAISE(ABORT,'Allocations exceed the payment amount'); END;
+CREATE TRIGGER spa_within_purchase BEFORE INSERT ON supplier_payment_allocations
+WHEN NEW.amount > (SELECT total FROM purchases WHERE id = NEW.purchase_id)
+                 - (SELECT COALESCE(SUM(amount),0) FROM supplier_payment_allocations WHERE purchase_id = NEW.purchase_id)
+                 - (SELECT COALESCE(SUM(total),0) FROM purchase_returns WHERE purchase_id = NEW.purchase_id AND settlement_mode = 'credit_adjust' AND status = 'posted')
+BEGIN SELECT RAISE(ABORT,'Allocation exceeds what is still owed on the purchase'); END;
+CREATE TRIGGER spa_no_update BEFORE UPDATE ON supplier_payment_allocations BEGIN SELECT RAISE(ABORT,'Allocations are immutable'); END;
+CREATE TRIGGER spa_no_delete BEFORE DELETE ON supplier_payment_allocations BEGIN SELECT RAISE(ABORT,'Allocations are immutable'); END;
+
+-- ---- views ----
+CREATE VIEW batch_stock AS
+  SELECT b.id AS batch_id, b.item_id, b.batch_no, b.expiry_date,
+         COALESCE((SELECT SUM(qty_change_milli) FROM stock_movements WHERE batch_id = b.id), 0) AS qty_milli
+  FROM item_batches b;
+CREATE VIEW expired_batches AS          -- stock still on hand past its expiry date (the app blocks selling these)
+  SELECT * FROM batch_stock
+  WHERE qty_milli > 0 AND expiry_date IS NOT NULL AND expiry_date < date('now','+5 hours','30 minutes');
+
+CREATE VIEW bill_outstanding AS         -- credit bills not yet fully settled (opening balances are not bills and are not listed)
+  SELECT b.id AS bill_id, b.invoice_no, b.customer_id, b.bill_at, b.credit_due,
+         COALESCE((SELECT SUM(amount) FROM receipt_allocations WHERE bill_id = b.id), 0) AS allocated,
+         COALESCE((SELECT SUM(refund_amount) FROM sales_returns WHERE bill_id = b.id AND refund_mode = 'credit_adjust' AND status = 'posted'), 0) AS credit_adjusted,
+         b.credit_due
+           - COALESCE((SELECT SUM(amount) FROM receipt_allocations WHERE bill_id = b.id), 0)
+           - COALESCE((SELECT SUM(refund_amount) FROM sales_returns WHERE bill_id = b.id AND refund_mode = 'credit_adjust' AND status = 'posted'), 0) AS outstanding
+  FROM bills b WHERE b.status = 'posted' AND b.credit_due > 0;
+CREATE VIEW customer_unallocated AS     -- receipts not yet matched to bills (money on account)
+  SELECT r.customer_id, SUM(r.amount) AS receipts_total,
+         COALESCE(SUM((SELECT SUM(amount) FROM receipt_allocations WHERE receipt_id = r.id)), 0) AS allocated_total,
+         SUM(r.amount) - COALESCE(SUM((SELECT SUM(amount) FROM receipt_allocations WHERE receipt_id = r.id)), 0) AS on_account
+  FROM customer_receipts r GROUP BY r.customer_id;
+
+CREATE VIEW purchase_outstanding AS     -- credit purchases with due date and days overdue (today = IST)
+  SELECT p.id AS purchase_id, p.supplier_id, p.bill_no, p.bill_date, s.credit_days,
+         date(p.bill_date, '+' || s.credit_days || ' days') AS due_date,
+         p.total,
+         COALESCE((SELECT SUM(amount) FROM supplier_payment_allocations WHERE purchase_id = p.id), 0) AS allocated,
+         COALESCE((SELECT SUM(total) FROM purchase_returns WHERE purchase_id = p.id AND settlement_mode = 'credit_adjust' AND status = 'posted'), 0) AS credit_adjusted,
+         p.total
+           - COALESCE((SELECT SUM(amount) FROM supplier_payment_allocations WHERE purchase_id = p.id), 0)
+           - COALESCE((SELECT SUM(total) FROM purchase_returns WHERE purchase_id = p.id AND settlement_mode = 'credit_adjust' AND status = 'posted'), 0) AS outstanding,
+         MAX(0, CAST(julianday(date('now','+5 hours','30 minutes')) - julianday(date(p.bill_date, '+' || s.credit_days || ' days')) AS INTEGER)) AS days_overdue
+  FROM purchases p JOIN suppliers s ON s.id = p.supplier_id
+  WHERE p.status = 'posted' AND p.payment_mode = 'credit';
+CREATE VIEW supplier_unallocated AS
+  SELECT p.supplier_id, SUM(p.amount) AS payments_total,
+         COALESCE(SUM((SELECT SUM(amount) FROM supplier_payment_allocations WHERE payment_id = p.id)), 0) AS allocated_total,
+         SUM(p.amount) - COALESCE(SUM((SELECT SUM(amount) FROM supplier_payment_allocations WHERE payment_id = p.id)), 0) AS on_account
+  FROM supplier_payments p GROUP BY p.supplier_id;
