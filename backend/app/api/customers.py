@@ -1,0 +1,56 @@
+from fastapi import APIRouter, Depends
+from pydantic import BaseModel, ConfigDict, Field, StrictInt
+
+from app.api.crud import deactivate_row, fetch_all, fetch_one, insert_row, update_row
+from app.db.deps import get_conn
+
+router = APIRouter(prefix="/api/customers", tags=["customers"])
+
+
+class CustomerCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    code: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+    phone: str | None = None
+    gstin: str | None = None
+    address: str | None = None
+    opening_balance: StrictInt = 0  # paise; positive = customer owes us
+    created_at: str | None = None
+    notes: str | None = None
+
+
+class CustomerUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    code: str | None = Field(default=None, min_length=1)
+    name: str | None = Field(default=None, min_length=1)
+    phone: str | None = None
+    gstin: str | None = None
+    address: str | None = None
+    opening_balance: StrictInt | None = None
+    created_at: str | None = None
+    notes: str | None = None
+
+
+@router.post("", status_code=201)
+def create_customer(body: CustomerCreate, conn=Depends(get_conn)):
+    return insert_row(conn, "customers", body.model_dump(), "Customer")
+
+
+@router.get("")
+def list_customers(active: int | None = None, conn=Depends(get_conn)):
+    return fetch_all(conn, "customers", active)
+
+
+@router.get("/{customer_id}")
+def get_customer(customer_id: int, conn=Depends(get_conn)):
+    return fetch_one(conn, "customers", customer_id, "Customer")
+
+
+@router.put("/{customer_id}")
+def update_customer(customer_id: int, body: CustomerUpdate, conn=Depends(get_conn)):
+    return update_row(conn, "customers", customer_id, body.model_dump(exclude_unset=True), "Customer")
+
+
+@router.post("/{customer_id}/deactivate")
+def deactivate_customer(customer_id: int, conn=Depends(get_conn)):
+    return deactivate_row(conn, "customers", customer_id, "Customer")

@@ -1,15 +1,15 @@
-# AxomKart V4 — Module 1: project skeleton
+# AxomKart V4 — Modules 1 and 2
 
 This module contains only the backend skeleton, SQLite connection setup, health endpoint, and Alembic schema baseline.
 
 ## Requirements
-- Python 3.11 or newer
+- Python 3.13 (3.15 has no PyYAML wheel on Windows yet)
 - Windows PowerShell (commands below) or a compatible shell
 
 ## Setup (Windows PowerShell)
 ```powershell
-cd axomkart-v4
-py -3.11 -m venv .venv
+cd axomkartv4
+py -3.13 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
 pip install -r requirements.txt
@@ -40,3 +40,10 @@ python -m pip freeze
 python --version
 ```
 The direct dependencies in `requirements.txt` are pinned to exact versions. Run the test command above after installing from that file and share the complete terminal output plus the version output for the new_pc audit.
+
+## Module 2: master data API
+Read-only users (`pin_hash` is never returned); create/read/update/list/deactivate for items, customers and suppliers. No hard deletes. Money is integer paise, quantities integer milli-units; floats are rejected. Business rules stay in `schema.sql`: a violated UNIQUE rule returns 409, any other database rule returns 400 with the database message, bad input returns 422, a missing record returns 404.
+
+Endpoints: `/api/users`, `/api/items`, `/api/customers`, `/api/suppliers` (`GET` list with optional `?active=1|0`, `POST`, `GET /{id}`, `PUT /{id}`, `POST /{id}/deactivate`).
+
+The API reads the database at `backend/data/axomkart.db`. Create it first with the Alembic command above.

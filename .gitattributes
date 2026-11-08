@@ -1,2 +1,1 @@
-schema.sql -text
-test_schema.py -text
+*.sql text eol=lf
