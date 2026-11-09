@@ -115,3 +115,6 @@ Receivables (1200). It may be allocated immediately to posted credit bills or le
 The frozen schema enforces customer matching and allocation limits. Receipt and allocation rows are immutable.
 Receivable readouts compare the `customer_balance` view with the posted 1200 ledger balance; differences are reported,
 not used to block a receipt. `GET /api/bills/{id}` includes returned and returnable quantity per bill line.
+
+## Browser app (first cashier screen)
+Start the API with the command above and open http://127.0.0.1:8000/. The browser screen supports product search, bill preview and confirmation, cash/UPI/card/credit/other payments, customer receipts, optional allocation to one open bill, and customer balance readouts. The cashier is selected from active users. The screen does not add login/PIN security; use it only on a trusted shop computer while authentication is pending.

@@ -1,5 +1,7 @@
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pathlib import Path
 
 from app.api.bills import router as bills_router
 from app.api.customer_receipts import router as customer_receipts_router
@@ -41,3 +43,7 @@ app.include_router(bills_router)
 app.include_router(returns_router)
 app.include_router(customer_receipts_router)
 app.include_router(receivables_router)
+
+frontend_dir = Path(__file__).resolve().parents[2] / "frontend"
+if frontend_dir.is_dir():
+    app.mount("/", StaticFiles(directory=frontend_dir, html=True), name="frontend")
