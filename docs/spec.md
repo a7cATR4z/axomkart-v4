@@ -143,4 +143,17 @@ Owner uses these, so the tables exist now; the code is built last.
 
 ## 11. Git
 
-Commit these three files. Tag them `schema-candidate-2`. Use `schema-freeze-1` only after section 10 is done.
+The SQL baseline is tagged schema-v1-frozen at commit f924769. The planned schema-freeze-1 tag was not created. The business specification remains a draft; keep its open items visible and do not describe it as frozen.
+
+
+## 12. Current implementation and Module 9 owner decisions (2026-11-10)
+
+The business specification remains a draft. The SQL schema is a separate frozen baseline: tag schema-v1-frozen, commit f924769, SHA256 35E06272409417AF5C5EDFBB617B8A7F0C6911B399D57B4C1. The planned schema-freeze-1 tag does not exist. Modules 8 and 9 have no release tags pending independent review.
+
+- Module 8: cashier and receipts interface.
+- Module 9: workbook-aligned item, customer and supplier setup. Customer and supplier codes are suggested automatically when blank; product SKU suggestions remain editable.
+- After any operational history, API updates reject changes to sku, unit, allow_fraction, track_expiry, base_item_id and base_units_milli with HTTP 409. History includes stock movements (including opening stock), sales and purchase lines, sales and purchase return lines, and batches. A base item's history check also includes its pack SKUs. A pack-size or unit change after history requires a new SKU.
+- A base item cannot be deactivated while it has active packs. An item may be deactivated with stock remaining; the stock ledger is preserved and /api/stock continues to report quantity and value.
+- Inactive customers cannot be used for new bills, but can receive payments against their balance. Inactive suppliers with payables can still be paid.
+
+These decisions do not change schema.sql.

@@ -11,9 +11,9 @@ Priority order for every decision: stability, correctness, simplicity, usability
 These must exist and be frozen first. Do not start Module 1 without them.
 
 1. **Reconciled schema** (`schema.sql`): the 37-table structure plus the v0_2 trigger layer, one naming set, with the gaps added (offers, void log, purchase orders, aliases, loyalty if used).
-2. **Schema tests** (`test_schema.py`): the 33 existing tests carried over, plus new ones for each added table. All must pass.
+2. **Schema tests** (`test_schema.py`): keep the standalone schema guard and its pytest wrapper passing. Report the schema guard count separately from pytest.
 3. **Spec** (`spec.md`): the V3.5.27 business rules (GST inclusive/exclusive, round-off, weighted-average cost, returns, expiry, period lock) and the decided discount/offer rule.
-4. **Git repository** with the three files committed and tagged `schema-freeze-1`.
+4. **Git repository** with the reconciled SQL baseline tagged `schema-v1-frozen` (historical commit f924769; schema-freeze-1 was not created). Keep the business specification's draft status explicit.
 
 Open decisions that block the freeze:
 - Where a discount or offer is applied, so that the payable amount, paid amount, change, receipt, journal and ledgers all use one final figure.
@@ -26,7 +26,7 @@ Open decisions that block the freeze:
 ```
 You are helping build AxomKart V4, a retail POS and accounting system for one grocery shop in India.
 
-Attached: schema.sql, test_schema.py, spec.md. These are frozen. Follow them exactly.
+Attached: schema.sql, test_schema.py, spec.md. schema.sql is the frozen SQL baseline; spec.md remains a draft with owner decisions recorded. Follow the schema exactly and flag spec conflicts.
 
 Rules:
 1. Do not rename, add or remove any table, column, trigger or view. If you think one is wrong, stop and tell me; do not change it.
@@ -38,7 +38,7 @@ Rules:
 7. Do not use the words "complete", "locked", "production ready" or "fully tested". Report what you built, what you ran, and what you did not test.
 8. If something in the spec is unclear, ask one question instead of guessing.
 
-Stack: Python, FastAPI, SQLAlchemy, Alembic, SQLite (WAL, foreign_keys=ON, busy_timeout), pytest, React + TypeScript PWA.
+Stack: Python, FastAPI, SQLAlchemy, Alembic, SQLite (WAL, foreign_keys=ON, busy_timeout), pytest, and the current FastAPI-served HTML/CSS/JavaScript interface.
 ```
 
 ---
@@ -121,7 +121,7 @@ No calculations. Include a test that renders a sample sale and checks every requ
 8. Does the frontend calculate anything it should receive from the API?
 9. Are there new dependencies, features or endpoints nobody asked for?
 10. Did the author report what it did not test, honestly?
-11. Do the schema tests still pass (33 or more, 0 failed)?
+11. Does the standalone schema guard pass, and is its count reported separately from pytest?
 12. Does the discount, paid amount, change and receipt total always show one payable figure?
 
 Result for each module: PASS, FIX (with a list), or REJECT.
@@ -148,3 +148,12 @@ Please audit against the checklist and return PASS / FIX / REJECT.
 - Commit after every passing module. Never ask ChatGPT to "fix everything"; send one failing test at a time.
 - If ChatGPT proposes a schema change, bring it to Claude. Do not accept it inside the ChatGPT chat.
 - Keep the Manager PIN, GSTIN, phone numbers and any real customer data out of prompts. Use dummy data in tests.
+
+
+## 7. Current repository status (2026-11-10)
+
+- Frozen SQL baseline: schema-v1-frozen tag at f924769; SHA256 35E06272409417AF5C5EDFBB617B8A7F0C6911B399D57B4C1.
+- The intended schema-freeze-1 tag was not created.
+- Module 8 is the cashier and receipts UI; Module 9 is workbook-aligned master-data setup. Neither has a release tag pending independent review.
+- The current business spec remains a draft. Do not describe the spec itself as frozen.
+- test_schema.py is a standalone guard invoked by test_schema_contract.py; report its internal assertion count separately from pytest's collected/passed test count.

@@ -301,3 +301,15 @@ def test_payment_validation_and_not_found(client):
     assert client.post("/api/supplier-payments/99/allocations",
                        json={"purchase_id": 1, "amount": 1, "user_id": 2}).status_code == 404
     assert client.get("/api/payables/balances/99").status_code == 404
+
+
+def test_inactive_supplier_with_opening_payable_can_still_be_paid(client):
+    changed = client.put("/api/suppliers/2", json={"opening_balance":10000})
+    assert changed.status_code == 200, changed.text
+    opening = client.post("/api/opening", json={"as_of":"2026-11-01","user_id":1,"cash":1})
+    assert opening.status_code == 201, opening.text
+    payment = client.post("/api/supplier-payments", json={
+        "supplier_id":2,"amount":1000,"mode":"cash","cashier_id":2
+    })
+    assert payment.status_code == 201, payment.text
+    assert client.get("/api/payables/balances/2").json()["balance"] == 9000

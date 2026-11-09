@@ -376,3 +376,16 @@ def test_request_validation_returns_422(env):
     assert sale(client, [good], [{"mode": "cash", "amount": 10.5}]).status_code == 422
     assert sale(client, [good], pay, tax_mode="mixed").status_code == 422
     assert sale(client, [good], pay, surprise=1).status_code == 422
+
+
+def test_inactive_customer_cannot_preview_or_post_a_new_sale(env):
+    client, db_path = env
+    body = {
+        "cashier_id":2, "customer_id":2, "lines":[{"item_id":1,"qty_milli":1000}],
+        "payments":[{"mode":"cash","amount":65000}],
+    }
+    preview = client.post("/api/bills/preview", json=body)
+    posted = client.post("/api/bills", json=body)
+    assert preview.status_code == 400 and "not active" in preview.json()["detail"]
+    assert posted.status_code == 400 and "not active" in posted.json()["detail"]
+    assert q(db_path, "SELECT COUNT(*) FROM bills")[0][0] == 0

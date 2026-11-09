@@ -1,4 +1,4 @@
-# AxomKart V4 — Modules 1 to 7
+# AxomKart V4 — Modules 1 to 9
 
 FastAPI and SQLite implementation for master data, purchases, stock, opening balances, billing, sales returns and voids,
 customer receipts and allocation. The database contract remains the frozen `schema.sql` candidate 6 baseline.
@@ -121,3 +121,12 @@ Start the API with the command above and open http://127.0.0.1:8000/. The browse
 The Data setup screen adds and deactivates products, customers and suppliers. Pack items require a base item and pack quantity; changing a pack size uses a new SKU.
 
 The setup forms now match the everyday Product_Master, Customers and Suppliers fields. Customer IDs are generated as C001-style codes and supplier IDs as SUP001-style codes when left blank; caller-supplied codes remain supported for workbook imports. Product SKUs are suggested from the product name, checked against existing SKUs, and remain editable. Opening stock and opening receivable/payable balances belong to the initial opening/import workflow. The UI supports deactivation but not reactivation yet.
+
+
+## Module status
+
+- Module 8: cashier and receipts UI, introduced at commit 8e8f5d4.
+- Module 9: workbook-aligned item, customer and supplier setup UI/API, introduced at cf6eb21 with follow-up fixes through 824a160. Module 9 audit corrections are committed only after the final passing test run; keep the module untagged pending Claude's independent review.
+- Modules 8 and 9 have no release tags. Do not tag Module 9 until Claude's independent review returns PASS.
+
+The frozen SQL baseline is schema.sql, SHA256 35E06272409417AF5C5EDFBB617B8A7F0C6911B399D57B4C1, at tag schema-v1-frozen (commit f924769). The planned schema-freeze-1 tag was not created. The business specification remains a draft; the SQL baseline's freeze does not mean all business rules are frozen.

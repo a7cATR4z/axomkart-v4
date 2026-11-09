@@ -25,3 +25,27 @@ def next_party_code(conn, table: str, sequence: str, prefix: str) -> str:
             code = f"{row['prefix']}{row['number']:03d}"
             if db.one(f"SELECT id FROM {table} WHERE code=:code", {"code": code}) is None:
                 return code
+
+
+
+def item_has_history(db, item_id: int) -> bool:
+    """Check the item and its pack SKUs across stock, documents, returns and batches."""
+    row = db.one(
+        """
+        WITH affected(item_id) AS (
+            SELECT :item_id
+            UNION
+            SELECT id FROM items WHERE base_item_id = :item_id
+        )
+        SELECT EXISTS (
+            SELECT 1 FROM stock_movements WHERE item_id IN (SELECT item_id FROM affected)
+            UNION ALL SELECT 1 FROM bill_lines WHERE item_id IN (SELECT item_id FROM affected)
+            UNION ALL SELECT 1 FROM purchase_lines WHERE item_id IN (SELECT item_id FROM affected)
+            UNION ALL SELECT 1 FROM sales_return_lines WHERE item_id IN (SELECT item_id FROM affected)
+            UNION ALL SELECT 1 FROM purchase_return_lines WHERE item_id IN (SELECT item_id FROM affected)
+            UNION ALL SELECT 1 FROM item_batches WHERE item_id IN (SELECT item_id FROM affected)
+        ) AS has_history
+        """,
+        {"item_id": item_id},
+    )
+    return bool(row and row["has_history"])
