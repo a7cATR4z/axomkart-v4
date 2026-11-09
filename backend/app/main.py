@@ -2,6 +2,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from app.api.bills import router as bills_router
+from app.api.customer_receipts import router as customer_receipts_router
 from app.api.customers import router as customers_router
 from app.api.barcodes import router as barcodes_router
 from app.api.items import router as items_router
@@ -9,6 +10,7 @@ from app.api.opening import router as opening_router
 from app.api.payables import router as payables_router
 from app.api.purchases import router as purchases_router
 from app.api.returns import router as returns_router
+from app.api.receivables import router as receivables_router
 from app.api.stock import router as stock_router
 from app.api.supplier_payments import router as supplier_payments_router
 from app.api.suppliers import router as suppliers_router
@@ -37,3 +39,5 @@ app.include_router(supplier_payments_router)
 app.include_router(payables_router)
 app.include_router(bills_router)
 app.include_router(returns_router)
+app.include_router(customer_receipts_router)
+app.include_router(receivables_router)

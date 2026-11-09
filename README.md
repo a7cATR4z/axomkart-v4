@@ -1,6 +1,7 @@
-# AxomKart V4 — Modules 1 to 6
+# AxomKart V4 — Modules 1 to 7
 
-This module contains only the backend skeleton, SQLite connection setup, health endpoint, and Alembic schema baseline.
+FastAPI and SQLite implementation for master data, purchases, stock, opening balances, billing, sales returns and voids,
+customer receipts and allocation. The database contract remains the frozen `schema.sql` candidate 6 baseline.
 
 ## Requirements
 - Python 3.13 (3.15 has no PyYAML wheel on Windows yet)
@@ -100,4 +101,17 @@ Example (return 1 of the first bill line, refund by cash, manager 4 approves; id
 A return always uses the original bill line's saved price, tax and cost. The piece that brings a line fully back takes the
 rounding remainder. A void is a posted return of everything not yet returned, plus a void record (reason required).
 Approval (`approved_by`, a manager or owner) is required while the setting `require_pin_returns` is Yes; PIN checks are not built yet.
-Not in Module 6: loyalty reversal, customer receipts, inter-state returns.
+Not in Module 6: customer receipts, inter-state returns.
+
+
+## Module 7: customer receipts and allocation
+Endpoints (see `/docs`): `POST /api/customer-receipts`, `GET /api/customer-receipts?customer_id=`,
+`GET /api/customer-receipts/{id}`, `POST /api/customer-receipts/{id}/allocations`,
+`GET /api/customer-receipts/outstanding`, `GET /api/customer-receipts/unallocated`, and
+`GET /api/receivables/balances`, `/api/receivables/balances/{customer_id}`.
+
+A receipt records cash, UPI, card or bank money received from a customer and posts Dr Cash/Bank, Cr Customer
+Receivables (1200). It may be allocated immediately to posted credit bills or left on account and allocated later.
+The frozen schema enforces customer matching and allocation limits. Receipt and allocation rows are immutable.
+Receivable readouts compare the `customer_balance` view with the posted 1200 ledger balance; differences are reported,
+not used to block a receipt. `GET /api/bills/{id}` includes returned and returnable quantity per bill line.

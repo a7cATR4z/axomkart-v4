@@ -134,7 +134,7 @@ Owner uses these, so the tables exist now; the code is built last.
 ## 10. Still to do before a freeze
 
 - The line arithmetic (unit price x quantity - discount = taxable, tax-inclusive and exclusive) is checked by the app and tests, not by the database.
-- Receipt allocations (which invoice a customer payment settles) are not in this schema; khata balances are totals only, as in V3.5.27.
+- Candidate 6 includes `customer_receipts`, `receipt_allocations`, `bill_outstanding` and `customer_unallocated`; Module 7 implements their API and posting rules without changing the frozen schema.
 - GST set-off figures and journals are recorded, not calculated, by the database.
 - Mobile and offline bills: only `device_bill_id` exists.
 - V3.5.28 (Perishable flag, expiry batch made from each purchase with the supplier bill number as batch) is not yet mapped: `items.track_expiry` and `item_batches` are the likely homes; confirm after the offers-fix build.

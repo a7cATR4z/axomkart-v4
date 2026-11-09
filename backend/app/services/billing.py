@@ -29,7 +29,17 @@ def get_bill(db, bill_id: int) -> dict:
     header = db.one(f"SELECT {HEADER_COLUMNS} FROM bills WHERE id = :id", {"id": bill_id})
     if header is None:
         raise ServiceError(404, "Bill not found")
-    header["lines"] = db.all(f"SELECT {LINE_COLUMNS} FROM bill_lines WHERE bill_id = :id ORDER BY line_no", {"id": bill_id})
+    returned_qty = (
+        "COALESCE((SELECT SUM(srl.qty_milli) FROM sales_return_lines srl "
+        "JOIN sales_returns sr ON sr.id=srl.return_id AND sr.status='posted' "
+        "WHERE srl.bill_line_id=bl.id),0)"
+    )
+    header["lines"] = db.all(
+        f"SELECT {LINE_COLUMNS}, {returned_qty} AS returned_qty_milli, "
+        f"bl.qty_milli - {returned_qty} AS returnable_qty_milli "
+        "FROM bill_lines bl WHERE bl.bill_id = :id ORDER BY bl.line_no",
+        {"id": bill_id},
+    )
     header["payments"] = db.all(
         "SELECT id, mode, amount, ref, tendered, "
         "CASE WHEN tendered IS NULL THEN NULL ELSE tendered - amount END AS change "
