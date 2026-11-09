@@ -1,4 +1,4 @@
-# AxomKart V4 — Modules 1 and 2
+# AxomKart V4 — Modules 1 to 3
 
 This module contains only the backend skeleton, SQLite connection setup, health endpoint, and Alembic schema baseline.
 
@@ -47,3 +47,12 @@ Read-only users (`pin_hash` is never returned); create/read/update/list/deactiva
 Endpoints: `/api/users`, `/api/items`, `/api/customers`, `/api/suppliers` (`GET` list with optional `?active=1|0`, `POST`, `GET /{id}`, `PUT /{id}`, `POST /{id}/deactivate`).
 
 The API reads the database at `backend/data/axomkart.db`. Create it first with the Alembic command above.
+
+## Module 3: purchases, stock, supplier payments
+- **Purchases** (`/api/purchases`): create a draft with lines, edit a draft (this clears its review), `POST /{id}/review`, `POST /{id}/post`. The server works out line and header amounts (GST exclusive, half-up rounding, paise); the client sends quantity in milli-units and unit cost in paise. Posting runs in one transaction: it adds stock movements (value = taxable amount), creates a batch when a line has an expiry date or batch number (label defaults to the bill number), and posts the journal (Dr Inventory and Input GST; Cr Supplier Payables for a credit purchase, otherwise Cr Cash or Bank/UPI). If anything fails, nothing is saved and the purchase stays a draft.
+- **Stock** (`/api/stock`, read-only): quantity, value and weighted-average cost per item; `/api/stock/reconciliation` reports inventory ledger vs stock value and unbalanced journals. It reports only and never blocks.
+- **Supplier payments** (`/api/supplier-payments`): one payment, one journal entry (Dr Payables, Cr Cash or Bank/UPI), numbered `SP-1`, `SP-2`, ... Optional allocations to posted credit purchases at creation, or later with `POST /{id}/allocations`.
+- **Payables** (`/api/payables`, read-only): supplier balances, outstanding credit purchases with due dates and days overdue, money on account.
+- Rules kept in the database: totals must equal lines, review before posting, no duplicate supplier bill, posted purchases immutable, locked periods, stock fractions and negative stock, allocation limits. Error codes: 409 for a UNIQUE clash or "already posted", 400 for any other database rule or bad reference, 422 for bad input, 404 for a missing record.
+- App rules added here: a pack item cannot be bought (buy its base item); inactive suppliers and items cannot be bought; reviewers, posters and cashiers must be active users; a non-credit purchase is journalled straight to Cash or Bank/UPI and never touches Supplier Payables.
+- Not in this module: opening stock and balances, purchase returns, purchase orders, OCR import, GST set-off.

@@ -1,14 +1,31 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 
 from app.api.customers import router as customers_router
 from app.api.items import router as items_router
+from app.api.payables import router as payables_router
+from app.api.purchases import router as purchases_router
+from app.api.stock import router as stock_router
+from app.api.supplier_payments import router as supplier_payments_router
 from app.api.suppliers import router as suppliers_router
 from app.api.system import router as system_router
 from app.api.users import router as users_router
+from app.services.errors import ServiceError
 
 app = FastAPI(title="AxomKart V4 API")
+
+
+@app.exception_handler(ServiceError)
+async def service_error_handler(_request: Request, exc: ServiceError):
+    return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
+
+
 app.include_router(system_router)
 app.include_router(users_router)
 app.include_router(items_router)
 app.include_router(customers_router)
 app.include_router(suppliers_router)
+app.include_router(purchases_router)
+app.include_router(stock_router)
+app.include_router(supplier_payments_router)
+app.include_router(payables_router)

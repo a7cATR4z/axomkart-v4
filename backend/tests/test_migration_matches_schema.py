@@ -48,6 +48,8 @@ def test_alembic_baseline_matches_direct_schema_application(tmp_path: Path):
     )
     assert result.returncode == 0, result.stdout
     assert _schema_objects(migrated_db) == _schema_objects(direct_db)
+
+
 def test_alembic_records_version_and_second_upgrade_is_a_noop(tmp_path: Path):
     project_root = Path(__file__).resolve().parents[2]
     db = tmp_path / "v.db"

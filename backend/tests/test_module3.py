@@ -1,0 +1,303 @@
+"""Module 3: purchases, stock, supplier payments. Every test uses a throwaway database built from schema.sql."""
+import sqlite3
+import sys
+from pathlib import Path
+
+import pytest
+
+BACKEND = Path(__file__).resolve().parents[1]
+ROOT = BACKEND.parent
+sys.path.insert(0, str(BACKEND))
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from app.db.deps import get_conn  # noqa: E402
+from app.db.engine import build_engine  # noqa: E402
+from app.main import app  # noqa: E402
+from app.services.money import div_half_up, purchase_line_amounts  # noqa: E402
+
+
+@pytest.fixture()
+def env(tmp_path):
+    db_path = tmp_path / "test.db"
+    con = sqlite3.connect(db_path)
+    con.executescript((ROOT / "schema.sql").read_text(encoding="utf-8"))
+    con.executescript(
+        """
+        INSERT INTO users(id,name,role) VALUES (1,'Owner','owner'),(2,'Cashier','cashier');
+        INSERT INTO users(id,name,role,active) VALUES (3,'Gone','cashier',0);
+        INSERT INTO suppliers(id,code,name,state_code,credit_days) VALUES (1,'SUP001','Distributor','18',15);
+        INSERT INTO suppliers(id,code,name,active) VALUES (2,'SUP002','Old Supplier',0);
+        INSERT INTO items(id,sku,name,unit,sell_price,gst_rate_bp,allow_fraction) VALUES (1,'RICE','Rice 10kg','Bag',65000,500,0);
+        INSERT INTO items(id,sku,name,unit,sell_price,gst_rate_bp,allow_fraction) VALUES (2,'DAL','Dal loose','kg',12000,0,1);
+        INSERT INTO items(id,sku,name,unit,sell_price,gst_rate_bp,base_item_id,base_units_milli) VALUES (3,'RICE5','Rice 5kg','Bag',33000,500,1,500);
+        INSERT INTO items(id,sku,name,unit,sell_price,active) VALUES (4,'OLD','Old item','Pack',100,0);
+        """
+    )
+    con.commit()
+    con.close()
+
+    test_engine = build_engine(f"sqlite:///{db_path.as_posix()}")
+
+    def override():
+        with test_engine.connect() as conn:
+            yield conn
+
+    app.dependency_overrides[get_conn] = override
+    with TestClient(app) as client:
+        yield client, db_path
+    app.dependency_overrides.clear()
+    test_engine.dispose()
+
+
+@pytest.fixture()
+def client(env):
+    return env[0]
+
+
+def purchase(**over):
+    body = {"supplier_id": 1, "bill_no": "B1", "bill_date": "2026-11-01", "supply_type": "intra",
+            "payment_mode": "credit", "lines": [{"item_id": 1, "qty_milli": 2000, "unit_cost": 50000}]}
+    body.update(over)
+    return body
+
+
+def post_purchase(client, **over):
+    """Create, review and post a purchase; returns the posted purchase."""
+    created = client.post("/api/purchases", json=purchase(**over))
+    assert created.status_code == 201, created.text
+    pid = created.json()["id"]
+    assert client.post(f"/api/purchases/{pid}/review", json={"user_id": 1}).status_code == 200
+    posted = client.post(f"/api/purchases/{pid}/post", json={"user_id": 1})
+    assert posted.status_code == 200, posted.text
+    return posted.json()
+
+
+# ---------- money maths ----------
+def test_div_half_up_rounds_ties_up():
+    assert div_half_up(5, 10) == 1 and div_half_up(4, 10) == 0 and div_half_up(15, 10) == 2
+
+
+def test_purchase_line_amounts_intra_and_inter():
+    assert purchase_line_amounts(2000, 50000, 500, "intra") == {
+        "taxable": 100000, "cgst": 2500, "sgst": 2500, "igst": 0, "line_total": 105000}
+    assert purchase_line_amounts(2000, 50000, 500, "inter") == {
+        "taxable": 100000, "cgst": 0, "sgst": 0, "igst": 5000, "line_total": 105000}
+    # 1.5 kg at Rs 90 = Rs 135.00; 5% GST = 6.75, each half 3.375 -> 3.38 (338 paise)
+    line = purchase_line_amounts(1500, 9000, 500, "intra")
+    assert line["taxable"] == 13500 and line["cgst"] == 338 and line["sgst"] == 338
+    assert purchase_line_amounts(1, 1, 0, "intra")["taxable"] == 0
+
+
+# ---------- draft purchases ----------
+def test_create_draft_calculates_totals_and_uses_item_gst_rate(client):
+    r = client.post("/api/purchases", json=purchase())
+    assert r.status_code == 201
+    body = r.json()
+    assert body["status"] == "draft" and body["taxable"] == 100000 and body["cgst"] == 2500
+    assert body["total"] == 105000 and body["reviewed_by"] is None
+    assert body["lines"][0]["gst_rate_bp"] == 500 and body["lines"][0]["line_total"] == 105000
+    assert client.get(f"/api/purchases/{body['id']}").json() == body
+    assert len(client.get("/api/purchases?status=draft").json()) == 1
+    assert client.get("/api/purchases?status=posted").json() == []
+
+
+def test_draft_validation_failures(client):
+    lines = [{"item_id": 1, "qty_milli": 1000, "unit_cost": 100}]
+    assert client.post("/api/purchases", json=purchase(lines=[])).status_code == 422
+    assert client.post("/api/purchases", json=purchase(supply_type="abroad")).status_code == 422
+    assert client.post("/api/purchases", json=purchase(bill_date="01-11-2026")).status_code == 422
+    assert client.post("/api/purchases", json=purchase(bill_no=" ")).status_code == 422
+    assert client.post("/api/purchases", json=purchase(surprise=1)).status_code == 422
+    for bad in ({"item_id": 1, "qty_milli": 0, "unit_cost": 100},
+                {"item_id": 1, "qty_milli": 1000, "unit_cost": -1},
+                {"item_id": 1, "qty_milli": 1000, "unit_cost": 99.5}):
+        assert client.post("/api/purchases", json=purchase(lines=[bad])).status_code == 422
+    assert client.post("/api/purchases", json=purchase(lines=lines)).status_code == 201
+
+
+def test_draft_reference_rules(client):
+    one = [{"item_id": 1, "qty_milli": 1000, "unit_cost": 100}]
+    assert client.post("/api/purchases", json=purchase(supplier_id=99)).status_code == 400
+    assert client.post("/api/purchases", json=purchase(supplier_id=2)).status_code == 400  # inactive supplier
+    for item_id in (99, 4, 3):  # missing, inactive, pack
+        r = client.post("/api/purchases", json=purchase(lines=[{"item_id": item_id, "qty_milli": 1000, "unit_cost": 1}]))
+        assert r.status_code == 400, item_id
+    assert client.post("/api/purchases", json=purchase(lines=one)).status_code == 201
+
+
+def test_duplicate_supplier_bill_is_409(client):
+    client.post("/api/purchases", json=purchase())
+    assert client.post("/api/purchases", json=purchase()).status_code == 409
+
+
+def test_edit_draft_replaces_lines_and_clears_review(client):
+    pid = client.post("/api/purchases", json=purchase()).json()["id"]
+    client.post(f"/api/purchases/{pid}/review", json={"user_id": 1})
+    new_lines = [{"item_id": 1, "qty_milli": 3000, "unit_cost": 50000}]
+    r = client.put(f"/api/purchases/{pid}", json=purchase(lines=new_lines))
+    assert r.status_code == 200
+    assert r.json()["total"] == 157500 and len(r.json()["lines"]) == 1 and r.json()["reviewed_by"] is None
+    # needs a fresh review before posting
+    assert client.post(f"/api/purchases/{pid}/post", json={"user_id": 1}).status_code == 400
+
+
+def test_review_rules(client):
+    pid = client.post("/api/purchases", json=purchase()).json()["id"]
+    assert client.post(f"/api/purchases/{pid}/review", json={"user_id": 3}).status_code == 400  # inactive user
+    assert client.post(f"/api/purchases/{pid}/review", json={"user_id": 99}).status_code == 400
+    r = client.post(f"/api/purchases/{pid}/review", json={"user_id": 1})
+    assert r.status_code == 200 and r.json()["reviewed_by"] == 1 and r.json()["reviewed_at"]
+    assert client.post("/api/purchases/99/review", json={"user_id": 1}).status_code == 404
+
+
+def test_purchase_not_found(client):
+    assert client.get("/api/purchases/99").status_code == 404
+    assert client.put("/api/purchases/99", json=purchase()).status_code == 404
+    assert client.post("/api/purchases/99/post", json={"user_id": 1}).status_code == 404
+
+
+# ---------- posting ----------
+def test_post_requires_review_and_changes_nothing_when_refused(client):
+    pid = client.post("/api/purchases", json=purchase()).json()["id"]
+    r = client.post(f"/api/purchases/{pid}/post", json={"user_id": 1})
+    assert r.status_code == 400 and "reviewed" in r.json()["detail"]
+    assert client.get(f"/api/purchases/{pid}").json()["status"] == "draft"
+    assert client.get("/api/stock/1").json()["qty_milli"] == 0
+    assert client.get("/api/stock/reconciliation").json()["ledger_paise"] == 0
+
+
+def test_post_adds_stock_value_and_balances_the_books(client):
+    posted = post_purchase(client)
+    assert posted["status"] == "posted"
+    stock = client.get("/api/stock/1").json()
+    assert stock["qty_milli"] == 2000 and stock["value_paise"] == 100000 and stock["avg_cost_paise_per_unit"] == 50000
+    recon = client.get("/api/stock/reconciliation").json()
+    assert recon["ok"] is True and recon["ledger_paise"] == 100000 and recon["unbalanced_entries"] == []
+    assert client.get("/api/payables/balances/1").json()["balance"] == 105000   # credit purchase: we owe the total
+
+
+def test_post_twice_and_edit_after_post_are_409(client):
+    posted = post_purchase(client)
+    pid = posted["id"]
+    assert client.post(f"/api/purchases/{pid}/post", json={"user_id": 1}).status_code == 409
+    assert client.put(f"/api/purchases/{pid}", json=purchase()).status_code == 409
+    assert client.post(f"/api/purchases/{pid}/review", json={"user_id": 1}).status_code == 409
+
+
+def test_cash_purchase_does_not_change_supplier_balance(client):
+    post_purchase(client, payment_mode="cash")
+    assert client.get("/api/payables/balances/1").json()["balance"] == 0
+    assert client.get("/api/stock/reconciliation").json()["ok"] is True
+
+
+def test_loose_item_inter_state_purchase_with_expiry_batch(env):
+    client, db_path = env
+    posted = post_purchase(client, bill_no="B2", supply_type="inter", payment_mode="bank", lines=[
+        {"item_id": 2, "qty_milli": 12500, "unit_cost": 9000, "gst_rate_bp": 1200, "expiry_date": "2027-03-01"}])
+    assert posted["igst"] == 13500 and posted["total"] == 126000 and posted["cgst"] == 0
+    assert client.get("/api/stock/2").json()["qty_milli"] == 12500
+    con = sqlite3.connect(db_path)
+    assert con.execute("SELECT batch_no, expiry_date FROM item_batches").fetchall() == [("B2", "2027-03-01")]
+    assert con.execute("SELECT qty_milli FROM batch_stock").fetchone()[0] == 12500
+    con.close()
+
+
+def test_post_failure_rolls_back_everything(env):
+    client, db_path = env
+    # 1.5 bags of a count item: the stock rule rejects it while posting
+    pid = client.post("/api/purchases", json=purchase(lines=[{"item_id": 1, "qty_milli": 1500, "unit_cost": 50000}])).json()["id"]
+    client.post(f"/api/purchases/{pid}/review", json={"user_id": 1})
+    r = client.post(f"/api/purchases/{pid}/post", json={"user_id": 1})
+    assert r.status_code == 400 and "Fractional" in r.json()["detail"]
+    assert client.get(f"/api/purchases/{pid}").json()["status"] == "draft"
+    con = sqlite3.connect(db_path)
+    assert con.execute("SELECT COUNT(*) FROM stock_movements").fetchone()[0] == 0
+    assert con.execute("SELECT COUNT(*) FROM journal_entries").fetchone()[0] == 0
+    con.close()
+
+
+def test_locked_period_blocks_posting(env):
+    client, db_path = env
+    con = sqlite3.connect(db_path)
+    con.execute("UPDATE settings SET value='2026-11-05' WHERE key='period_locked_through'")
+    con.commit()
+    con.close()
+    pid = client.post("/api/purchases", json=purchase(bill_date="2026-11-03")).json()["id"]
+    client.post(f"/api/purchases/{pid}/review", json={"user_id": 1})
+    r = client.post(f"/api/purchases/{pid}/post", json={"user_id": 1})
+    assert r.status_code == 400 and "locked" in r.json()["detail"].lower()
+    assert client.get(f"/api/purchases/{pid}").json()["status"] == "draft"
+
+
+# ---------- stock ----------
+def test_stock_list_and_not_found(client):
+    rows = client.get("/api/stock").json()
+    assert [r["sku"] for r in rows] == ["RICE", "DAL", "RICE5", "OLD"]
+    assert all(r["qty_milli"] == 0 for r in rows)
+    assert client.get("/api/stock/99").status_code == 404
+    assert client.get("/api/stock/reconciliation").json()["ok"] is True
+
+
+# ---------- supplier payments ----------
+def test_payment_with_allocation_and_balances(client):
+    posted = post_purchase(client)
+    r = client.post("/api/supplier-payments", json={
+        "supplier_id": 1, "amount": 100000, "mode": "upi", "cashier_id": 2, "paid_at": "2026-11-10T10:00:00",
+        "allocations": [{"purchase_id": posted["id"], "amount": 60000}]})
+    assert r.status_code == 201, r.text
+    pay = r.json()
+    assert pay["payment_no"] == "SP-1" and pay["paid_at"] == "2026-11-10 10:00:00"
+    assert pay["unallocated"] == 40000 and len(pay["allocations"]) == 1
+    assert client.get("/api/payables/balances/1").json()["balance"] == 5000
+    out = client.get("/api/payables/outstanding?supplier_id=1").json()
+    assert out[0]["outstanding"] == 45000 and out[0]["due_date"] == "2026-11-16"
+    assert client.get("/api/payables/unallocated").json()[0]["on_account"] == 40000
+    assert client.get("/api/stock/reconciliation").json()["ok"] is True
+
+
+def test_payment_numbers_increase(client):
+    a = client.post("/api/supplier-payments", json={"supplier_id": 1, "amount": 100, "mode": "cash", "cashier_id": 2}).json()
+    b = client.post("/api/supplier-payments", json={"supplier_id": 1, "amount": 100, "mode": "cash", "cashier_id": 2}).json()
+    assert (a["payment_no"], b["payment_no"]) == ("SP-1", "SP-2")
+    assert client.get("/api/payables/balances/1").json()["balance"] == -200  # paid on account
+    assert len(client.get("/api/supplier-payments?supplier_id=1").json()) == 2
+
+
+def test_allocate_later_and_allocation_rules(client):
+    first = post_purchase(client)
+    second = post_purchase(client, bill_no="B2", bill_date="2026-11-02")
+    cash = post_purchase(client, bill_no="B3", payment_mode="cash")
+    draft_id = client.post("/api/purchases", json=purchase(bill_no="B4")).json()["id"]
+    pay = client.post("/api/supplier-payments", json={
+        "supplier_id": 1, "amount": 100000, "mode": "cash", "cashier_id": 2,
+        "allocations": [{"purchase_id": first["id"], "amount": 60000}]}).json()
+    url = f"/api/supplier-payments/{pay['id']}/allocations"
+
+    def alloc(purchase_id, amount):
+        return client.post(url, json={"purchase_id": purchase_id, "amount": amount, "user_id": 2})
+
+    assert alloc(first["id"], 1000).status_code == 409            # one allocation per payment and purchase
+    assert alloc(second["id"], 40001).status_code == 400          # more than the payment has left
+    assert alloc(cash["id"], 100).status_code == 400              # cash purchases are not settled this way
+    assert alloc(draft_id, 100).status_code == 400                # draft
+    done = alloc(second["id"], 40000)
+    assert done.status_code == 201 and done.json()["unallocated"] == 0
+    assert alloc(second["id"], 1).status_code == 400              # the payment is now fully allocated
+    over = client.post("/api/supplier-payments", json={"supplier_id": 1, "amount": 999999, "mode": "cash", "cashier_id": 2}).json()
+    r = client.post(f"/api/supplier-payments/{over['id']}/allocations",
+                    json={"purchase_id": first["id"], "amount": 45001, "user_id": 2})
+    assert r.status_code == 400 and "still owed" in r.json()["detail"]
+
+
+def test_payment_validation_and_not_found(client):
+    base = {"supplier_id": 1, "amount": 100, "mode": "cash", "cashier_id": 2}
+    assert client.post("/api/supplier-payments", json={**base, "amount": 0}).status_code == 422
+    assert client.post("/api/supplier-payments", json={**base, "amount": 1.5}).status_code == 422
+    assert client.post("/api/supplier-payments", json={**base, "mode": "credit"}).status_code == 422
+    assert client.post("/api/supplier-payments", json={**base, "supplier_id": 99}).status_code == 400
+    assert client.post("/api/supplier-payments", json={**base, "cashier_id": 3}).status_code == 400
+    assert client.get("/api/supplier-payments/99").status_code == 404
+    assert client.post("/api/supplier-payments/99/allocations",
+                       json={"purchase_id": 1, "amount": 1, "user_id": 2}).status_code == 404
+    assert client.get("/api/payables/balances/99").status_code == 404

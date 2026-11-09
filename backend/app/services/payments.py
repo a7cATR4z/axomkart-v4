@@ -1,0 +1,78 @@
+"""Supplier payments: one payment, one journal entry, optional allocation to credit purchases."""
+from app.services.errors import ServiceError
+from app.services.ledger import MODE_ACCOUNT, atomic, next_document_no, now_ist, post_journal, require_active_user
+
+PAYMENT_COLUMNS = "id, payment_no, paid_at, supplier_id, amount, mode, notes, cashier_id"
+
+
+def _allocations(db, payment_id: int) -> list[dict]:
+    return db.all(
+        "SELECT id, payment_id, purchase_id, amount, allocated_at, allocated_by "
+        "FROM supplier_payment_allocations WHERE payment_id = :id ORDER BY id", {"id": payment_id})
+
+
+def get_payment(db, payment_id: int) -> dict:
+    payment = db.one(f"SELECT {PAYMENT_COLUMNS} FROM supplier_payments WHERE id = :id", {"id": payment_id})
+    if payment is None:
+        raise ServiceError(404, "Supplier payment not found")
+    payment["allocations"] = _allocations(db, payment_id)
+    payment["unallocated"] = payment["amount"] - sum(a["amount"] for a in payment["allocations"])
+    return payment
+
+
+def list_payments(db, supplier_id: int | None) -> list[dict]:
+    sql, params = f"SELECT {PAYMENT_COLUMNS} FROM supplier_payments", {}
+    if supplier_id is not None:
+        sql += " WHERE supplier_id = :s"
+        params["s"] = supplier_id
+    return db.all(sql + " ORDER BY id", params)
+
+
+def _insert_allocation(db, payment_id: int, purchase_id: int, amount: int, user_id: int, at: str) -> None:
+    # The database checks: same supplier, posted credit purchase, within the payment, within what is still owed.
+    db.execute(
+        "INSERT INTO supplier_payment_allocations(payment_id, purchase_id, amount, allocated_at, allocated_by) "
+        "VALUES (:p, :pu, :a, :at, :by)",
+        {"p": payment_id, "pu": purchase_id, "a": amount, "at": at, "by": user_id},
+    )
+
+
+def create_payment(db, body: dict) -> dict:
+    supplier = db.one("SELECT id FROM suppliers WHERE id = :id", {"id": body["supplier_id"]})
+    if supplier is None:
+        raise ServiceError(400, "Supplier not found")
+    require_active_user(db, body["cashier_id"], "Cashier")
+    paid_at = body.get("paid_at") or now_ist()
+    with atomic(db):
+        payment_no = next_document_no(db, "SP", "SP-")
+        payment_id = db.execute(
+            "INSERT INTO supplier_payments(payment_no, paid_at, supplier_id, amount, mode, notes, cashier_id) "
+            "VALUES (:no, :at, :s, :a, :m, :n, :c)",
+            {"no": payment_no, "at": paid_at, "s": body["supplier_id"], "a": body["amount"], "m": body["mode"],
+             "n": body.get("notes"), "c": body["cashier_id"]},
+        ).lastrowid
+        # Dr Supplier Payables (this supplier), Cr Cash / Bank.
+        post_journal(
+            db,
+            journal_no=f"JE-SPAY-{payment_id}",
+            entry_date=paid_at[:10],
+            source_type="supplier_payment",
+            source_ref=payment_no,
+            memo=f"Payment {payment_no}",
+            posted_by=body["cashier_id"],
+            lines=[
+                ("2000", body["amount"], 0, "supplier", body["supplier_id"]),
+                (MODE_ACCOUNT[body["mode"]], 0, body["amount"], None, None),
+            ],
+        )
+        for allocation in body.get("allocations") or []:
+            _insert_allocation(db, payment_id, allocation["purchase_id"], allocation["amount"], body["cashier_id"], paid_at)
+    return get_payment(db, payment_id)
+
+
+def allocate(db, payment_id: int, purchase_id: int, amount: int, user_id: int) -> dict:
+    get_payment(db, payment_id)  # 404 if missing
+    require_active_user(db, user_id, "User")
+    with atomic(db):
+        _insert_allocation(db, payment_id, purchase_id, amount, user_id, now_ist())
+    return get_payment(db, payment_id)
