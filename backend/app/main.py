@@ -1,8 +1,11 @@
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from app.api.bills import router as bills_router
 from app.api.customers import router as customers_router
+from app.api.barcodes import router as barcodes_router
 from app.api.items import router as items_router
+from app.api.opening import router as opening_router
 from app.api.payables import router as payables_router
 from app.api.purchases import router as purchases_router
 from app.api.stock import router as stock_router
@@ -23,9 +26,12 @@ async def service_error_handler(_request: Request, exc: ServiceError):
 app.include_router(system_router)
 app.include_router(users_router)
 app.include_router(items_router)
+app.include_router(barcodes_router)
+app.include_router(opening_router)
 app.include_router(customers_router)
 app.include_router(suppliers_router)
 app.include_router(purchases_router)
 app.include_router(stock_router)
 app.include_router(supplier_payments_router)
 app.include_router(payables_router)
+app.include_router(bills_router)

@@ -34,7 +34,7 @@ def fetch_all(conn, table: str, active: int | None, columns: str = "*") -> list[
     return [dict(r) for r in conn.execute(text(sql), params).mappings()]
 
 
-def insert_row(conn, table: str, data: dict, label: str) -> dict:
+def insert_row(conn, table: str, data: dict, label: str, columns: str = "*") -> dict:
     cols = list(data)
     sql = (
         f"INSERT INTO {table} ({', '.join(cols)}) "
@@ -47,7 +47,7 @@ def insert_row(conn, table: str, data: dict, label: str) -> dict:
     except IntegrityError as exc:
         conn.rollback()
         raise db_error(exc) from exc
-    return fetch_one(conn, table, new_id, label)
+    return fetch_one(conn, table, new_id, label, columns)
 
 
 def update_row(conn, table: str, row_id: int, data: dict, label: str) -> dict:
@@ -67,8 +67,8 @@ def update_row(conn, table: str, row_id: int, data: dict, label: str) -> dict:
     return fetch_one(conn, table, row_id, label)
 
 
-def deactivate_row(conn, table: str, row_id: int, label: str) -> dict:
+def deactivate_row(conn, table: str, row_id: int, label: str, columns: str = "*") -> dict:
     fetch_one(conn, table, row_id, label)  # 404 if missing
     conn.execute(text(f"UPDATE {table} SET active = 0 WHERE id = :id"), {"id": row_id})
     conn.commit()
-    return fetch_one(conn, table, row_id, label)
+    return fetch_one(conn, table, row_id, label, columns)

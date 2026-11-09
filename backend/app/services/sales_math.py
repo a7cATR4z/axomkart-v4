@@ -1,0 +1,32 @@
+"""Sale line and bill maths (spec 3b rules 1-5). Integer paise, basis points and milli-units; no floats.
+
+Rounding is always half-up through money.div_half_up. Module 5 handles intra-state (CGST + SGST) sales only.
+"""
+from app.services.money import div_half_up
+
+
+def sale_line_amounts(qty_milli: int, unit_price: int, discount_bp: int, gst_rate_bp: int, tax_mode: str) -> dict:
+    """One sale line.
+
+    gross    = qty x price, half-up to the paisa (rule 1)
+    line     = gross x (1 - discount %), half-up; discount = gross - line (rule 2)
+    inclusive: CGST = SGST = line x rate / (100 + rate) / 2, each half-up; taxable = line - CGST - SGST (rule 3)
+    exclusive: taxable = line; CGST = SGST = taxable x rate / 200, each half-up; total = taxable + CGST + SGST (rule 4)
+    """
+    gross = div_half_up(qty_milli * unit_price, 1000)
+    line = div_half_up(gross * (10000 - discount_bp), 10000)
+    if tax_mode == "inclusive":
+        cgst = div_half_up(line * gst_rate_bp, 2 * (10000 + gst_rate_bp))
+        taxable = line - 2 * cgst
+    else:
+        taxable = line
+        cgst = div_half_up(taxable * gst_rate_bp, 20000)
+    return {"gross": gross, "discount": gross - line, "taxable": taxable, "cgst": cgst, "sgst": cgst, "igst": 0,
+            "line_total": taxable + 2 * cgst}
+
+
+def bill_round_off(sum_of_lines: int, round_to_rupee: bool) -> int:
+    """Round-off to the nearest rupee, .50 up (rule 5). May be negative. Never changes line tax."""
+    if not round_to_rupee:
+        return 0
+    return div_half_up(sum_of_lines, 100) * 100 - sum_of_lines

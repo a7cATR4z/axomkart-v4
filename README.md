@@ -1,4 +1,4 @@
-# AxomKart V4 — Modules 1 to 3
+# AxomKart V4 — Modules 1 to 5
 
 This module contains only the backend skeleton, SQLite connection setup, health endpoint, and Alembic schema baseline.
 
@@ -56,3 +56,33 @@ The API reads the database at `backend/data/axomkart.db`. Create it first with t
 - Rules kept in the database: totals must equal lines, review before posting, no duplicate supplier bill, posted purchases immutable, locked periods, stock fractions and negative stock, allocation limits. Error codes: 409 for a UNIQUE clash or "already posted", 400 for any other database rule or bad reference, 422 for bad input, 404 for a missing record.
 - App rules added here: a pack item cannot be bought (buy its base item); inactive suppliers and items cannot be bought; reviewers, posters and cashiers must be active users; a non-credit purchase is journalled straight to Cash or Bank/UPI and never touches Supplier Payables.
 - Not in this module: opening stock and balances, purchase returns, purchase orders, OCR import, GST set-off.
+
+## Module 4: opening position, barcodes, users, V3 workbook import
+- **Users**: `POST /api/users` (name, role) and `POST /api/users/{id}/deactivate`. No PIN or login yet. Create the owner first; every review, posting and payment needs an active user id.
+- **Barcodes**: `POST /api/items/{id}/barcodes`, `GET /api/items/{id}/barcodes`, `GET /api/barcodes/{barcode}` (finds the item). Barcodes are text, so leading zeros are kept.
+- **Opening entry** (`GET/POST /api/opening`): the one entry that starts the books, posted once and only as the first entry (before any stock movement or journal). It takes the opening date, cash, bank, stock lines (item, quantity in milli-units, optional unit cost in paise, defaulting to the item's purchase price; optional batch number and expiry date) and the equity account (`3000` Owner Capital by default, or `9990` Opening Balance Suspense). Customer and supplier opening balances are read from the customers and suppliers themselves, so enter them in the master data first (positive customer balance = they owe us; positive supplier balance = we owe them). The entry debits cash, bank, inventory and receivables, credits payables, and puts the balancing figure in equity. Afterwards `opening_balance` cannot be changed or set on new customers and suppliers (409); record a normal transaction instead. A pack cannot hold opening stock (use its base item), and inactive items cannot receive stock (deactivate them after the opening).
+- **V3 workbook import** (`tools\import_v3_workbook.py`): reads Product_Master, Suppliers, Customers, Expiry_Tracking and Opening_Balances from a V3 workbook and loads them through the API. It checks the workbook first and loads nothing if there are errors; stock, receivables and payables are worked out from the sheets and compared with the Opening_Balances sheet. It is not atomic: if it stops half way, delete `backend\data\axomkart.db*`, run the Alembic upgrade and start again.
+
+Day-one routine on a new database:
+```powershell
+.\.venv\Scripts\python.exe -m alembic -c backend\alembic.ini upgrade head
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend        # leave running
+# in a second window:
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/api/users -ContentType 'application/json' -Body '{"name":"Owner","role":"owner"}'
+.\.venv\Scripts\python.exe tools\import_v3_workbook.py --workbook MyShop.xlsx --as-of 2026-11-01 --user-id 1 --dry-run
+.\.venv\Scripts\python.exe tools\import_v3_workbook.py --workbook MyShop.xlsx --as-of 2026-11-01 --user-id 1
+```
+Mapping notes: prices are rupees in the sheet and paise in V4; units Kg, g, L, ml and Dozen accept fractions, other units are whole numbers only; GST % becomes basis points (5 -> 500); Opening Stock is valued at the Purchase Price; items listed in Expiry_Tracking get expiry tracking, and their batches are loaded only when the batch quantities add up to the opening stock (otherwise a warning is printed and the stock is loaded without batches).
+
+
+## Module 5: sales billing core
+Endpoints (see `/docs`): `POST /api/bills/preview` (totals before payment, saves nothing), `POST /api/bills` (creates and posts
+the bill in one transaction), `GET /api/bills`, `GET /api/bills/{id}`.
+
+Example (Rs 140.00 per kg Toor Dal, 1.104 kg, paid in cash; amounts are paise, quantity is milli-units):
+```json
+{"cashier_id": 2, "lines": [{"item_id": 1, "qty_milli": 1104}],
+ "payments": [{"mode": "cash", "amount": 15500, "tendered": 20000}]}
+```
+Call the preview first to get the net total (here 15500). A bill needs payments that add up to exactly the net total.
+Not in Module 5: offers, loyalty, returns, voids, inter-state (IGST) sales, customer receipts.

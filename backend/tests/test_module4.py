@@ -1,0 +1,253 @@
+"""Module 4: opening position, barcodes, user creation, and the V3 workbook import (end to end through the API)."""
+import sqlite3
+import sys
+from pathlib import Path
+
+import pytest
+
+BACKEND = Path(__file__).resolve().parents[1]
+ROOT = BACKEND.parent
+sys.path.insert(0, str(BACKEND))
+sys.path.insert(0, str(ROOT / "tools"))
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+import import_v3_workbook as importer  # noqa: E402
+from app.db.deps import get_conn  # noqa: E402
+from app.db.engine import build_engine  # noqa: E402
+from app.main import app  # noqa: E402
+
+PACK = BACKEND / "tests" / "data" / "AxomKart_Test_Data_Pack.xlsx"
+
+
+@pytest.fixture()
+def env(tmp_path):
+    db_path = tmp_path / "test.db"
+    con = sqlite3.connect(db_path)
+    con.executescript((ROOT / "schema.sql").read_text(encoding="utf-8"))
+    con.commit()
+    con.close()
+    test_engine = build_engine(f"sqlite:///{db_path.as_posix()}")
+
+    def override():
+        with test_engine.connect() as conn:
+            yield conn
+
+    app.dependency_overrides[get_conn] = override
+    with TestClient(app) as client:
+        yield client, db_path
+    app.dependency_overrides.clear()
+    test_engine.dispose()
+
+
+@pytest.fixture()
+def client(env):
+    return env[0]
+
+
+def make_owner(client):
+    r = client.post("/api/users", json={"name": "Owner", "role": "owner"})
+    assert r.status_code == 201, r.text
+    return r.json()["id"]
+
+
+def make_item(client, sku="RICE", **over):
+    body = {"sku": sku, "name": sku, "unit": "Bag", "sell_price": 65000, "cost_price": 50000}
+    body.update(over)
+    r = client.post("/api/items", json=body)
+    assert r.status_code == 201, r.text
+    return r.json()["id"]
+
+
+# ---------- users ----------
+def test_create_user_without_exposing_pin_hash(client):
+    r = client.post("/api/users", json={"name": "Owner", "role": "owner"})
+    assert r.status_code == 201 and r.json() == {"id": 1, "name": "Owner", "role": "owner", "active": 1}
+    assert client.post("/api/users", json={"name": "Owner", "role": "owner"}).status_code == 409  # unique name
+    assert client.post("/api/users", json={"name": "Boss", "role": "boss"}).status_code == 422
+    assert client.post("/api/users", json={"name": "Boss", "role": "owner", "pin_hash": "x"}).status_code == 422
+    r = client.post("/api/users/1/deactivate")
+    assert r.status_code == 200 and r.json()["active"] == 0 and "pin_hash" not in r.json()
+    assert client.post("/api/users/99/deactivate").status_code == 404
+    assert client.delete("/api/users/1").status_code == 405
+
+
+# ---------- barcodes ----------
+def test_barcodes_keep_leading_zeros_and_find_the_item(client):
+    item_id = make_item(client)
+    assert client.post(f"/api/items/{item_id}/barcodes", json={"barcode": "0012345"}).status_code == 201
+    assert client.post(f"/api/items/{item_id}/barcodes", json={"barcode": "0012345"}).status_code == 409
+    other = make_item(client, "DAL")
+    assert client.post(f"/api/items/{other}/barcodes", json={"barcode": "0012345"}).status_code == 409
+    assert client.get(f"/api/items/{item_id}/barcodes").json() == [{"barcode": "0012345", "item_id": item_id}]
+    found = client.get("/api/barcodes/0012345").json()
+    assert found["item"]["sku"] == "RICE" and found["item"]["sell_price"] == 65000
+    assert client.get("/api/barcodes/nope").status_code == 404
+    assert client.post("/api/items/99/barcodes", json={"barcode": "1"}).status_code == 404
+    assert client.post(f"/api/items/{item_id}/barcodes", json={"barcode": " "}).status_code == 422
+
+
+# ---------- opening ----------
+def test_opening_status_before_posting(client):
+    make_owner(client)
+    client.post("/api/customers", json={"code": "C1", "name": "A", "opening_balance": 50000})
+    client.post("/api/suppliers", json={"code": "S1", "name": "B", "opening_balance": 300000})
+    status = client.get("/api/opening").json()
+    assert status["posted"] is False and status["can_post"] is True
+    assert status["master_data"] == {"customers_with_balance": 1, "receivables": 50000,
+                                     "suppliers_with_balance": 1, "payables": 300000}
+
+
+def test_opening_posts_stock_cash_bank_and_party_balances(client):
+    owner = make_owner(client)
+    rice = make_item(client, "RICE")
+    dal = make_item(client, "DAL", unit="kg", allow_fraction=1, cost_price=9000)
+    client.post("/api/customers", json={"code": "C1", "name": "Owes", "opening_balance": 50000})
+    client.post("/api/suppliers", json={"code": "S1", "name": "We owe", "opening_balance": 300000})
+    r = client.post("/api/opening", json={
+        "as_of": "2026-11-01", "user_id": owner, "cash": 500000, "bank": 2000000,
+        "lines": [{"item_id": rice, "qty_milli": 20000},                       # cost defaults to the item's price
+                  {"item_id": dal, "qty_milli": 25500, "unit_cost": 8000}]})  # 25.5 kg at Rs 80
+    assert r.status_code == 201, r.text
+    body = r.json()
+    assert body["inventory"] == 20 * 50000 + 204000 and body["receivables"] == 50000 and body["payables"] == 300000
+    # assets 500000 + 2000000 + 1204000 + 50000 = 3754000; liabilities 300000; equity = 3454000
+    assert body["equity_credit"] == 3454000 and body["equity_account"] == "3000"
+    assert client.get("/api/stock/1").json()["qty_milli"] == 20000
+    assert client.get("/api/stock/2").json() ["value_paise"] == 204000
+    recon = client.get("/api/stock/reconciliation").json()
+    assert recon["ok"] is True and recon["ledger_paise"] == 1204000
+    assert client.get("/api/payables/balances/1").json()["balance"] == 300000
+    status = client.get("/api/opening").json()
+    assert status["posted"] is True and {l["account"] for l in status["lines"]} == {"1000", "1010", "1100", "1200", "2000", "3000"}
+
+
+def test_opening_can_only_be_posted_once(client):
+    owner = make_owner(client)
+    body = {"as_of": "2026-11-01", "user_id": owner, "cash": 100}
+    assert client.post("/api/opening", json=body).status_code == 201
+    assert client.post("/api/opening", json=body).status_code == 409
+
+
+def test_opening_must_be_first_entry(client):
+    owner = make_owner(client)
+    sup = client.post("/api/suppliers", json={"code": "S1", "name": "S"}).json()["id"]
+    item = make_item(client)
+    d = client.post("/api/purchases", json={"supplier_id": sup, "bill_no": "B1", "bill_date": "2026-11-01",
+                                            "supply_type": "intra", "payment_mode": "cash",
+                                            "lines": [{"item_id": item, "qty_milli": 1000, "unit_cost": 100}]}).json()
+    client.post(f"/api/purchases/{d['id']}/review", json={"user_id": owner})
+    assert client.post(f"/api/purchases/{d['id']}/post", json={"user_id": owner}).status_code == 200
+    r = client.post("/api/opening", json={"as_of": "2026-11-01", "user_id": owner, "cash": 100})
+    assert r.status_code == 409 and "first entry" in r.json()["detail"]
+    assert client.get("/api/opening").json()["can_post"] is False
+
+
+def test_opening_line_rules(client):
+    owner = make_owner(client)
+    rice = make_item(client, "RICE")
+    pack = make_item(client, "RICE5", base_item_id=rice, base_units_milli=5000)
+    inactive = make_item(client, "OLD")
+    client.post(f"/api/items/{inactive}/deactivate")
+    base = {"as_of": "2026-11-01", "user_id": owner}
+
+    def post(lines, **over):
+        return client.post("/api/opening", json={**base, "lines": lines, **over})
+
+    assert post([{"item_id": pack, "qty_milli": 1000}]).status_code == 400
+    assert post([{"item_id": inactive, "qty_milli": 1000}]).status_code == 400
+    assert post([{"item_id": 99, "qty_milli": 1000}]).status_code == 400
+    assert post([{"item_id": rice, "qty_milli": 0}]).status_code == 422
+    assert post([{"item_id": rice, "qty_milli": 1000, "unit_cost": 1.5}]).status_code == 422
+    assert post([{"item_id": rice, "qty_milli": 1500}]).status_code == 400            # fraction on a count item
+    assert client.post("/api/opening", json={"as_of": "2026-11-01", "user_id": 99, "cash": 1}).status_code == 400
+    assert client.post("/api/opening", json={**base}).status_code == 400              # nothing to post
+    assert client.post("/api/opening", json={**base, "cash": -1}).status_code == 422
+    assert client.post("/api/opening", json={**base, "cash": 1, "equity_account": "5000"}).status_code == 422
+    assert client.get("/api/stock/1").json()["qty_milli"] == 0                        # every refusal left no trace
+    assert client.get("/api/opening").json()["posted"] is False
+
+
+def test_opening_with_suspense_account_and_batches(env):
+    client, db_path = env
+    owner = make_owner(client)
+    milk = make_item(client, "MILK", unit="Pkt", cost_price=2400, track_expiry=1)
+    r = client.post("/api/opening", json={
+        "as_of": "2026-11-01", "user_id": owner, "equity_account": "9990",
+        "lines": [{"item_id": milk, "qty_milli": 5000, "batch_no": "M1", "expiry_date": "2026-11-05"},
+                  {"item_id": milk, "qty_milli": 10000, "batch_no": "M2", "expiry_date": "2026-11-20"}]})
+    assert r.status_code == 201, r.text
+    assert r.json()["equity_account"] == "9990" and r.json()["inventory"] == 36000
+    con = sqlite3.connect(db_path)
+    assert con.execute("SELECT batch_no, qty_milli FROM batch_stock ORDER BY batch_no").fetchall() == [("M1", 5000), ("M2", 10000)]
+    con.close()
+
+
+def test_opening_balances_are_locked_afterwards(client):
+    owner = make_owner(client)
+    cust = client.post("/api/customers", json={"code": "C1", "name": "A", "opening_balance": 50000}).json()["id"]
+    sup = client.post("/api/suppliers", json={"code": "S1", "name": "B", "opening_balance": 70000}).json()["id"]
+    # before posting they can still be corrected
+    assert client.put(f"/api/customers/{cust}", json={"opening_balance": 60000}).status_code == 200
+    assert client.post("/api/opening", json={"as_of": "2026-11-01", "user_id": owner, "cash": 1}).status_code == 201
+    assert client.put(f"/api/customers/{cust}", json={"opening_balance": 1}).status_code == 409
+    assert client.put(f"/api/suppliers/{sup}", json={"opening_balance": 1}).status_code == 409
+    assert client.post("/api/customers", json={"code": "C2", "name": "New", "opening_balance": 5}).status_code == 409
+    assert client.post("/api/suppliers", json={"code": "S2", "name": "New", "opening_balance": 5}).status_code == 409
+    # unchanged value and other edits are fine; a new party with no balance is fine
+    assert client.put(f"/api/customers/{cust}", json={"opening_balance": 60000, "phone": "9"}).status_code == 200
+    assert client.put(f"/api/suppliers/{sup}", json={"name": "Renamed"}).status_code == 200
+    assert client.post("/api/customers", json={"code": "C3", "name": "Walk-in"}).status_code == 201
+    assert client.put("/api/customers/99", json={"opening_balance": 1}).status_code == 404
+
+
+# ---------- V3 workbook import, end to end ----------
+def test_import_reads_the_v3_test_pack_and_matches_its_opening_sheet():
+    parsed = importer.read_workbook(str(PACK))
+    assert parsed.errors == []
+    assert (len(parsed.suppliers), len(parsed.customers), len(parsed.items)) == (5, 11, 40)
+    assert parsed.cash == 500000 and parsed.bank == 2000000
+    assert importer.stock_value(parsed) == 6237400                       # Rs 62,374.00, as on the V3 sheet
+    assert all(line.endswith("OK") for line in parsed.checks) and len(parsed.checks) == 3
+    assert any("BISC001" in w for w in parsed.warnings)                  # batch total 80 vs opening stock 50
+    pack = next(i for i in parsed.items if i["sku"] == "EGG-H15")
+    assert pack["_base_sku"] == "EGG-PC" and pack["base_units_milli"] == 15000 and pack["allow_fraction"] == 0
+    ml = next(i for i in parsed.items if i["sku"] == "FLOOR-CLEAN-ML")
+    assert ml["cost_price"] == 10 and ml["allow_fraction"] == 1          # Rs 0.10 per ml
+
+
+def test_import_runs_end_to_end_and_reproduces_the_v3_opening_figures(env):
+    client, db_path = env
+    owner = make_owner(client)
+    parsed = importer.read_workbook(str(PACK))
+    result = importer.run_import(client, parsed, "2026-11-01", owner, log=lambda _m: None)
+    assert result["inventory"] == 6237400 and result["receivables"] == 170000 and result["payables"] == 300000
+    assert result["equity_credit"] == 8607400                            # V3 sheet: Owner Capital 86,074.00
+    assert client.get("/api/stock/reconciliation").json()["ok"] is True
+    assert len(client.get("/api/items").json()) == 40
+    assert len(client.get("/api/items?active=0").json()) == 1            # T-INACTIVE, deactivated after the opening
+    assert len(client.get("/api/customers?active=0").json()) == 1        # C008
+    assert client.get("/api/barcodes/890000000001").json()["item"]["sku"] == "RICE001"
+    con = sqlite3.connect(db_path)
+    assert con.execute("SELECT COUNT(*) FROM item_batches").fetchone()[0] == 6
+    assert con.execute("SELECT SUM(balance) FROM customer_balance").fetchone()[0] == 170000
+    assert con.execute("SELECT SUM(balance) FROM supplier_balance").fetchone()[0] == 300000
+    con.close()
+
+
+def test_import_stops_before_loading_when_the_workbook_has_errors(tmp_path):
+    import openpyxl
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Product_Master"
+    ws.append(["SKU", "Product Name", "Unit", "Purchase Price", "Selling Price", "Supplier", "Opening Stock"])
+    ws.append(["A1", "Item", "Pc", 10, 15, "SUPX", 1.2345])   # unknown supplier and 4 decimals
+    ws.append(["A1", "Item again", "Pc", 10, 15, None, 1])    # duplicate SKU
+    for name, header in (("Suppliers", ["Supplier ID", "Supplier Name"]), ("Customers", ["Customer ID", "Customer Name"])):
+        wb.create_sheet(name).append(header)
+    path = tmp_path / "bad.xlsx"
+    wb.save(path)
+    parsed = importer.read_workbook(str(path))
+    assert any("SUPX" in e for e in parsed.errors) and any("Duplicate SKU" in e for e in parsed.errors)
+    assert any("more than 3 decimals" in e for e in parsed.errors)

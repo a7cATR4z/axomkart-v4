@@ -3,6 +3,9 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from app.api.crud import deactivate_row, fetch_all, fetch_one, insert_row, update_row
 from app.db.deps import get_conn
+from app.services import opening
+from app.services.db import Db
+from app.services.errors import ServiceError
 
 router = APIRouter(prefix="/api/suppliers", tags=["suppliers"])
 
@@ -33,6 +36,8 @@ class SupplierUpdate(BaseModel):
 
 @router.post("", status_code=201)
 def create_supplier(body: SupplierCreate, conn=Depends(get_conn)):
+    if body.opening_balance != 0 and opening.is_posted(Db(conn)):
+        raise ServiceError(409, "Opening balances are locked once the opening entry is posted; record a normal transaction instead")
     return insert_row(conn, "suppliers", body.model_dump(), "Supplier")
 
 
@@ -48,7 +53,12 @@ def get_supplier(supplier_id: int, conn=Depends(get_conn)):
 
 @router.put("/{supplier_id}")
 def update_supplier(supplier_id: int, body: SupplierUpdate, conn=Depends(get_conn)):
-    return update_row(conn, "suppliers", supplier_id, body.model_dump(exclude_unset=True), "Supplier")
+    data = body.model_dump(exclude_unset=True)
+    if "opening_balance" in data and opening.is_posted(Db(conn)):
+        current = fetch_one(conn, "suppliers", supplier_id, "Supplier")   # 404 if missing
+        if data["opening_balance"] != current["opening_balance"]:
+            raise ServiceError(409, "Opening balances are locked once the opening entry is posted; record a normal transaction instead")
+    return update_row(conn, "suppliers", supplier_id, data, "Supplier")
 
 
 @router.post("/{supplier_id}/deactivate")

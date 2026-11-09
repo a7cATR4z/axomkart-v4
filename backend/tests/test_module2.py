@@ -66,8 +66,8 @@ def test_user_not_found(client):
     assert client.get("/api/users/99").status_code == 404
 
 
-def test_users_are_read_only(client):
-    assert client.post("/api/users", json={"name": "X", "role": "owner"}).status_code == 405
+def test_users_cannot_be_deleted(client):
+    # Module 4 added create and deactivate; deleting a user is still not possible.
     assert client.delete("/api/users/1").status_code == 405
 
 

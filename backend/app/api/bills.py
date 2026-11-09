@@ -1,0 +1,56 @@
+from typing import Literal
+
+from fastapi import APIRouter, Depends, Query
+from pydantic import BaseModel, ConfigDict, Field, StrictInt
+
+from app.db.deps import get_db
+from app.services import billing
+
+router = APIRouter(prefix="/api/bills", tags=["bills"])
+
+
+class BillLineIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    item_id: StrictInt = Field(gt=0)
+    qty_milli: StrictInt = Field(gt=0)                              # 1.5 kg = 1500
+    unit_price: StrictInt | None = Field(default=None, ge=0)        # paise; default: the item's selling price
+    discount_bp: StrictInt = Field(default=0, ge=0, le=10000)       # manual discount, 5% = 500
+    batch_id: StrictInt | None = Field(default=None, gt=0)          # optional; expired batches are refused
+
+
+class PaymentIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    mode: Literal["cash", "upi", "card", "credit", "other"]
+    amount: StrictInt = Field(gt=0)                                 # paise, counted towards the net total
+    tendered: StrictInt | None = Field(default=None, ge=0)          # cash handed over (cash only); change = tendered - amount
+    ref: str | None = None
+
+
+class BillIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    cashier_id: StrictInt = Field(gt=0)
+    customer_id: StrictInt | None = Field(default=None, gt=0)
+    tax_mode: Literal["inclusive", "exclusive"] | None = None       # default: setting tax_mode_default
+    override_by: StrictInt | None = Field(default=None, gt=0)       # manager/owner allowing negative stock
+    lines: list[BillLineIn] = Field(min_length=1)
+    payments: list[PaymentIn] | None = None                         # required to post; ignored by the preview
+
+
+@router.post("/preview")
+def preview_bill(body: BillIn, db=Depends(get_db)):
+    return billing.preview(db, body.model_dump(mode="json"))
+
+
+@router.post("", status_code=201)
+def create_bill(body: BillIn, db=Depends(get_db)):
+    return billing.create_bill(db, body.model_dump(mode="json"))
+
+
+@router.get("")
+def list_bills(customer_id: int | None = None, limit: int = Query(50, ge=1, le=500), db=Depends(get_db)):
+    return billing.list_bills(db, customer_id, limit)
+
+
+@router.get("/{bill_id}")
+def get_bill(bill_id: int, db=Depends(get_db)):
+    return billing.get_bill(db, bill_id)
