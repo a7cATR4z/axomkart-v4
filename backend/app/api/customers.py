@@ -4,6 +4,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from app.api.crud import deactivate_row, fetch_all, fetch_one, insert_row, update_row
 from app.db.deps import get_conn
 from app.services import opening
+from app.services.master_data import next_party_code
 from app.services.db import Db
 from app.services.errors import ServiceError
 
@@ -12,7 +13,7 @@ router = APIRouter(prefix="/api/customers", tags=["customers"])
 
 class CustomerCreate(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    code: str = Field(min_length=1)
+    code: str | None = Field(default=None, min_length=1)
     name: str = Field(min_length=1)
     phone: str | None = None
     gstin: str | None = None
@@ -38,7 +39,10 @@ class CustomerUpdate(BaseModel):
 def create_customer(body: CustomerCreate, conn=Depends(get_conn)):
     if body.opening_balance != 0 and opening.is_posted(Db(conn)):
         raise ServiceError(409, "Opening balances are locked once the opening entry is posted; record a normal transaction instead")
-    return insert_row(conn, "customers", body.model_dump(), "Customer")
+    data = body.model_dump()
+    if not data["code"]:
+        data["code"] = next_party_code(conn, "customers", "customer_code", "C")
+    return insert_row(conn, "customers", data, "Customer")
 
 
 @router.get("")

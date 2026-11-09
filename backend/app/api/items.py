@@ -5,6 +5,8 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from app.api.crud import deactivate_row, fetch_all, fetch_one, insert_row, update_row
 from app.db.deps import get_conn
+from app.services.db import Db
+from app.services.ledger import atomic
 
 router = APIRouter(prefix="/api/items", tags=["items"])
 
@@ -16,6 +18,7 @@ Flag = Literal[0, 1]
 class ItemCreate(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     sku: str = Field(min_length=1)
+    barcode: str | None = Field(default=None, min_length=1)
     name: str = Field(min_length=1)
     unit: str = Field(min_length=1)
     sell_price: Paise = Field(ge=0)
@@ -54,7 +57,24 @@ class ItemUpdate(BaseModel):
 
 @router.post("", status_code=201)
 def create_item(body: ItemCreate, conn=Depends(get_conn)):
-    return insert_row(conn, "items", body.model_dump(), "Item")
+    data = body.model_dump(exclude={"barcode"})
+    barcode = body.barcode
+    if barcode is None:
+        return insert_row(conn, "items", data, "Item")
+    db = Db(conn)
+    with atomic(db):
+        columns = list(data)
+        result = db.execute(
+            f"INSERT INTO items ({', '.join(columns)}) "
+            f"VALUES ({', '.join(':' + column for column in columns)})",
+            data,
+        )
+        item_id = result.lastrowid
+        db.execute(
+            "INSERT INTO item_barcodes(barcode, item_id) VALUES (:barcode, :item_id)",
+            {"barcode": barcode, "item_id": item_id},
+        )
+    return fetch_one(conn, "items", item_id, "Item")
 
 
 @router.get("")
