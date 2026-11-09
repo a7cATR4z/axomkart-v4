@@ -8,16 +8,16 @@ Priority order for every decision: stability, correctness, simplicity, usability
 
 ## 0. Before ChatGPT writes anything (Claude's job)
 
-These must exist and be frozen first. Do not start Module 1 without them.
+Keep schema.sql frozen. spec.md remains a draft until its open business-rule items are resolved; do not describe the business rules as frozen.
 
 1. **Reconciled schema** (`schema.sql`): the 37-table structure plus the v0_2 trigger layer, one naming set, with the gaps added (offers, void log, purchase orders, aliases, loyalty if used).
 2. **Schema tests** (`test_schema.py`): keep the standalone schema guard and its pytest wrapper passing. Report the schema guard count separately from pytest.
 3. **Spec** (`spec.md`): the V3.5.27 business rules (GST inclusive/exclusive, round-off, weighted-average cost, returns, expiry, period lock) and the decided discount/offer rule.
 4. **Git repository** with the reconciled SQL baseline tagged `schema-v1-frozen` (historical commit f924769; schema-freeze-1 was not created). Keep the business specification's draft status explicit.
 
-Open decisions that block the freeze:
-- Where a discount or offer is applied, so that the payable amount, paid amount, change, receipt, journal and ledgers all use one final figure.
-- Which features stay out of V4 (loyalty, purchase orders, dues follow-up, supplier-bill aliases).
+Historical owner decisions (resolved and recorded in spec.md):
+- Discount/offer ordering uses one final payable figure for payment, change, receipts, journals and ledgers (see spec section 4).
+- Loyalty, purchase orders, dues follow-up and supplier-bill aliases remain in the schema; implementation is staged and is not implied by their presence.
 
 ---
 

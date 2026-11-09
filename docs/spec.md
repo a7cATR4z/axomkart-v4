@@ -1,6 +1,6 @@
 # AxomKart V4 Specification (DRAFT 1, for owner review)
 
-Status: candidate. Not frozen. Freeze only after the items in section 10 are done.
+Status: draft and not frozen as a business-rules document. schema.sql is a separate frozen SQL baseline; the remaining section 10 items still need review.
 Reference system: V3.5.27 (stays live until V4 passes reconciliation).
 Priority order: stability, correctness, simplicity, usability, automation, extra features.
 
@@ -12,7 +12,7 @@ How each rule below is marked:
 
 ## 1. Files and naming
 
-- `schema.sql` (database), `test_schema.py` (120 tests, all passing), this `spec.md`.
+- schema.sql (database), test_schema.py (standalone guard: 173 checks passed on 2026-11-10), this spec.md. The pytest wrapper and current suite are counted separately.
 - Table names follow the tested v0_2 file, not the earlier 37-table draft. [decision] Reason: its 46 triggers and tests depend on these names. The API may still use `/api/sales`; the table is `bills`.
 
 | Earlier draft | Schema name |
