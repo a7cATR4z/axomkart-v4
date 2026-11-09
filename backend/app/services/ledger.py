@@ -15,9 +15,11 @@ def now_ist() -> str:
 
 
 @contextmanager
-def atomic(db):
+def atomic(db, *, immediate: bool = False):
     """Commit when the block finishes; roll everything back if anything fails."""
     try:
+        if immediate:
+            db.begin_immediate()
         yield
         db.commit()
     except db.integrity_errors as exc:

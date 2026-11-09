@@ -1,7 +1,9 @@
 """Module 6: sales returns and voids. Every test uses a throwaway database built from schema.sql."""
 import sqlite3
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier, BrokenBarrierError
 
 import pytest
 
@@ -349,6 +351,72 @@ def test_posted_returns_and_voids_are_locked(env):
             con.execute(sql)
     con.close()
     assert v["return"]["status"] == "posted"
+
+
+def test_return_and_void_reverse_points_for_paid_bill(env):
+    client, db = env
+    bill = tea_bill(client, customer_id=1)
+    con = sqlite3.connect(db)
+    con.execute(
+        "INSERT INTO loyalty_ledger(customer_id, at, points, reason, ref_table, ref_id) "
+        "VALUES (1, '2026-11-01 12:00:00', 6, 'earned', 'bills', ?)",
+        (bill["id"],),
+    )
+    con.commit()
+    con.close()
+
+    partial = ret(client, bill, {1: 1000}).json()
+    assert partial["loyalty_points_reversed"] == 2
+    assert q(db, "SELECT points FROM loyalty_ledger WHERE reason='return_reversal' ORDER BY id") == [(-2,)]
+    assert q(db, "SELECT SUM(points) FROM loyalty_ledger WHERE customer_id=1") == [(4,)]
+
+    voided = void(client, bill).json()["return"]
+    assert voided["loyalty_points_reversed"] == 4
+    assert q(db, "SELECT points FROM loyalty_ledger WHERE reason='return_reversal' ORDER BY id") == [(-2,), (-4,)]
+    assert q(db, "SELECT SUM(points) FROM loyalty_ledger WHERE customer_id=1") == [(0,)]
+
+
+def test_concurrent_returns_use_current_rounding_remainder(env, monkeypatch):
+    client, db = env
+    buy(client, 1, 10000, 10000, "RACE")
+    # Two units with a 1 bp discount produce an odd-paise line total. Two stale half-line
+    # calculations would each round up and refund one paisa more than the saved line total.
+    bill = sale(client, [{"item_id": 1, "qty_milli": 2000, "discount_bp": 1}],
+                [{"mode": "cash", "amount": 28000}]).json()
+    assert bill["lines"][0]["line_total"] == 27997
+
+    from app.db.engine import build_engine
+    from app.services.db import Db
+    import app.services.sales_returns as returns_service
+
+    barrier = Barrier(2)
+    original_math = returns_service.return_line_amounts
+
+    def synchronized_math(*args, **kwargs):
+        try:
+            barrier.wait(timeout=0.5)
+        except BrokenBarrierError:
+            pass
+        return original_math(*args, **kwargs)
+
+    monkeypatch.setattr(returns_service, "return_line_amounts", synchronized_math)
+    engine = build_engine(f"sqlite:///{db.as_posix()}")
+    body = {"bill_id": bill["id"], "cashier_id": 2, "approved_by": 4, "refund_mode": "cash",
+            "lines": [{"bill_line_id": bill["lines"][0]["id"], "qty_milli": 1000}]}
+
+    def post_return():
+        with engine.connect() as conn:
+            return returns_service.create_return(Db(conn), body)
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda _n: post_return(), range(2)))
+    finally:
+        engine.dispose()
+
+    assert [r["status"] for r in results] == ["posted", "posted"]
+    assert q(db, "SELECT SUM(taxable+cgst+sgst+igst) FROM sales_return_lines") == [(27997,)]
+    assert q(db, "SELECT SUM(qty_milli) FROM sales_return_lines") == [(2000,)]
 
 
 # ---------- request validation (FastAPI) ----------

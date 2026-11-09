@@ -25,6 +25,11 @@ class Db:
     def rollback(self) -> None:
         self._conn.rollback()
 
+    def begin_immediate(self) -> None:
+        """Acquire SQLite's write lock before read-modify-write business logic."""
+        if self._conn.dialect.name == "sqlite":
+            self._conn.exec_driver_sql("BEGIN IMMEDIATE")
+
     @staticmethod
     def error_text(exc: IntegrityError) -> str:
         return str(exc.orig)

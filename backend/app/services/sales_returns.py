@@ -1,8 +1,8 @@
 """Sales returns and voids (Module 6).
 
 A return uses the original bill line's saved price, tax and cost, never the current item master (spec 5). A void is a
-posted return of everything still unreturned, plus a bill_voids row (spec 5 rule 3). Loyalty and customer receipts are
-not part of this module.
+posted return of everything still unreturned, plus a bill_voids row (spec 5 rule 3). Earned loyalty points are reversed
+as returns reduce the eligible amount paid on the bill.
 """
 from app.services.errors import ServiceError
 from app.services.ledger import atomic, next_document_no, now_ist, post_journal, require_active_user
@@ -10,7 +10,7 @@ from app.services.sales_math import return_line_amounts
 
 REFUND_ACCOUNT = {"cash": "1000", "upi": "1010", "card": "1010"}
 RETURN_COLUMNS = ("id, return_no, return_at, bill_id, customer_id, refund_mode, refund_amount, taxable, cgst, sgst, igst, "
-                  "cogs, reason, cashier_id, approved_by, status")
+                  "cogs, reason, cashier_id, approved_by, loyalty_points_reversed, status")
 LINE_COLUMNS = "id, return_id, bill_line_id, item_id, qty_milli, taxable, cgst, sgst, igst, cogs"
 
 
@@ -31,7 +31,7 @@ def list_returns(db, bill_id: int | None) -> list[dict]:
 
 
 def _get_bill(db, bill_id: int) -> dict:
-    bill = db.one("SELECT id, invoice_no, customer_id, status FROM bills WHERE id = :id", {"id": bill_id})
+    bill = db.one("SELECT id, invoice_no, customer_id, status, net_total, credit_due FROM bills WHERE id = :id", {"id": bill_id})
     if bill is None:
         raise ServiceError(404, "Bill not found")
     if bill["status"] != "posted":
@@ -61,6 +61,38 @@ def _check_staff(db, user_id: int, approved_by: int | None, label: str) -> None:
 def _check_refund_mode(bill: dict, refund_mode: str) -> None:
     if refund_mode == "credit_adjust" and bill["customer_id"] is None:
         raise ServiceError(400, "credit_adjust needs a bill with a customer")
+
+
+def _points_to_reverse(db, bill: dict, refund_amount: int) -> int:
+    """Reverse the earned points no longer supported by the bill's paid, unreturned amount.
+
+    This implements the workbook rule: points are floor(paid amount / Rs 100); returns reduce that
+    eligible amount, and the final return removes any remaining earned points.
+    """
+    if bill["customer_id"] is None:
+        return 0
+    earned = db.one(
+        "SELECT COALESCE(SUM(points), 0) AS points FROM loyalty_ledger "
+        "WHERE reason = 'earned' AND ref_table = 'bills' AND ref_id = :bill",
+        {"bill": bill["id"]},
+    )["points"]
+    if earned <= 0:
+        return 0
+    prior_refunds = db.one(
+        "SELECT COALESCE(SUM(refund_amount), 0) AS amount FROM sales_returns "
+        "WHERE bill_id = :bill AND status = 'posted'",
+        {"bill": bill["id"]},
+    )["amount"]
+    prior_reversed = db.one(
+        "SELECT COALESCE(SUM(-l.points), 0) AS points FROM loyalty_ledger l "
+        "JOIN sales_returns r ON r.id = l.ref_id "
+        "WHERE l.reason = 'return_reversal' AND l.ref_table = 'sales_returns' AND r.bill_id = :bill",
+        {"bill": bill["id"]},
+    )["points"]
+    point_value = int(db.one("SELECT value FROM settings WHERE key = 'loyalty_paise_per_point'")["value"])
+    remaining_paid = max(0, bill["net_total"] - bill["credit_due"] - prior_refunds - refund_amount)
+    points_remaining = min(earned, remaining_paid // point_value)
+    return max(0, earned - prior_reversed - points_remaining)
 
 
 def _compute(db, bill: dict, lines: list[dict]) -> dict:
@@ -117,14 +149,21 @@ def _post(db, bill: dict, computed: dict, *, return_no: str, refund_mode: str, c
           approved_by: int | None, reason: str | None) -> int:
     """Write the return, put the stock back at the saved cost and post the journal. Call inside atomic()."""
     at = now_ist()
+    points_reversed = _points_to_reverse(db, bill, computed["refund_amount"])
     return_id = db.execute(
         "INSERT INTO sales_returns(return_no, return_at, bill_id, customer_id, refund_mode, refund_amount, taxable, cgst, "
-        "sgst, igst, cogs, reason, cashier_id, approved_by) VALUES (:no, :at, :bill, :cust, :mode, :refund, :taxable, "
-        ":cgst, :sgst, 0, :cogs, :reason, :cashier, :approver)",
+        "sgst, igst, cogs, reason, cashier_id, approved_by, loyalty_points_reversed) "
+        "VALUES (:no, :at, :bill, :cust, :mode, :refund, :taxable, :cgst, :sgst, 0, :cogs, :reason, :cashier, :approver, :points)",
         {"no": return_no, "at": at, "bill": bill["id"], "cust": bill["customer_id"], "mode": refund_mode,
          "refund": computed["refund_amount"], "taxable": computed["taxable"], "cgst": computed["cgst"],
          "sgst": computed["sgst"], "cogs": computed["cogs"], "reason": reason, "cashier": cashier_id,
-         "approver": approved_by}).lastrowid
+         "approver": approved_by, "points": points_reversed}).lastrowid
+    if points_reversed:
+        db.execute(
+            "INSERT INTO loyalty_ledger(customer_id, at, points, reason, ref_table, ref_id) "
+            "VALUES (:customer, :at, :points, 'return_reversal', 'sales_returns', :return)",
+            {"customer": bill["customer_id"], "at": at, "points": -points_reversed, "return": return_id},
+        )
     for line in computed["lines"]:
         db.execute(
             "INSERT INTO sales_return_lines(return_id, bill_line_id, item_id, qty_milli, taxable, cgst, sgst, igst, cogs) "
@@ -153,11 +192,11 @@ def _post(db, bill: dict, computed: dict, *, return_no: str, refund_mode: str, c
 
 
 def create_return(db, body: dict) -> dict:
-    bill = _get_bill(db, body["bill_id"])
-    _check_staff(db, body["cashier_id"], body.get("approved_by"), "Cashier")
-    _check_refund_mode(bill, body["refund_mode"])
-    computed = _compute(db, bill, body["lines"])
-    with atomic(db):
+    with atomic(db, immediate=True):
+        bill = _get_bill(db, body["bill_id"])
+        _check_staff(db, body["cashier_id"], body.get("approved_by"), "Cashier")
+        _check_refund_mode(bill, body["refund_mode"])
+        computed = _compute(db, bill, body["lines"])
         return_no = next_document_no(db, "sales_return", "SR-")
         return_id = _post(db, bill, computed, return_no=return_no, refund_mode=body["refund_mode"],
                           cashier_id=body["cashier_id"], approved_by=body.get("approved_by"), reason=body.get("reason"))
@@ -166,22 +205,22 @@ def create_return(db, body: dict) -> dict:
 
 def void_bill(db, bill_id: int, body: dict) -> dict:
     """Void = a posted return of everything not yet returned, plus a bill_voids row."""
-    bill = _get_bill(db, bill_id)
-    reason = (body.get("reason") or "").strip()
-    if not reason:
-        raise ServiceError(422, "A void needs a reason")
-    _check_staff(db, body["voided_by"], body.get("approved_by"), "User")
-    _check_refund_mode(bill, body["refund_mode"])
-    if db.one("SELECT id FROM bill_voids WHERE bill_id = :b", {"b": bill_id}) is not None:
-        raise ServiceError(409, "Bill is already voided")
-    left = db.all(
-        "SELECT bl.id AS bill_line_id, bl.qty_milli - COALESCE((SELECT SUM(qty_milli) FROM sales_return_lines "
-        "WHERE bill_line_id = bl.id), 0) AS qty_milli FROM bill_lines bl WHERE bl.bill_id = :b ORDER BY bl.line_no", {"b": bill_id})
-    lines = [l for l in left if l["qty_milli"] > 0]
-    if not lines:
-        raise ServiceError(400, "Nothing is left to return on this bill")
-    computed = _compute(db, bill, lines)
-    with atomic(db):
+    with atomic(db, immediate=True):
+        bill = _get_bill(db, bill_id)
+        reason = (body.get("reason") or "").strip()
+        if not reason:
+            raise ServiceError(422, "A void needs a reason")
+        _check_staff(db, body["voided_by"], body.get("approved_by"), "User")
+        _check_refund_mode(bill, body["refund_mode"])
+        if db.one("SELECT id FROM bill_voids WHERE bill_id = :b", {"b": bill_id}) is not None:
+            raise ServiceError(409, "Bill is already voided")
+        left = db.all(
+            "SELECT bl.id AS bill_line_id, bl.qty_milli - COALESCE((SELECT SUM(qty_milli) FROM sales_return_lines "
+            "WHERE bill_line_id = bl.id), 0) AS qty_milli FROM bill_lines bl WHERE bl.bill_id = :b ORDER BY bl.line_no", {"b": bill_id})
+        lines = [l for l in left if l["qty_milli"] > 0]
+        if not lines:
+            raise ServiceError(400, "Nothing is left to return on this bill")
+        computed = _compute(db, bill, lines)
         return_id = _post(db, bill, computed, return_no=f"VD-{bill['invoice_no']}-1", refund_mode=body["refund_mode"],
                           cashier_id=body["voided_by"], approved_by=body.get("approved_by"), reason=reason)
         voided_at = now_ist()
