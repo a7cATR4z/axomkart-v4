@@ -30,3 +30,25 @@ def bill_round_off(sum_of_lines: int, round_to_rupee: bool) -> int:
     if not round_to_rupee:
         return 0
     return div_half_up(sum_of_lines, 100) * 100 - sum_of_lines
+
+
+def return_line_amounts(sold_qty: int, line: dict, prior: dict, qty: int) -> dict:
+    """Amounts for returning `qty` of a sold line (spec 3b rule 7, spec 5 rule 1).
+
+    Partial return: refund, CGST and SGST are the original line amounts x qty / sold qty, each rounded half-up;
+    taxable = refund - CGST - SGST; cost is the same share of the saved cost.
+    The piece that brings the line fully back takes whatever is left, so all returns add up to the line exactly.
+    `prior` holds what earlier returns of this line already took (qty, taxable, cgst, sgst, cogs).
+    """
+    if prior["qty"] + qty == sold_qty:
+        taxable = line["taxable"] - prior["taxable"]
+        cgst = line["cgst"] - prior["cgst"]
+        sgst = line["sgst"] - prior["sgst"]
+        cogs = line["cogs"] - prior["cogs"]
+    else:
+        refund = div_half_up(line["line_total"] * qty, sold_qty)
+        cgst = div_half_up(line["cgst"] * qty, sold_qty)
+        sgst = div_half_up(line["sgst"] * qty, sold_qty)
+        taxable = refund - cgst - sgst
+        cogs = div_half_up(line["cogs"] * qty, sold_qty)
+    return {"taxable": taxable, "cgst": cgst, "sgst": sgst, "igst": 0, "refund": taxable + cgst + sgst, "cogs": cogs}

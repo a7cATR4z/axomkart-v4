@@ -1,0 +1,364 @@
+"""Module 6: sales returns and voids. Every test uses a throwaway database built from schema.sql."""
+import sqlite3
+import sys
+from pathlib import Path
+
+import pytest
+
+BACKEND = Path(__file__).resolve().parents[1]
+ROOT = BACKEND.parent
+sys.path.insert(0, str(BACKEND))
+
+from app.services.sales_math import return_line_amounts  # noqa: E402
+
+SEED = """
+INSERT INTO users(id,name,role) VALUES (1,'Owner','owner'),(2,'Cashier','cashier'),(3,'Viewer','viewer'),(4,'Manager','manager');
+INSERT INTO users(id,name,role,active) VALUES (5,'Gone','cashier',0);
+INSERT INTO customers(id,code,name) VALUES (1,'C001','Regular customer');
+INSERT INTO customers(id,code,name,active) VALUES (2,'C002','Old customer',0);
+INSERT INTO suppliers(id,code,name,state_code,credit_days) VALUES (1,'SUP001','Distributor','18',15);
+INSERT INTO items(id,sku,name,unit,sell_price,gst_rate_bp,allow_fraction) VALUES (1,'DAL','Toor Dal loose','kg',14000,0,1);
+INSERT INTO items(id,sku,name,unit,sell_price,gst_rate_bp,allow_fraction) VALUES (2,'RICE','Rice loose','kg',6000,0,1);
+INSERT INTO items(id,sku,name,unit,sell_price,gst_rate_bp) VALUES (3,'TEA','Tea Gold','Pack',22000,500);
+INSERT INTO items(id,sku,name,unit,sell_price,gst_rate_bp) VALUES (4,'BISC','Biscuit','Pack',3000,1800);
+INSERT INTO items(id,sku,name,unit,sell_price,gst_rate_bp,base_item_id,base_units_milli) VALUES (5,'DAL500','Dal 500g pack','Pack',7000,0,1,500);
+INSERT INTO items(id,sku,name,unit,sell_price,active) VALUES (6,'OLD','Old item','Pack',100,0);
+INSERT INTO items(id,sku,name,unit,sell_price,cost_price,gst_rate_bp) VALUES (7,'NOCOST','No stock item','Pack',6000,4000,0);
+"""
+
+
+# ---------- fixtures (the only part that needs FastAPI) ----------
+@pytest.fixture()
+def env(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from app.db.deps import get_conn
+    from app.db.engine import build_engine
+    from app.main import app
+
+    db_path = tmp_path / "test.db"
+    con = sqlite3.connect(db_path)
+    con.executescript((ROOT / "schema.sql").read_text(encoding="utf-8"))
+    con.executescript(SEED)
+    con.commit()
+    con.close()
+    test_engine = build_engine(f"sqlite:///{db_path.as_posix()}")
+
+    def override():
+        with test_engine.connect() as conn:
+            yield conn
+
+    app.dependency_overrides[get_conn] = override
+    with TestClient(app) as client:
+        yield client, db_path
+    app.dependency_overrides.clear()
+    test_engine.dispose()
+
+
+@pytest.fixture()
+def client(env):
+    return env[0]
+
+
+# ---------- helpers ----------
+def q(db_path, sql, params=()):
+    con = sqlite3.connect(db_path)
+    try:
+        return con.execute(sql, params).fetchall()
+    finally:
+        con.close()
+
+
+def buy(client, item_id, qty_milli, unit_cost, bill_no, **line_extra):
+    """Put stock in through a real purchase, so the stock value and the Inventory ledger move together."""
+    body = {"supplier_id": 1, "bill_no": bill_no, "bill_date": "2026-11-01", "supply_type": "intra",
+            "payment_mode": "cash", "lines": [{"item_id": item_id, "qty_milli": qty_milli, "unit_cost": unit_cost, **line_extra}]}
+    pid = client.post("/api/purchases", json=body).json()["id"]
+    assert client.post(f"/api/purchases/{pid}/review", json={"user_id": 1}).status_code == 200
+    assert client.post(f"/api/purchases/{pid}/post", json={"user_id": 1}).status_code == 200
+
+
+def sale(client, lines, payments, **over):
+    body = {"cashier_id": 2, "lines": lines, "payments": payments}
+    body.update(over)
+    return client.post("/api/bills", json=body)
+
+
+def journal(db_path, bill_id):
+    rows = q(db_path, "SELECT a.code, SUM(l.debit), SUM(l.credit) FROM journal_lines l JOIN journal_entries e ON e.id=l.entry_id "
+                      "JOIN accounts a ON a.id=l.account_id WHERE e.source_type='sale' AND e.source_ref=? GROUP BY a.code",
+             (str(bill_id),))
+    return {code: (dr, cr) for code, dr, cr in rows}
+
+
+def assert_books_ok(client, db_path):
+    recon = client.get("/api/stock/reconciliation").json()
+    assert recon["difference"] == 0 and recon["unbalanced_entries"] == [] and recon["ok"] is True, recon
+
+
+# ---------- helpers (return side) ----------
+def ret(client, bill, qtys, mode="cash", approved_by=4, **over):
+    """qtys = {line_no: qty_milli}; line_no counts from 1 in bill order."""
+    lines = [{"bill_line_id": bill["lines"][n - 1]["id"], "qty_milli": q_} for n, q_ in qtys.items()]
+    body = {"bill_id": bill["id"], "cashier_id": 2, "refund_mode": mode, "approved_by": approved_by, "lines": lines}
+    body.update(over)
+    return client.post("/api/returns", json=body)
+
+
+def void(client, bill, mode="cash", **over):
+    body = {"voided_by": 2, "refund_mode": mode, "approved_by": 4, "reason": "Customer changed mind"}
+    body.update(over)
+    return client.post(f"/api/bills/{bill['id']}/void", json=body)
+
+
+def rjournal(db_path, return_id):
+    rows = q(db_path, "SELECT a.code, SUM(l.debit), SUM(l.credit) FROM journal_lines l JOIN journal_entries e ON e.id=l.entry_id "
+                      "JOIN accounts a ON a.id=l.account_id WHERE e.source_type='sales_return' AND e.source_ref=? GROUP BY a.code",
+             (str(return_id),))
+    return {code: (dr, cr) for code, dr, cr in rows}
+
+
+def tea_bill(client, qty=3000, **over):
+    """3 tea (Rs 220.00 inclusive of 5%) paid in cash, on top of 10 tea bought at Rs 189.00."""
+    buy(client, 3, 10000, 18900, "T1")
+    return sale(client, [{"item_id": 3, "qty_milli": qty}], [{"mode": "cash", "amount": qty * 22}],
+                **over).json()
+
+
+# ---------- the return maths ----------
+def test_return_line_amounts_partial_and_last_piece_absorbs_the_remainder():
+    line = {"taxable": 62856, "cgst": 1572, "sgst": 1572, "line_total": 66000, "cogs": 56700}      # 3 tea
+    none = {"qty": 0, "taxable": 0, "cgst": 0, "sgst": 0, "cogs": 0}
+    one = return_line_amounts(3000, line, none, 1000)
+    assert one == {"taxable": 20952, "cgst": 524, "sgst": 524, "igst": 0, "refund": 22000, "cogs": 18900}
+    last = return_line_amounts(3000, line, {"qty": 2000, "taxable": 41904, "cgst": 1048, "sgst": 1048, "cogs": 37800}, 1000)
+    assert last["refund"] == 22000 and last["taxable"] == 20952
+    # Rs 100.00 line, 3 pieces, no GST: 33.33 + 33.33 + 33.34
+    odd = {"taxable": 10000, "cgst": 0, "sgst": 0, "line_total": 10000, "cogs": 5000}
+    first = return_line_amounts(3, odd, none, 1)
+    second = return_line_amounts(3, odd, {"qty": 1, "taxable": first["taxable"], "cgst": 0, "sgst": 0, "cogs": first["cogs"]}, 1)
+    prior2 = {"qty": 2, "taxable": first["taxable"] + second["taxable"], "cgst": 0, "sgst": 0, "cogs": first["cogs"] + second["cogs"]}
+    third = return_line_amounts(3, odd, prior2, 1)
+    assert (first["refund"], second["refund"], third["refund"]) == (3333, 3333, 3334)
+    assert first["cogs"] + second["cogs"] + third["cogs"] == 5000
+
+
+# ---------- partial return ----------
+def test_partial_return_posts_refund_stock_and_journal(env):
+    client, db = env
+    bill = tea_bill(client)
+    r = ret(client, bill, {1: 1000}, reason="Damaged")
+    assert r.status_code == 201, r.text
+    body = r.json()
+    assert body["return_no"] == "SR-1" and body["status"] == "posted" and body["refund_amount"] == 22000
+    assert (body["taxable"], body["cgst"], body["sgst"], body["cogs"]) == (20952, 524, 524, 18900)
+    assert body["approved_by"] == 4 and body["reason"] == "Damaged"
+    j = rjournal(db, body["id"])
+    assert j["4100"][0] == 20952 and j["2100"][0] == 524 and j["2101"][0] == 524 and j["1000"][1] == 22000
+    assert j["1100"][0] == 18900 and j["5000"][1] == 18900
+    assert q(db, "SELECT qty_milli, value_paise FROM stock_valuation WHERE item_id=3") == [(8000, 151200)]
+    assert q(db, "SELECT reason, qty_change_milli, value_change FROM stock_movements WHERE reason='sale_return'") == [("sale_return", 1000, 18900)]
+    assert client.get(f"/api/returns/{body['id']}").json() == body
+    assert [x["id"] for x in client.get(f"/api/returns?bill_id={bill['id']}").json()] == [body["id"]]
+    assert_books_ok(client, db)
+
+
+def test_returns_in_pieces_add_up_to_the_line_exactly(env):
+    client, db = env
+    buy(client, 3, 10000, 18900, "T1")
+    # 0.01% discount makes the line Rs 659.93, which does not split evenly in three
+    bill = sale(client, [{"item_id": 3, "qty_milli": 3000, "discount_bp": 1}], [{"mode": "cash", "amount": 66000}]).json()
+    line = bill["lines"][0]
+    assert line["line_total"] == 65993
+    for _ in range(3):
+        assert ret(client, bill, {1: 1000}).status_code == 201
+    parts = q(db, "SELECT taxable, cgst, sgst FROM sales_return_lines")
+    assert sum(sum(p) for p in parts) == 65993
+    assert (sum(p[0] for p in parts), sum(p[1] for p in parts), sum(p[2] for p in parts)) == (line["taxable"], line["cgst"], line["sgst"])
+    assert q(db, "SELECT SUM(cogs) FROM sales_return_lines") == [(line["cogs"],)]
+    assert q(db, "SELECT qty_milli, value_paise FROM stock_valuation WHERE item_id=3") == [(10000, 189000)]
+    assert_books_ok(client, db)
+
+
+def test_cannot_return_more_than_was_sold_and_nothing_is_saved(env):
+    client, db = env
+    bill = tea_bill(client)
+    assert ret(client, bill, {1: 2000}).status_code == 201
+    r = ret(client, bill, {1: 2000})
+    assert r.status_code == 400 and "left to return" in r.json()["detail"]
+    assert q(db, "SELECT COUNT(*) FROM sales_returns") == [(1,)] and q(db, "SELECT COUNT(*) FROM sales_return_lines") == [(1,)]
+    assert ret(client, bill, {1: 1000}).json()["return_no"] == "SR-2"        # the failed attempt used no number
+
+
+def test_preview_matches_the_return_and_saves_nothing(env):
+    client, db = env
+    bill = tea_bill(client)
+    body = {"bill_id": bill["id"], "cashier_id": 2, "refund_mode": "cash",
+            "lines": [{"bill_line_id": bill["lines"][0]["id"], "qty_milli": 1000}]}
+    p = client.post("/api/returns/preview", json=body)
+    assert p.status_code == 200 and p.json()["refund_amount"] == 22000 and p.json()["cogs"] == 18900
+    assert q(db, "SELECT COUNT(*) FROM sales_returns") == [(0,)]
+
+
+# ---------- refund modes ----------
+def test_refund_modes_and_credit_adjust(env):
+    client, db = env
+    bill = tea_bill(client)
+    upi = ret(client, bill, {1: 1000}, mode="upi").json()
+    assert rjournal(db, upi["id"])["1010"][1] == 22000
+    assert ret(client, bill, {1: 1000}, mode="credit_adjust").status_code == 400       # cash bill has no customer
+    buy(client, 3, 5000, 18900, "T2")
+    credit_bill = sale(client, [{"item_id": 3, "qty_milli": 2000}], [{"mode": "credit", "amount": 44000}], customer_id=1).json()
+    assert q(db, "SELECT balance FROM customer_balance WHERE customer_id=1") == [(44000,)]
+    adj = ret(client, credit_bill, {1: 1000}, mode="credit_adjust")
+    assert adj.status_code == 201, adj.text
+    assert q(db, "SELECT balance FROM customer_balance WHERE customer_id=1") == [(22000,)]
+    assert q(db, "SELECT party_type, party_id FROM journal_lines l JOIN journal_entries e ON e.id=l.entry_id "
+                 "JOIN accounts a ON a.id=l.account_id WHERE a.code='1200' AND e.source_type='sales_return'") == [("customer", 1)]
+    assert_books_ok(client, db)
+
+
+# ---------- approvals and people ----------
+def test_approval_and_staff_rules(env):
+    client, db = env
+    bill = tea_bill(client)
+    assert ret(client, bill, {1: 1000}, approved_by=None).status_code == 400          # setting require_pin_returns = Yes
+    assert ret(client, bill, {1: 1000}, approved_by=2).status_code == 400             # a cashier cannot approve
+    assert ret(client, bill, {1: 1000}, approved_by=99).status_code == 400
+    assert ret(client, bill, {1: 1000}, cashier_id=3).status_code == 400              # viewer
+    assert ret(client, bill, {1: 1000}, cashier_id=5).status_code == 400              # inactive
+    assert q(db, "SELECT COUNT(*) FROM sales_returns") == [(0,)]
+    con = sqlite3.connect(db)
+    con.execute("UPDATE settings SET value='No' WHERE key='require_pin_returns'")
+    con.commit()
+    con.close()
+    ok = ret(client, bill, {1: 1000}, approved_by=None)
+    assert ok.status_code == 201 and ok.json()["approved_by"] is None
+
+
+def test_bad_references_and_quantities(env):
+    client, db = env
+    bill = tea_bill(client)
+    other = sale(client, [{"item_id": 3, "qty_milli": 1000}], [{"mode": "cash", "amount": 22000}]).json()
+    assert ret(client, {**bill, "id": 999}, {1: 1000}).status_code == 404            # unknown bill
+    wrong = {**bill, "lines": other["lines"]}                                         # a line of another bill
+    assert ret(client, wrong, {1: 1000}).status_code == 400
+    assert ret(client, bill, {1: 500}).status_code == 400                             # tea is a whole-unit item
+    dup = client.post("/api/returns", json={"bill_id": bill["id"], "cashier_id": 2, "refund_mode": "cash", "approved_by": 4,
+                                            "lines": [{"bill_line_id": bill["lines"][0]["id"], "qty_milli": 1000}] * 2})
+    assert dup.status_code == 422
+    assert client.get("/api/returns/999").status_code == 404
+    assert q(db, "SELECT COUNT(*) FROM sales_returns") == [(0,)]
+
+
+# ---------- packs and batches ----------
+def test_pack_return_restores_base_item_stock_at_the_saved_cost(env):
+    client, db = env
+    buy(client, 1, 10000, 10000, "P1")
+    bill = sale(client, [{"item_id": 5, "qty_milli": 2000}], [{"mode": "cash", "amount": 14000}]).json()
+    r = ret(client, bill, {1: 1000})
+    assert r.status_code == 201, r.text
+    assert r.json()["cogs"] == 5000 and r.json()["refund_amount"] == 7000
+    assert q(db, "SELECT item_id, qty_change_milli, value_change FROM stock_movements WHERE reason='sale_return'") == [(1, 500, 5000)]
+    assert q(db, "SELECT qty_milli, value_paise FROM stock_valuation WHERE item_id=1") == [(9500, 95000)]
+    assert_books_ok(client, db)
+
+
+def test_batch_sale_returns_to_the_same_batch(env):
+    client, db = env
+    buy(client, 3, 5000, 18900, "T-NEW", batch_no="NEW", expiry_date="2027-06-30")
+    batch_id = q(db, "SELECT id FROM item_batches WHERE batch_no='NEW'")[0][0]
+    bill = sale(client, [{"item_id": 3, "qty_milli": 2000, "batch_id": batch_id}], [{"mode": "cash", "amount": 44000}]).json()
+    assert q(db, "SELECT qty_milli FROM batch_stock WHERE batch_id=?", (batch_id,)) == [(3000,)]
+    assert ret(client, bill, {1: 1000}).status_code == 201
+    assert q(db, "SELECT qty_milli FROM batch_stock WHERE batch_id=?", (batch_id,)) == [(4000,)]
+    assert_books_ok(client, db)
+
+
+# ---------- voids ----------
+def test_void_returns_everything_and_records_the_void(env):
+    client, db = env
+    buy(client, 3, 10000, 18900, "T1")
+    buy(client, 4, 10000, 2000, "B1")
+    lines = [{"item_id": 3, "qty_milli": 2000}, {"item_id": 4, "qty_milli": 3000}]
+    bill = sale(client, lines, [{"mode": "cash", "amount": 53000}]).json()        # 44000 + 9000
+    stock_before = q(db, "SELECT item_id, qty_milli, value_paise FROM stock_valuation ORDER BY item_id")
+    r = void(client, bill)
+    assert r.status_code == 201, r.text
+    v = r.json()
+    assert v["amount_reversed"] == 53000 and v["return"]["return_no"] == f"VD-{bill['invoice_no']}-1"
+    assert v["return"]["refund_amount"] == 53000 and len(v["return"]["lines"]) == 2
+    assert q(db, "SELECT bill_id, return_id, amount_reversed, reason FROM bill_voids") == [
+        (bill["id"], v["return"]["id"], 53000, "Customer changed mind")]
+    assert q(db, "SELECT item_id, qty_milli, value_paise FROM stock_valuation ORDER BY item_id") != stock_before
+    assert q(db, "SELECT qty_milli, value_paise FROM stock_valuation WHERE item_id=3") == [(10000, 189000)]
+    assert void(client, bill).status_code == 409                                  # already voided
+    assert ret(client, bill, {1: 1000}).status_code == 400                        # nothing left to return
+    assert_books_ok(client, db)
+
+
+def test_void_after_a_partial_return_takes_only_what_is_left(env):
+    client, db = env
+    bill = tea_bill(client)
+    assert ret(client, bill, {1: 1000}).status_code == 201
+    v = void(client, bill).json()
+    assert v["return"]["lines"][0]["qty_milli"] == 2000 and v["amount_reversed"] == 44000
+    assert q(db, "SELECT SUM(refund_amount) FROM sales_returns") == [(66000,)]
+    assert_books_ok(client, db)
+
+
+def test_void_of_a_credit_bill_with_credit_adjust_clears_the_customer_balance(env):
+    client, db = env
+    buy(client, 3, 5000, 18900, "T1")
+    bill = sale(client, [{"item_id": 3, "qty_milli": 1000}], [{"mode": "credit", "amount": 22000}], customer_id=1).json()
+    assert void(client, bill, mode="credit_adjust").status_code == 201
+    assert q(db, "SELECT balance FROM customer_balance WHERE customer_id=1") == [(0,)]
+    assert_books_ok(client, db)
+
+
+def test_void_of_a_rounded_bill_refunds_the_line_amounts_so_the_round_off_stays(env):
+    client, db = env
+    buy(client, 1, 10000, 10000, "P1")
+    bill = sale(client, [{"item_id": 1, "qty_milli": 1104}], [{"mode": "cash", "amount": 15500}]).json()
+    v = void(client, bill).json()
+    assert v["amount_reversed"] == 15456                                           # lines, not the rounded Rs 155.00
+    # cash kept from the sale and its void together = the round-off (Rs 0.44); the cash purchase is not counted
+    assert q(db, "SELECT SUM(l.debit)-SUM(l.credit) FROM journal_lines l JOIN journal_entries e ON e.id=l.entry_id "
+                 "JOIN accounts a ON a.id=l.account_id WHERE a.code='1000' AND e.source_type IN ('sale','sales_return')") == [(44,)]
+    assert_books_ok(client, db)
+
+
+def test_void_rules(env):
+    client, db = env
+    bill = tea_bill(client)
+    assert void(client, bill, reason="   ").status_code == 422
+    assert void(client, bill, approved_by=None).status_code == 400
+    assert void(client, bill, mode="credit_adjust").status_code == 400            # no customer on this bill
+    assert void(client, {**bill, "id": 999}).status_code == 404
+    assert q(db, "SELECT COUNT(*) FROM bill_voids") == [(0,)] and q(db, "SELECT COUNT(*) FROM sales_returns") == [(0,)]
+
+
+def test_posted_returns_and_voids_are_locked(env):
+    client, db = env
+    bill = tea_bill(client)
+    v = void(client, bill).json()
+    con = sqlite3.connect(db)
+    for sql in ("UPDATE sales_returns SET refund_amount = 1", "DELETE FROM sales_returns", "UPDATE sales_return_lines SET qty_milli = 1",
+                "UPDATE bill_voids SET reason = 'x'", "DELETE FROM bill_voids"):
+        with pytest.raises(sqlite3.IntegrityError):
+            con.execute(sql)
+    con.close()
+    assert v["return"]["status"] == "posted"
+
+
+# ---------- request validation (FastAPI) ----------
+def test_request_validation_returns_422(env):
+    client, db = env
+    bill = tea_bill(client)
+    line = {"bill_line_id": bill["lines"][0]["id"], "qty_milli": 1000}
+    base = {"bill_id": bill["id"], "cashier_id": 2, "refund_mode": "cash", "approved_by": 4, "lines": [line]}
+    for bad in ({"lines": []}, {"lines": [{**line, "qty_milli": 0}]}, {"lines": [{**line, "qty_milli": 1.5}]},
+                {"refund_mode": "barter"}, {"surprise": 1}, {"bill_id": 0}):
+        assert client.post("/api/returns", json={**base, **bad}).status_code == 422, bad
+    assert client.post(f"/api/bills/{bill['id']}/void", json={"voided_by": 2, "refund_mode": "cash", "reason": ""}).status_code == 422
+    assert client.post(f"/api/bills/{bill['id']}/void", json={"voided_by": 2, "refund_mode": "cash"}).status_code == 422

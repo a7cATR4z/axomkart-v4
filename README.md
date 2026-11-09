@@ -1,4 +1,4 @@
-# AxomKart V4 — Modules 1 to 5
+# AxomKart V4 — Modules 1 to 6
 
 This module contains only the backend skeleton, SQLite connection setup, health endpoint, and Alembic schema baseline.
 
@@ -86,3 +86,18 @@ Example (Rs 140.00 per kg Toor Dal, 1.104 kg, paid in cash; amounts are paise, q
 ```
 Call the preview first to get the net total (here 15500). A bill needs payments that add up to exactly the net total.
 Not in Module 5: offers, loyalty, returns, voids, inter-state (IGST) sales, customer receipts.
+
+
+## Module 6: sales returns and voids
+Endpoints (see `/docs`): `POST /api/returns/preview` (refund shown before handing money, saves nothing), `POST /api/returns`,
+`GET /api/returns?bill_id=`, `GET /api/returns/{id}`, `POST /api/bills/{bill_id}/void`.
+
+Example (return 1 of the first bill line, refund by cash, manager 4 approves; ids come from `GET /api/bills/{id}`):
+```json
+{"bill_id": 1, "cashier_id": 2, "refund_mode": "cash", "approved_by": 4,
+ "lines": [{"bill_line_id": 1, "qty_milli": 1000}]}
+```
+A return always uses the original bill line's saved price, tax and cost. The piece that brings a line fully back takes the
+rounding remainder. A void is a posted return of everything not yet returned, plus a void record (reason required).
+Approval (`approved_by`, a manager or owner) is required while the setting `require_pin_returns` is Yes; PIN checks are not built yet.
+Not in Module 6: loyalty reversal, customer receipts, inter-state returns.
