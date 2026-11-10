@@ -1,6 +1,9 @@
 """Module 3: purchases, stock, supplier payments. Every test uses a throwaway database built from schema.sql."""
 import sqlite3
 import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -14,6 +17,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from app.db.deps import get_conn  # noqa: E402
 from app.db.engine import build_engine  # noqa: E402
 from app.main import app  # noqa: E402
+from app.services import purchasing  # noqa: E402
 from app.services.money import div_half_up, purchase_line_amounts  # noqa: E402
 
 
@@ -166,6 +170,91 @@ def test_post_requires_review_and_changes_nothing_when_refused(client):
     assert client.get("/api/stock/1").json()["qty_milli"] == 0
     assert client.get("/api/stock/reconciliation").json()["ledger_paise"] == 0
 
+
+
+def test_discard_draft_purchase_removes_only_unposted_rows_and_releases_references(env):
+    client, db_path = env
+    created = client.post("/api/purchases", json=purchase(lines=[{"item_id": 2, "qty_milli": 2000, "unit_cost": 50000}]))
+    assert created.status_code == 201, created.text
+    purchase_id = created.json()["id"]
+
+    discarded = client.delete(f"/api/purchases/{purchase_id}")
+    assert discarded.status_code == 200, discarded.text
+    assert discarded.json() == {"id": purchase_id, "status": "discarded"}
+    assert client.get(f"/api/purchases/{purchase_id}").status_code == 404
+    assert client.get("/api/purchases?status=draft").json() == []
+    con = sqlite3.connect(db_path)
+    assert con.execute("SELECT COUNT(*) FROM stock_movements").fetchone()[0] == 0
+    assert con.execute("SELECT COUNT(*) FROM journal_entries WHERE source_type='purchase'").fetchone()[0] == 0
+    assert con.execute("SELECT COUNT(*) FROM item_batches").fetchone()[0] == 0
+    con.close()
+    assert client.get("/api/payables/balances/1").json()["balance"] == 0
+    assert client.post("/api/items/2/deactivate").status_code == 200
+    assert client.post("/api/suppliers/1/deactivate").status_code == 200
+
+
+
+def test_discard_and_post_serialize_without_orphaned_stock_or_journal(env, monkeypatch):
+    client, db_path = env
+    created = client.post("/api/purchases", json=purchase())
+    assert created.status_code == 201, created.text
+    purchase_id = created.json()["id"]
+    assert client.post(f"/api/purchases/{purchase_id}/review", json={"user_id": 1}).status_code == 200
+
+    entered_post_read = threading.Event()
+    release_post = threading.Event()
+    original_get_purchase = purchasing.get_purchase
+    first_call = []
+    call_guard = threading.Lock()
+
+    def pause_after_post_read(db, requested_id):
+        result = original_get_purchase(db, requested_id)
+        should_pause = False
+        with call_guard:
+            if requested_id == purchase_id and not first_call:
+                first_call.append(True)
+                should_pause = True
+        if should_pause:
+            entered_post_read.set()
+            assert release_post.wait(5), "post/discard race gate timed out"
+        return result
+
+    monkeypatch.setattr(purchasing, "get_purchase", pause_after_post_read)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        post_future = pool.submit(client.post, f"/api/purchases/{purchase_id}/post", json={"user_id": 1})
+        assert entered_post_read.wait(5), "post did not reach its purchase read"
+        discard_future = pool.submit(client.delete, f"/api/purchases/{purchase_id}")
+        time.sleep(0.15)
+        assert not discard_future.done(), "discard was not serialized behind the posting transaction"
+        release_post.set()
+        posted = post_future.result(timeout=5)
+        discarded = discard_future.result(timeout=5)
+
+    assert posted.status_code == 200, posted.text
+    assert discarded.status_code == 409, discarded.text
+    assert client.get(f"/api/purchases/{purchase_id}").json()["status"] == "posted"
+    assert client.get("/api/stock/1").json()["qty_milli"] == 2000
+    con = sqlite3.connect(db_path)
+    assert con.execute("SELECT COUNT(*) FROM purchases WHERE id=? AND status='posted'", (purchase_id,)).fetchone()[0] == 1
+    assert con.execute("SELECT COUNT(*) FROM stock_movements WHERE ref_table='purchases' AND ref_id=?", (purchase_id,)).fetchone()[0] == 1
+    assert con.execute("SELECT COUNT(*) FROM journal_entries WHERE source_type='purchase' AND source_ref=? AND status='posted'", (str(purchase_id),)).fetchone()[0] == 1
+    con.close()
+
+def test_reviewed_draft_can_be_discarded_but_posted_purchase_cannot(client):
+    draft = client.post("/api/purchases", json=purchase()).json()
+    purchase_id = draft["id"]
+    assert client.post(f"/api/purchases/{purchase_id}/review", json={"user_id": 1}).status_code == 200
+    assert client.delete(f"/api/purchases/{purchase_id}").status_code == 200
+
+    posted = post_purchase(client, bill_no="KEEP-POSTED")
+    response = client.delete(f"/api/purchases/{posted['id']}")
+    assert response.status_code == 409, response.text
+    assert client.get(f"/api/purchases/{posted['id']}").json()["status"] == "posted"
+    assert client.get("/api/stock/1").json()["qty_milli"] == 2000
+
+
+def test_discard_unknown_purchase_is_404(client):
+    assert client.delete("/api/purchases/999").status_code == 404
 
 def test_post_adds_stock_value_and_balances_the_books(client):
     posted = post_purchase(client)
@@ -325,8 +414,11 @@ def test_draft_purchase_blocks_item_and_supplier_deactivation_until_posted(clien
     draft = client.post("/api/purchases", json=body)
     assert draft.status_code == 201, draft.text
     purchase_id = draft.json()["id"]
-    assert client.post("/api/items/2/deactivate").status_code == 409
-    assert client.post("/api/suppliers/1/deactivate").status_code == 409
+    item_block = client.post("/api/items/2/deactivate")
+    supplier_block = client.post("/api/suppliers/1/deactivate")
+    assert item_block.status_code == supplier_block.status_code == 409
+    assert "discard" in item_block.json()["detail"].lower()
+    assert "discard" in supplier_block.json()["detail"].lower()
     assert client.get("/api/items/2").json()["active"] == 1
     assert client.get("/api/suppliers/1").json()["active"] == 1
 

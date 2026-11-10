@@ -115,6 +115,18 @@ def replace_draft(db, purchase_id: int, body: dict) -> dict:
         _insert_lines(db, purchase_id, lines)
         return get_purchase(db, purchase_id)
 
+
+def discard_draft(db, purchase_id: int) -> dict:
+    """Permanently remove an unposted purchase and its lines; posted records are immutable."""
+    with atomic(db, immediate=True):
+        current = get_purchase(db, purchase_id)
+        if current["status"] != "draft":
+            raise ServiceError(409, "Posted purchases cannot be discarded")
+        db.execute("DELETE FROM purchase_lines WHERE purchase_id = :id", {"id": purchase_id})
+        db.execute("DELETE FROM purchases WHERE id = :id", {"id": purchase_id})
+        return {"id": purchase_id, "status": "discarded"}
+
+
 def review(db, purchase_id: int, user_id: int) -> dict:
     current = get_purchase(db, purchase_id)
     if current["status"] != "draft":
@@ -148,12 +160,13 @@ def _batch_for_line(db, purchase: dict, line: dict) -> int | None:
 
 
 def post(db, purchase_id: int, user_id: int) -> dict:
-    purchase = get_purchase(db, purchase_id)
-    if purchase["status"] != "draft":
-        raise ServiceError(409, "Purchase is already posted")
-    require_active_user(db, user_id, "Posting user")
-    moved_at = now_ist()
-    with atomic(db):
+    with atomic(db, immediate=True):
+        # Read the draft under the write lock so discard/edit cannot invalidate this snapshot.
+        purchase = get_purchase(db, purchase_id)
+        if purchase["status"] != "draft":
+            raise ServiceError(409, "Purchase is already posted")
+        require_active_user(db, user_id, "Posting user")
+        moved_at = now_ist()
         # The database checks that the purchase is reviewed and that header totals equal its lines.
         db.execute("UPDATE purchases SET status = 'posted' WHERE id = :id", {"id": purchase_id})
         for line in purchase["lines"]:
@@ -165,8 +178,7 @@ def post(db, purchase_id: int, user_id: int) -> dict:
                 {"item_id": line["item_id"], "batch_id": batch_id, "moved_at": moved_at,
                  "qty": line["qty_milli"], "value": line["taxable"], "ref": purchase_id, "user": user_id},
             )
-        # Dr Inventory (taxable) + Dr Input GST; Cr Supplier Payables for credit, else Cr Cash / Bank.
-        # A non-credit purchase never touches Payables, so the supplier balance view stays equal to account 2000.
+        # Dr Inventory + Input GST; Cr Payables for credit, otherwise Cash or Bank.
         if purchase["payment_mode"] == "credit":
             credit_line = ("2000", 0, purchase["total"], "supplier", purchase["supplier_id"])
         else:

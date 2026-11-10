@@ -1,7 +1,10 @@
 """Module 9 master-data regression tests; written before the corresponding fixes."""
 import sqlite3
 import sys
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -14,6 +17,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 from app.db.deps import get_conn  # noqa: E402
 from app.db.engine import build_engine  # noqa: E402
 from app.main import app  # noqa: E402
+from app.services import master_data  # noqa: E402
 
 
 @pytest.fixture()
@@ -247,14 +251,41 @@ def test_unchanged_inactive_base_reference_is_allowed(client):
 
 
 
-def test_concurrent_party_auto_codes_are_distinct(client):
-    def add_customer(name):
-        return client.post("/api/customers", json={"name": name})
+@pytest.mark.parametrize(("party_path", "code_key", "prefix"), [
+    ("customers", "code", "C"),
+    ("suppliers", "code", "SUP"),
+])
+def test_concurrent_party_auto_codes_serialize_while_sequence_lock_is_held(client, monkeypatch, party_path, code_key, prefix):
+    entered_lock = threading.Event()
+    release_lock = threading.Event()
+    first_thread = []
+    original_atomic = master_data.atomic
+
+    @contextmanager
+    def pause_first_sequence_transaction(db, *, immediate=False):
+        with original_atomic(db, immediate=immediate):
+            if immediate and not first_thread:
+                first_thread.append(threading.get_ident())
+                entered_lock.set()
+                assert release_lock.wait(5), "party code sequence gate timed out"
+            yield
+
+    monkeypatch.setattr(master_data, "atomic", pause_first_sequence_transaction)
+
+    def create_party(name):
+        return client.post(f"/api/{party_path}", json={"name": name})
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        responses = list(pool.map(add_customer, ("Concurrent A", "Concurrent B")))
+        first = pool.submit(create_party, "Concurrent A")
+        assert entered_lock.wait(5), "first create did not acquire the sequence write lock"
+        second = pool.submit(create_party, "Concurrent B")
+        time.sleep(0.15)
+        assert not second.done(), "second auto-code create was not serialized behind sequence lock"
+        release_lock.set()
+        responses = [first.result(timeout=5), second.result(timeout=5)]
+
     assert [response.status_code for response in responses] == [201, 201]
-    assert {response.json()["code"] for response in responses} == {"C001", "C002"}
+    assert {response.json()[code_key] for response in responses} == {f"{prefix}001", f"{prefix}002"}
 
 
 

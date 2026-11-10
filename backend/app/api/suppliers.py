@@ -83,5 +83,5 @@ def deactivate_supplier(supplier_id: int, conn=Depends(get_conn)):
             "SELECT id FROM purchases WHERE supplier_id = :id AND status = 'draft' LIMIT 1", {"id": supplier_id}
         )
         if draft_purchase is not None:
-            raise ServiceError(409, f"Supplier has draft purchase {draft_purchase['id']}; post it before deactivating.")
+            raise ServiceError(409, f"Supplier has draft purchase {draft_purchase['id']}; edit or discard it before deactivating this supplier.")
         return deactivate_row(conn, "suppliers", supplier_id, "Supplier")

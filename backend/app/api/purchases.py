@@ -56,6 +56,11 @@ def replace_draft(purchase_id: int, body: PurchaseIn, db=Depends(get_db)):
     return purchasing.replace_draft(db, purchase_id, body.model_dump(mode="json"))
 
 
+@router.delete("/{purchase_id}")
+def discard_purchase(purchase_id: int, db=Depends(get_db)):
+    return purchasing.discard_draft(db, purchase_id)
+
+
 @router.post("/{purchase_id}/review")
 def review_purchase(purchase_id: int, body: UserIn, db=Depends(get_db)):
     return purchasing.review(db, purchase_id, body.user_id)

@@ -148,13 +148,13 @@ The SQL baseline is tagged schema-v1-frozen at commit f924769. The planned schem
 
 ## 12. Current implementation and Module 9 owner decisions (2026-11-10)
 
-The business specification remains a draft. The SQL schema is a separate frozen baseline: tag schema-v1-frozen, commit f924769, SHA256 35E06272409417AF5C5EDFBB6179DA4D148874A937B8A7F0C6911B399D57B4C1. The planned schema-freeze-1 tag does not exist. Modules 8 and 9 have no release tags pending independent review.
+The business specification remains a draft. The SQL schema is a separate frozen baseline: tag schema-v1-frozen, commit f924769, SHA256 35E06272409417AF5C5EDFBB6179DA4D148874A937B8A7F0C6911B399D57B4C1. The planned schema-freeze-1 tag does not exist. Module 8 has no release tag. Module 9 is tagged `module-9` at 602f56f.
 
 - Module 8: cashier and receipts interface.
 - Module 9: workbook-aligned item, customer and supplier setup. Customer and supplier codes are suggested automatically when blank; product SKU suggestions remain editable.
 - After any operational history, API updates reject changes to sku, unit, allow_fraction, track_expiry, base_item_id and base_units_milli with HTTP 409. History includes stock movements (including opening stock), sales and purchase lines, sales and purchase return lines, and batches. A base item's history check also includes its pack SKUs. A pack-size or unit change after history requires a new SKU.
 - A base item cannot be deactivated while it has active packs. An item may be deactivated with stock remaining; the stock ledger is preserved and /api/stock continues to report quantity and value.
 - Inactive customers cannot be used for new bills, but can receive payments against their balance. Inactive suppliers with payables can still be paid.
-- Purchase deactivation rule [decision]: an item or supplier cannot be deactivated while any draft purchase references it (HTTP 409). Post the draft first; after posting, deactivation is allowed, and the ledger/stock remain available for controlled handling. This prevents drafts from becoming uneditable because the API has no cancel endpoint.
+- Purchase deactivation rule [decision]: an item or supplier cannot be deactivated while any draft purchase references it (HTTP 409). Edit, discard an unposted draft, or post it first; after posting, deactivation is allowed, and the ledger/stock remain available for controlled handling. `DELETE /api/purchases/{id}` physically removes only a draft and its lines; posted purchases are refused with HTTP 409. The calling UI must ask for confirmation before discard.
 
 These decisions do not change schema.sql.

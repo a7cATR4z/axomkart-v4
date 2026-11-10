@@ -138,7 +138,7 @@ def deactivate_item(item_id: int, conn=Depends(get_conn)):
             "WHERE pl.item_id = :id AND p.status = 'draft' LIMIT 1", {"id": item_id}
         )
         if draft_purchase is not None:
-            raise ServiceError(409, f"Item has draft purchase {draft_purchase['id']}; post it before deactivating.")
+            raise ServiceError(409, f"Item has draft purchase {draft_purchase['id']}; edit or discard it before deactivating this item.")
         db.execute("UPDATE items SET active = 0 WHERE id = :id", {"id": item_id})
         updated = fetch_one(conn, "items", item_id, "Item")
     # Remaining stock stays in the ledger and remains visible through /api/stock.
