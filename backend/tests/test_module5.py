@@ -1,6 +1,9 @@
 """Module 5: sales billing core. Every test uses a throwaway database built from schema.sql."""
 import sqlite3
 import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -10,6 +13,7 @@ ROOT = BACKEND.parent
 sys.path.insert(0, str(BACKEND))
 
 from app.services.sales_math import bill_round_off, sale_line_amounts  # noqa: E402
+from app.services import billing, purchasing  # noqa: E402
 
 SEED = """
 INSERT INTO users(id,name,role) VALUES (1,'Owner','owner'),(2,'Cashier','cashier'),(3,'Viewer','viewer'),(4,'Manager','manager');
@@ -389,3 +393,82 @@ def test_inactive_customer_cannot_preview_or_post_a_new_sale(env):
     assert preview.status_code == 400 and "not active" in preview.json()["detail"]
     assert posted.status_code == 400 and "not active" in posted.json()["detail"]
     assert q(db_path, "SELECT COUNT(*) FROM bills")[0][0] == 0
+
+
+
+def test_bill_pricing_and_history_write_serialize_item_identity_change(env, monkeypatch):
+    """Item pack size cannot change between pricing and recording bill-line history."""
+    client, _db_path = env
+    entered_price = threading.Event()
+    release_price = threading.Event()
+    original_price = billing._price
+
+    def pause_after_price(db, body):
+        priced = original_price(db, body)
+        if any(line["item_id"] == 5 for line in body["lines"]):
+            entered_price.set()
+            assert release_price.wait(5), "bill test gate timed out"
+        return priced
+
+    monkeypatch.setattr(billing, "_price", pause_after_price)
+    bill_body = {
+        "cashier_id": 2, "override_by": 1,
+        "lines": [{"item_id": 5, "qty_milli": 1000}],
+        "payments": [{"mode": "cash", "amount": 7000}],
+    }
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        bill_future = pool.submit(client.post, "/api/bills", json=bill_body)
+        assert entered_price.wait(5), "bill did not reach pricing gate"
+        update_started = threading.Event()
+        def update_pack():
+            update_started.set()
+            return client.put("/api/items/5", json={"base_units_milli": 1000})
+        update_future = pool.submit(update_pack)
+        assert update_started.wait(5)
+        time.sleep(0.15)
+        assert not update_future.done(), "item update was not serialized behind bill pricing"
+        release_price.set()
+        bill_response = bill_future.result(timeout=5)
+        update_response = update_future.result(timeout=5)
+
+    assert bill_response.status_code == 201, bill_response.text
+    assert update_response.status_code == 409, update_response.text
+
+
+def test_purchase_validation_and_draft_write_serialize_item_pack_change(env, monkeypatch):
+    """A purchase cannot pass base-item validation before the item becomes a pack."""
+    client, _db_path = env
+    entered_prepare = threading.Event()
+    release_prepare = threading.Event()
+    original_prepare = purchasing._prepare
+
+    def pause_after_prepare(db, body):
+        prepared = original_prepare(db, body)
+        if any(line["item_id"] == 3 for line in body["lines"]):
+            entered_prepare.set()
+            assert release_prepare.wait(5), "purchase test gate timed out"
+        return prepared
+
+    monkeypatch.setattr(purchasing, "_prepare", pause_after_prepare)
+    purchase_body = {
+        "supplier_id": 1, "bill_no": "RACE-P1", "bill_date": "2026-11-01",
+        "supply_type": "intra", "payment_mode": "cash",
+        "lines": [{"item_id": 3, "qty_milli": 1000, "unit_cost": 100}],
+    }
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        purchase_future = pool.submit(client.post, "/api/purchases", json=purchase_body)
+        assert entered_prepare.wait(5), "purchase did not reach validation gate"
+        update_started = threading.Event()
+        def convert_item():
+            update_started.set()
+            return client.put("/api/items/3", json={"base_item_id": 2, "base_units_milli": 1000})
+        update_future = pool.submit(convert_item)
+        assert update_started.wait(5)
+        time.sleep(0.15)
+        assert not update_future.done(), "item update was not serialized behind purchase validation"
+        release_prepare.set()
+        purchase_response = purchase_future.result(timeout=5)
+        update_response = update_future.result(timeout=5)
+
+    assert purchase_response.status_code == 201, purchase_response.text
+    assert update_response.status_code == 409, update_response.text

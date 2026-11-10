@@ -87,8 +87,8 @@ def _insert_lines(db, purchase_id: int, lines: list[dict]) -> None:
 
 
 def create_draft(db, body: dict) -> dict:
-    lines, totals = _prepare(db, body)
-    with atomic(db):
+    with atomic(db, immediate=True):
+        lines, totals = _prepare(db, body)
         purchase_id = db.execute(
             "INSERT INTO purchases(supplier_id, bill_no, bill_date, supply_type, payment_mode, taxable, cgst, sgst, "
             "igst, total, source) VALUES (:supplier_id, :bill_no, :bill_date, :supply_type, :payment_mode, "
@@ -96,15 +96,14 @@ def create_draft(db, body: dict) -> dict:
             _header_params(body, totals),
         ).lastrowid
         _insert_lines(db, purchase_id, lines)
-    return get_purchase(db, purchase_id)
-
+        return get_purchase(db, purchase_id)
 
 def replace_draft(db, purchase_id: int, body: dict) -> dict:
-    current = get_purchase(db, purchase_id)  # 404 if missing
-    if current["status"] != "draft":
-        raise ServiceError(409, "Posted purchases cannot be edited")
-    lines, totals = _prepare(db, body)
-    with atomic(db):
+    with atomic(db, immediate=True):
+        current = get_purchase(db, purchase_id)  # 404 if missing
+        if current["status"] != "draft":
+            raise ServiceError(409, "Posted purchases cannot be edited")
+        lines, totals = _prepare(db, body)
         # An edited draft must be reviewed again.
         db.execute(
             "UPDATE purchases SET supplier_id = :supplier_id, bill_no = :bill_no, bill_date = :bill_date, "
@@ -114,8 +113,7 @@ def replace_draft(db, purchase_id: int, body: dict) -> dict:
         )
         db.execute("DELETE FROM purchase_lines WHERE purchase_id = :id", {"id": purchase_id})
         _insert_lines(db, purchase_id, lines)
-    return get_purchase(db, purchase_id)
-
+        return get_purchase(db, purchase_id)
 
 def review(db, purchase_id: int, user_id: int) -> dict:
     current = get_purchase(db, purchase_id)

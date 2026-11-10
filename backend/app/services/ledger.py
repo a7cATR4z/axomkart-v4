@@ -26,6 +26,12 @@ def atomic(db, *, immediate: bool = False):
         db.rollback()
         message = db.error_text(exc)
         raise ServiceError(409 if "UNIQUE constraint failed" in message else 400, message) from exc
+    except db.operational_errors as exc:
+        db.rollback()
+        message = db.error_text(exc).lower()
+        if "locked" in message or "busy" in message:
+            raise ServiceError(503, "The store is busy with another write. Wait a moment and retry.") from exc
+        raise
     except BaseException:
         db.rollback()
         raise

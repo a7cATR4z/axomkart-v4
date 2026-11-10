@@ -152,7 +152,7 @@ Please audit against the checklist and return PASS / FIX / REJECT.
 
 ## 7. Current repository status (2026-11-10)
 
-- Frozen SQL baseline: schema-v1-frozen tag at f924769; SHA256 35E06272409417AF5C5EDFBB617B8A7F0C6911B399D57B4C1.
+- Frozen SQL baseline: schema-v1-frozen tag at f924769; SHA256 35E06272409417AF5C5EDFBB6179DA4D148874A937B8A7F0C6911B399D57B4C1.
 - The intended schema-freeze-1 tag was not created.
 - Module 8 is the cashier and receipts UI; Module 9 is workbook-aligned master-data setup. Neither has a release tag pending independent review.
 - The current business spec remains a draft. Do not describe the spec itself as frozen.

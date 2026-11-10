@@ -188,6 +188,11 @@ def _check_batch(db, line: dict, number: int, today: str) -> None:
 
 
 def create_bill(db, body: dict) -> dict:
+    with atomic(db, immediate=True):
+        return _create_bill_locked(db, body)
+
+
+def _create_bill_locked(db, body: dict) -> dict:
     require_active_user(db, body["cashier_id"], "Cashier")
     role = db.one("SELECT role FROM users WHERE id = :id", {"id": body["cashier_id"]})["role"]
     if role == "viewer":
@@ -206,48 +211,47 @@ def create_bill(db, body: dict) -> dict:
         _check_batch(db, line, number, today)
     credit_due = sum(p["amount"] for p in payments if p["mode"] == "credit")
 
-    with atomic(db):
-        invoice_no = _next_invoice_no(db)
-        bill_id = db.execute(
-            "INSERT INTO bills(invoice_no, bill_at, customer_id, cashier_id, tax_mode, taxable, cgst, sgst, igst, "
-            "round_off, net_total, credit_due) VALUES (:inv, :at, :cust, :cashier, :mode, :taxable, :cgst, :sgst, "
-            ":igst, :ro, :net, :credit)",
-            {"inv": invoice_no, "at": moved_at, "cust": body.get("customer_id"), "cashier": body["cashier_id"],
-             "mode": priced["tax_mode"], "taxable": priced["taxable"], "cgst": priced["cgst"], "sgst": priced["sgst"],
-             "igst": priced["igst"], "ro": priced["round_off"], "net": priced["net_total"], "credit": credit_due},
-        ).lastrowid
-        total_cogs = 0
-        for number, line in enumerate(priced["lines"], start=1):
-            cogs = _take_stock(db, line, bill_id, moved_at, body["cashier_id"], override_by)
-            total_cogs += cogs
-            db.execute(
-                "INSERT INTO bill_lines(bill_id, line_no, item_id, product, hsn, batch_id, qty_milli, unit_price, "
-                "discount, taxable, gst_rate_bp, cgst, sgst, igst, line_total, unit_cost, cogs) VALUES (:bill, :no, "
-                ":item, :product, :hsn, :batch, :qty, :price, :discount, :taxable, :rate, :cgst, :sgst, :igst, "
-                ":total, :unit_cost, :cogs)",
-                {"bill": bill_id, "no": number, "item": line["item_id"], "product": line["product"], "hsn": line["hsn"],
-                 "batch": line["batch_id"], "qty": line["qty_milli"], "price": line["unit_price"],
-                 "discount": line["discount"], "taxable": line["taxable"], "rate": line["gst_rate_bp"],
-                 "cgst": line["cgst"], "sgst": line["sgst"], "igst": line["igst"], "total": line["line_total"],
-                 "unit_cost": div_half_up(cogs * 1000, line["qty_milli"]), "cogs": cogs})
-        for p in payments:
-            db.execute("INSERT INTO payments(bill_id, mode, amount, ref, tendered) VALUES (:b, :m, :a, :r, :t)",
-                       {"b": bill_id, "m": p["mode"], "a": p["amount"], "r": p.get("ref"), "t": p.get("tendered")})
-        # The database checks that the header equals its lines and that payments equal the net total.
-        db.execute("UPDATE bills SET status = 'posted' WHERE id = :id", {"id": bill_id})
+    invoice_no = _next_invoice_no(db)
+    bill_id = db.execute(
+        "INSERT INTO bills(invoice_no, bill_at, customer_id, cashier_id, tax_mode, taxable, cgst, sgst, igst, "
+        "round_off, net_total, credit_due) VALUES (:inv, :at, :cust, :cashier, :mode, :taxable, :cgst, :sgst, "
+        ":igst, :ro, :net, :credit)",
+        {"inv": invoice_no, "at": moved_at, "cust": body.get("customer_id"), "cashier": body["cashier_id"],
+         "mode": priced["tax_mode"], "taxable": priced["taxable"], "cgst": priced["cgst"], "sgst": priced["sgst"],
+         "igst": priced["igst"], "ro": priced["round_off"], "net": priced["net_total"], "credit": credit_due},
+    ).lastrowid
+    total_cogs = 0
+    for number, line in enumerate(priced["lines"], start=1):
+        cogs = _take_stock(db, line, bill_id, moved_at, body["cashier_id"], override_by)
+        total_cogs += cogs
+        db.execute(
+            "INSERT INTO bill_lines(bill_id, line_no, item_id, product, hsn, batch_id, qty_milli, unit_price, "
+            "discount, taxable, gst_rate_bp, cgst, sgst, igst, line_total, unit_cost, cogs) VALUES (:bill, :no, "
+            ":item, :product, :hsn, :batch, :qty, :price, :discount, :taxable, :rate, :cgst, :sgst, :igst, "
+            ":total, :unit_cost, :cogs)",
+            {"bill": bill_id, "no": number, "item": line["item_id"], "product": line["product"], "hsn": line["hsn"],
+             "batch": line["batch_id"], "qty": line["qty_milli"], "price": line["unit_price"],
+             "discount": line["discount"], "taxable": line["taxable"], "rate": line["gst_rate_bp"],
+             "cgst": line["cgst"], "sgst": line["sgst"], "igst": line["igst"], "total": line["line_total"],
+             "unit_cost": div_half_up(cogs * 1000, line["qty_milli"]), "cogs": cogs})
+    for p in payments:
+        db.execute("INSERT INTO payments(bill_id, mode, amount, ref, tendered) VALUES (:b, :m, :a, :r, :t)",
+                   {"b": bill_id, "m": p["mode"], "a": p["amount"], "r": p.get("ref"), "t": p.get("tendered")})
+    # The database checks that the header equals its lines and that payments equal the net total.
+    db.execute("UPDATE bills SET status = 'posted' WHERE id = :id", {"id": bill_id})
 
-        customer_id = body.get("customer_id")
-        journal = []
-        for p in payments:
-            if p["mode"] == "credit":
-                journal.append(("1200", p["amount"], 0, "customer", customer_id))
-            else:
-                journal.append((PAY_ACCOUNT[p["mode"]], p["amount"], 0, None, None))
-        ro = priced["round_off"]
-        journal += [("4000", 0, priced["taxable"], None, None), ("2100", 0, priced["cgst"], None, None),
-                    ("2101", 0, priced["sgst"], None, None),
-                    ("4900", max(-ro, 0), max(ro, 0), None, None),
-                    ("5000", total_cogs, 0, None, None), ("1100", 0, total_cogs, None, None)]
-        post_journal(db, journal_no=f"JE-SALE-{bill_id}", entry_date=today, source_type="sale", source_ref=str(bill_id),
-                     memo=f"Sale invoice {invoice_no}", posted_by=body["cashier_id"], lines=journal)
+    customer_id = body.get("customer_id")
+    journal = []
+    for p in payments:
+        if p["mode"] == "credit":
+            journal.append(("1200", p["amount"], 0, "customer", customer_id))
+        else:
+            journal.append((PAY_ACCOUNT[p["mode"]], p["amount"], 0, None, None))
+    ro = priced["round_off"]
+    journal += [("4000", 0, priced["taxable"], None, None), ("2100", 0, priced["cgst"], None, None),
+                ("2101", 0, priced["sgst"], None, None),
+                ("4900", max(-ro, 0), max(ro, 0), None, None),
+                ("5000", total_cogs, 0, None, None), ("1100", 0, total_cogs, None, None)]
+    post_journal(db, journal_no=f"JE-SALE-{bill_id}", entry_date=today, source_type="sale", source_ref=str(bill_id),
+                 memo=f"Sale invoice {invoice_no}", posted_by=body["cashier_id"], lines=journal)
     return get_bill(db, bill_id)

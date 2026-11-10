@@ -195,6 +195,8 @@ def validate(parsed: Parsed) -> None:
             base = next((b for b in parsed.items if b["sku"] == i["_base_sku"]), None)
             if base and base["_base_sku"]:
                 parsed.errors.append(f"{i['sku']}: base {i['_base_sku']} is itself a pack (packs of packs are not allowed)")
+            if base and not base["_active"] and i["_active"]:
+                parsed.errors.append(f"{base['sku']}: inactive base cannot have active pack {i['sku']}; deactivate the pack or activate the base")
         if i["_base_sku"] and not i["base_units_milli"]:
             parsed.errors.append(f"{i['sku']}: pack has no 'Base units in 1 pack'")
         if not i["name"] or not i["unit"]:
@@ -273,7 +275,8 @@ def run_import(client, parsed: Parsed, as_of: str, user_id: int, equity_account:
         "equity_account": equity_account, "lines": lines})
     log(f"opening entry posted: {result}")
 
-    for item in parsed.items:
+    # Deactivate packs before bases so the API's active-pack guard is respected.
+    for item in sorted(parsed.items, key=lambda i: i["_base_sku"] is None):
         if not item["_active"]:
             call(client, "POST", f"/api/items/{item_ids[item['sku']]}/deactivate", f"Deactivate {item['sku']}")
     for c in parsed.customers:

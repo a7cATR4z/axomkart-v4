@@ -60,6 +60,11 @@ def _batch_for_line(db, item_id: int, line: dict) -> int | None:
 
 
 def post(db, body: dict) -> dict:
+    with atomic(db, immediate=True):
+        return _post_locked(db, body)
+
+
+def _post_locked(db, body: dict) -> dict:
     require_active_user(db, body["user_id"], "Posting user")
     if is_posted(db):
         raise ServiceError(409, "The opening entry is already posted")
@@ -108,19 +113,18 @@ def post(db, body: dict) -> dict:
     journal.append((body["equity_account"], max(-equity, 0), max(equity, 0), None, None))
 
     moved_at = f"{body['as_of']} 00:00:00"
-    with atomic(db):
-        for line in stock_lines:
-            batch_id = _batch_for_line(db, line["item_id"], line)
-            db.execute(
-                "INSERT INTO stock_movements(item_id, batch_id, moved_at, qty_change_milli, value_change, reason, "
-                "ref_table, user_id) VALUES (:item, :batch, :at, :qty, :value, 'opening', 'opening', :user)",
-                {"item": line["item_id"], "batch": batch_id, "at": moved_at, "qty": line["qty_milli"],
-                 "value": line["value"], "user": body["user_id"]},
-            )
-        entry_id = post_journal(
-            db, journal_no="JE-OPENING", entry_date=body["as_of"], source_type=SOURCE, source_ref=SOURCE,
-            memo="Opening balances", posted_by=body["user_id"], lines=journal,
+    for line in stock_lines:
+        batch_id = _batch_for_line(db, line["item_id"], line)
+        db.execute(
+            "INSERT INTO stock_movements(item_id, batch_id, moved_at, qty_change_milli, value_change, reason, "
+            "ref_table, user_id) VALUES (:item, :batch, :at, :qty, :value, 'opening', 'opening', :user)",
+            {"item": line["item_id"], "batch": batch_id, "at": moved_at, "qty": line["qty_milli"],
+             "value": line["value"], "user": body["user_id"]},
         )
+    entry_id = post_journal(
+        db, journal_no="JE-OPENING", entry_date=body["as_of"], source_type=SOURCE, source_ref=SOURCE,
+        memo="Opening balances", posted_by=body["user_id"], lines=journal,
+    )
     return {"journal_entry_id": entry_id, "as_of": body["as_of"], "cash": body["cash"], "bank": body["bank"],
             "inventory": inventory, "stock_lines": len(stock_lines),
             "receivables": sum(c["opening_balance"] for c in customers),

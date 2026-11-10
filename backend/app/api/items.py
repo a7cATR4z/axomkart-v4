@@ -107,7 +107,7 @@ def update_item(item_id: int, body: ItemUpdate, conn=Depends(get_conn)):
                 409,
                 "SKU, unit, fraction, expiry and pack fields cannot change after item history; create a new SKU.",
             )
-        if "base_item_id" in data and data["base_item_id"] is not None:
+        if data.get("base_item_id") is not None and data["base_item_id"] != current["base_item_id"]:
             base = db.one("SELECT active FROM items WHERE id = :id", {"id": data["base_item_id"]})
             if base is None:
                 raise ServiceError(400, "Base item not found")
@@ -133,6 +133,12 @@ def deactivate_item(item_id: int, conn=Depends(get_conn)):
         )
         if active_pack is not None:
             raise ServiceError(409, "Deactivate active pack SKUs before deactivating their base item.")
+        draft_purchase = db.one(
+            "SELECT p.id FROM purchases p JOIN purchase_lines pl ON pl.purchase_id = p.id "
+            "WHERE pl.item_id = :id AND p.status = 'draft' LIMIT 1", {"id": item_id}
+        )
+        if draft_purchase is not None:
+            raise ServiceError(409, f"Item has draft purchase {draft_purchase['id']}; post it before deactivating.")
         db.execute("UPDATE items SET active = 0 WHERE id = :id", {"id": item_id})
         updated = fetch_one(conn, "items", item_id, "Item")
     # Remaining stock stays in the ledger and remains visible through /api/stock.

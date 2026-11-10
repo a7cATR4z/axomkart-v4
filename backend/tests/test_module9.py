@@ -1,6 +1,7 @@
 """Module 9 master-data regression tests; written before the corresponding fixes."""
 import sqlite3
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -49,7 +50,7 @@ def make_item(client, sku="RICE", **extra):
     return response.json()["id"]
 
 
-def _seed_history(db_path, item_id, kind):
+def _seed_history(db_path, item_id, kind, related_item_id=None):
     con = sqlite3.connect(db_path)
     con.execute("PRAGMA foreign_keys=ON")
     if kind == "stock_movements":
@@ -58,14 +59,16 @@ def _seed_history(db_path, item_id, kind):
         con.execute("INSERT INTO item_batches(item_id,batch_no) VALUES (?, 'B1')", (item_id,))
     elif kind in ("bill_lines", "sales_return_lines"):
         bill = con.execute("INSERT INTO bills(invoice_no,bill_at,cashier_id,tax_mode,taxable,net_total,status) VALUES ('T1','2026-11-01 10:00:00',1,'inclusive',100,100,'open')").lastrowid
-        line = con.execute("INSERT INTO bill_lines(bill_id,line_no,item_id,product,qty_milli,unit_price,taxable,gst_rate_bp,line_total,unit_cost,cogs) VALUES (?,1,?,'Test',1000,100,100,0,100,0,0)", (bill,item_id)).lastrowid
+        parent_item_id = related_item_id if kind == "sales_return_lines" else item_id
+        line = con.execute("INSERT INTO bill_lines(bill_id,line_no,item_id,product,qty_milli,unit_price,taxable,gst_rate_bp,line_total,unit_cost,cogs) VALUES (?,1,?,'Test',1000,100,100,0,100,0,0)", (bill,parent_item_id)).lastrowid
         if kind == "sales_return_lines":
             ret = con.execute("INSERT INTO sales_returns(return_no,return_at,bill_id,refund_mode,refund_amount,taxable,cashier_id) VALUES ('RT1','2026-11-01 11:00:00',?,'cash',100,100,1)", (bill,)).lastrowid
             con.execute("INSERT INTO sales_return_lines(return_id,bill_line_id,item_id,qty_milli,taxable) VALUES (?,?,?,1000,100)", (ret,line,item_id))
     elif kind in ("purchase_lines", "purchase_return_lines"):
         supplier = con.execute("INSERT INTO suppliers(code,name) VALUES ('SUPTEST','Test supplier')").lastrowid
         purchase = con.execute("INSERT INTO purchases(supplier_id,bill_no,bill_date,supply_type,payment_mode,taxable,total,status) VALUES (?, 'PB1','2026-11-01','intra','cash',100,100,'draft')", (supplier,)).lastrowid
-        line = con.execute("INSERT INTO purchase_lines(purchase_id,item_id,qty_milli,unit_cost,taxable,line_total) VALUES (?,?,1000,100,100,100)", (purchase,item_id)).lastrowid
+        parent_item_id = related_item_id if kind == "purchase_return_lines" else item_id
+        line = con.execute("INSERT INTO purchase_lines(purchase_id,item_id,qty_milli,unit_cost,taxable,line_total) VALUES (?,?,1000,100,100,100)", (purchase,parent_item_id)).lastrowid
         if kind == "purchase_return_lines":
             ret = con.execute("INSERT INTO purchase_returns(return_no,return_at,purchase_id,supplier_id,settlement_mode,taxable,total,cashier_id) VALUES ('PR1','2026-11-02 10:00:00',?,?,'cash',100,100,1)", (purchase,supplier)).lastrowid
             con.execute("INSERT INTO purchase_return_lines(return_id,purchase_line_id,item_id,qty_milli,taxable) VALUES (?,?,?,1000,100)", (ret,line,item_id))
@@ -110,7 +113,8 @@ def test_barcode_create_rolls_back_item_on_duplicate_barcode_or_sku(env):
 def test_item_unit_cannot_change_after_any_history(env, history):
     client, db_path = env
     item_id = make_item(client)
-    _seed_history(db_path, item_id, history)
+    related = make_item(client, "UNRELATED-HISTORY-PARENT") if history in {"sales_return_lines", "purchase_return_lines"} else None
+    _seed_history(db_path, item_id, history, related_item_id=related)
     response = client.put(f"/api/items/{item_id}", json={"unit":"kg"})
     assert response.status_code == 409, (history, response.text)
 
@@ -229,3 +233,37 @@ def test_inactive_base_cannot_be_used_for_a_new_pack(client):
         "base_item_id":base,"base_units_milli":5000,
     })
     assert response.status_code == 409
+
+
+
+def test_unchanged_inactive_base_reference_is_allowed(client):
+    base = make_item(client, "INACTIVE-BASE")
+    pack = make_item(client, "INACTIVE-PACK", base_item_id=base, base_units_milli=5000)
+    assert client.post(f"/api/items/{pack}/deactivate").status_code == 200
+    assert client.post(f"/api/items/{base}/deactivate").status_code == 200
+    result = client.put(f"/api/items/{pack}", json={"base_item_id": base, "name": "Renamed pack"})
+    assert result.status_code == 200, result.text
+    assert result.json()["base_item_id"] == base
+
+
+
+def test_concurrent_party_auto_codes_are_distinct(client):
+    def add_customer(name):
+        return client.post("/api/customers", json={"name": name})
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(pool.map(add_customer, ("Concurrent A", "Concurrent B")))
+    assert [response.status_code for response in responses] == [201, 201]
+    assert {response.json()["code"] for response in responses} == {"C001", "C002"}
+
+
+
+@pytest.mark.parametrize("kind", ["bill_lines", "sales_return_lines", "purchase_lines", "purchase_return_lines", "item_batches", "stock_movements"])
+def test_pack_only_history_locks_its_base(env, kind):
+    client, db_path = env
+    base = make_item(client, "BASE-NO-HISTORY")
+    pack = make_item(client, "PACK-HISTORY", base_item_id=base, base_units_milli=5000)
+    related = make_item(client, "UNRELATED-HISTORY-PARENT")
+    _seed_history(db_path, pack, kind, related_item_id=related)
+    result = client.put(f"/api/items/{base}", json={"unit": "kg"})
+    assert result.status_code == 409, result.text

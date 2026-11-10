@@ -1,10 +1,11 @@
 """Thin wrapper over a SQLAlchemy connection so services can use plain SQL with :named parameters."""
 from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 
 
 class Db:
     integrity_errors = (IntegrityError,)
+    operational_errors = (OperationalError,)
 
     def __init__(self, conn):
         self._conn = conn

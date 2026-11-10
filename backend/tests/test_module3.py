@@ -313,3 +313,29 @@ def test_inactive_supplier_with_opening_payable_can_still_be_paid(client):
     })
     assert payment.status_code == 201, payment.text
     assert client.get("/api/payables/balances/2").json()["balance"] == 9000
+
+
+
+def test_draft_purchase_blocks_item_and_supplier_deactivation_until_posted(client):
+    body = purchase(
+        bill_no="DRAFT-BLOCKS-DEACTIVATION",
+        payment_mode="credit",
+        lines=[{"item_id": 2, "qty_milli": 2000, "unit_cost": 9000}],
+    )
+    draft = client.post("/api/purchases", json=body)
+    assert draft.status_code == 201, draft.text
+    purchase_id = draft.json()["id"]
+    assert client.post("/api/items/2/deactivate").status_code == 409
+    assert client.post("/api/suppliers/1/deactivate").status_code == 409
+    assert client.get("/api/items/2").json()["active"] == 1
+    assert client.get("/api/suppliers/1").json()["active"] == 1
+
+    review = client.post(f"/api/purchases/{purchase_id}/review", json={"user_id": 1})
+    assert review.status_code == 200, review.text
+    posted = client.post(f"/api/purchases/{purchase_id}/post", json={"user_id": 1})
+    assert posted.status_code == 200, posted.text
+    assert client.post("/api/items/2/deactivate").status_code == 200
+    assert client.post("/api/suppliers/1/deactivate").status_code == 200
+    stock = client.get("/api/stock/2").json()
+    assert stock["qty_milli"] == 2000 and stock["active"] == 0
+    assert client.get("/api/payables/balances/1").json()["balance"] == 18000

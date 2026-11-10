@@ -55,7 +55,7 @@ The API reads the database at `backend/data/axomkart.db`. Create it first with t
 - **Supplier payments** (`/api/supplier-payments`): one payment, one journal entry (Dr Payables, Cr Cash or Bank/UPI), numbered `SP-1`, `SP-2`, ... Optional allocations to posted credit purchases at creation, or later with `POST /{id}/allocations`.
 - **Payables** (`/api/payables`, read-only): supplier balances, outstanding credit purchases with due dates and days overdue, money on account.
 - Rules kept in the database: totals must equal lines, review before posting, no duplicate supplier bill, posted purchases immutable, locked periods, stock fractions and negative stock, allocation limits. Error codes: 409 for a UNIQUE clash or "already posted", 400 for any other database rule or bad reference, 422 for bad input, 404 for a missing record.
-- App rules added here: a pack item cannot be bought (buy its base item); inactive suppliers and items cannot be bought; reviewers, posters and cashiers must be active users; a non-credit purchase is journalled straight to Cash or Bank/UPI and never touches Supplier Payables.
+- App rules added here: a pack item cannot be bought (buy its base item); new purchase drafts cannot use inactive suppliers or items. An item or supplier cannot be deactivated while any draft purchase references it (409); post the draft first. Once posted, deactivation is allowed and stock remains on the inactive item for controlled handling. Reviewers, posters and cashiers must be active users; a non-credit purchase is journalled straight to Cash or Bank/UPI and never touches Supplier Payables.
 - Not in this module: opening stock and balances, purchase returns, purchase orders, OCR import, GST set-off.
 
 ## Module 4: opening position, barcodes, users, V3 workbook import
@@ -126,7 +126,7 @@ The setup forms now match the everyday Product_Master, Customers and Suppliers f
 ## Module status
 
 - Module 8: cashier and receipts UI, introduced at commit 8e8f5d4.
-- Module 9: workbook-aligned item, customer and supplier setup UI/API, introduced at cf6eb21 with follow-up fixes through 824a160. Module 9 audit corrections are committed only after the final passing test run; keep the module untagged pending Claude's independent review.
+- Module 9: workbook-aligned item, customer and supplier setup UI/API, introduced at cf6eb21 with follow-up fixes through 824a160. Current audit corrections are uncommitted and documented in the review bundle; keep the module untagged pending Claude's independent review.
 - Modules 8 and 9 have no release tags. Do not tag Module 9 until Claude's independent review returns PASS.
 
-The frozen SQL baseline is schema.sql, SHA256 35E06272409417AF5C5EDFBB617B8A7F0C6911B399D57B4C1, at tag schema-v1-frozen (commit f924769). The planned schema-freeze-1 tag was not created. The business specification remains a draft; the SQL baseline's freeze does not mean all business rules are frozen.
+The frozen SQL baseline is schema.sql, SHA256 35E06272409417AF5C5EDFBB6179DA4D148874A937B8A7F0C6911B399D57B4C1, at tag schema-v1-frozen (commit f924769). The planned schema-freeze-1 tag was not created. The business specification remains a draft; the SQL baseline's freeze does not mean all business rules are frozen.

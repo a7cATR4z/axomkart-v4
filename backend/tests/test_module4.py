@@ -1,6 +1,9 @@
 """Module 4: opening position, barcodes, user creation, and the V3 workbook import (end to end through the API)."""
 import sqlite3
 import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -16,6 +19,10 @@ import import_v3_workbook as importer  # noqa: E402
 from app.db.deps import get_conn  # noqa: E402
 from app.db.engine import build_engine  # noqa: E402
 from app.main import app  # noqa: E402
+from app.services import opening  # noqa: E402
+from app.services.errors import ServiceError  # noqa: E402
+from app.services.ledger import atomic  # noqa: E402
+from sqlalchemy.exc import OperationalError  # noqa: E402
 
 PACK = BACKEND / "tests" / "data" / "AxomKart_Test_Data_Pack.xlsx"
 
@@ -235,6 +242,38 @@ def test_import_runs_end_to_end_and_reproduces_the_v3_opening_figures(env):
     con.close()
 
 
+
+def test_import_preflight_rejects_inactive_base_with_active_pack(tmp_path, capsys):
+    import openpyxl
+
+    wb = openpyxl.load_workbook(PACK)
+    ws = wb["Product_Master"]
+    headers = [cell.value for cell in ws[1]]
+    active_col = headers.index("Active") + 1
+    sku_col = headers.index("SKU") + 1
+    row_by_sku = {ws.cell(row, sku_col).value: row for row in range(2, ws.max_row + 1)}
+    ws.cell(row_by_sku["EGG-PC"], active_col).value = "No"
+    ws.cell(row_by_sku["EGG-H15"], active_col).value = "Yes"
+    path = tmp_path / "inactive-base-active-pack.xlsx"
+    wb.save(path)
+
+    parsed = importer.read_workbook(str(path))
+    assert any("EGG-PC" in error and "EGG-H15" in error for error in parsed.errors)
+    assert importer.main(["--workbook", str(path), "--as-of", "2026-11-01", "--user-id", "1", "--dry-run"]) == 1
+    assert "Nothing was loaded" in capsys.readouterr().out
+
+
+def test_import_deactivates_inactive_pack_before_base(env):
+    client, _db_path = env
+    owner = make_owner(client)
+    parsed = importer.read_workbook(str(PACK))
+    for item in parsed.items:
+        if item["sku"] in {"EGG-PC", "EGG-H15", "EGG-T30"}:
+            item["_active"] = False
+    importer.run_import(client, parsed, "2026-11-01", owner, log=lambda _m: None)
+    inactive = {row["sku"] for row in client.get("/api/items?active=0").json()}
+    assert {"EGG-PC", "EGG-H15", "EGG-T30"}.issubset(inactive)
+
 def test_import_stops_before_loading_when_the_workbook_has_errors(tmp_path):
     import openpyxl
 
@@ -251,3 +290,95 @@ def test_import_stops_before_loading_when_the_workbook_has_errors(tmp_path):
     parsed = importer.read_workbook(str(path))
     assert any("SUPX" in e for e in parsed.errors) and any("Duplicate SKU" in e for e in parsed.errors)
     assert any("more than 3 decimals" in e for e in parsed.errors)
+
+
+
+@pytest.mark.parametrize(("party_path", "party_code", "balance_path"), [
+    ("customers", "RACE-C1", "receivables"),
+    ("suppliers", "RACE-S1", "payables"),
+])
+def test_opening_post_serializes_party_balance_creation(env, monkeypatch, party_path, party_code, balance_path):
+    """Customer and supplier balances cannot slip in during an opening post."""
+    client = env[0]
+    owner = make_owner(client)
+    entered_opening_check = threading.Event()
+    release_opening = threading.Event()
+    original_is_posted = opening.is_posted
+    opening_thread = []
+
+    def pause_after_opening_lock(db):
+        if not opening_thread:
+            opening_thread.append(threading.get_ident())
+            entered_opening_check.set()
+            assert release_opening.wait(5), "opening test gate timed out"
+        return original_is_posted(db)
+
+    monkeypatch.setattr(opening, "is_posted", pause_after_opening_lock)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        opening_future = pool.submit(client.post, "/api/opening", json={
+            "as_of": "2026-11-01", "user_id": owner, "cash": 1,
+        })
+        assert entered_opening_check.wait(5), "opening post did not reach its locked check"
+        party_started = threading.Event()
+        def create_party():
+            party_started.set()
+            return client.post(f"/api/{party_path}", json={
+                "code": party_code, "name": "Racing party", "opening_balance": 500,
+            })
+        party_future = pool.submit(create_party)
+        assert party_started.wait(5)
+        time.sleep(0.15)
+        assert not party_future.done(), "party write did not wait for the opening transaction"
+        release_opening.set()
+        opening_response = opening_future.result(timeout=5)
+        party_response = party_future.result(timeout=5)
+
+    assert opening_response.status_code == 201, opening_response.text
+    assert party_response.status_code == 409, party_response.text
+    assert client.get(f"/api/{balance_path}/balances").json() == []
+
+
+def test_party_balance_written_before_opening_is_included(env):
+    """Regression check for the first-entry and party-balance read/write window."""
+    client = env[0]
+    owner = make_owner(client)
+    # The concurrent test above verifies the lock's effect. This also protects the
+    # opposite ordering: a party balance written first must be included in opening.
+    party = client.post("/api/customers", json={
+        "code": "BEFORE-C1", "name": "Existing balance", "opening_balance": 750,
+    })
+    assert party.status_code == 201, party.text
+    result = client.post("/api/opening", json={
+        "as_of": "2026-11-01", "user_id": owner, "cash": 750,
+    })
+    assert result.status_code == 201, result.text
+    assert result.json()["receivables"] == 750
+    assert client.get("/api/receivables/balances/1").json()["balance"] == 750
+
+
+
+def test_busy_immediate_transaction_returns_retryable_error():
+    class BusyDb:
+        integrity_errors = ()
+        operational_errors = (OperationalError,)
+
+        def begin_immediate(self):
+            raise OperationalError("BEGIN IMMEDIATE", {}, sqlite3.OperationalError("database is locked"))
+
+        def rollback(self):
+            self.rolled_back = True
+
+        def commit(self):
+            raise AssertionError("busy transaction must not commit")
+
+        @staticmethod
+        def error_text(exc):
+            return str(exc.orig)
+
+    db = BusyDb()
+    with pytest.raises(ServiceError) as exc:
+        with atomic(db, immediate=True):
+            raise AssertionError("busy transaction must not enter the block")
+    assert exc.value.status_code == 503
+    assert "retry" in str(exc.value).lower()
+    assert db.rolled_back is True
