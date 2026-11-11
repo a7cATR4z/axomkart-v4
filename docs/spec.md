@@ -158,3 +158,36 @@ The business specification remains a draft. The SQL schema is a separate frozen 
 - Purchase deactivation rule [decision]: an item or supplier cannot be deactivated while any draft purchase references it (HTTP 409). Edit, discard an unposted draft, or post it first; after posting, deactivation is allowed, and the ledger/stock remain available for controlled handling. `DELETE /api/purchases/{id}` physically removes only a draft and its lines; posted purchases are refused with HTTP 409. The calling UI must ask for confirmation before discard.
 
 These decisions do not change schema.sql.
+
+## 13. Purchase returns (prompt-pack C3): accepted rules and frozen-schema limitations (2026-11-10)
+
+Built (backend only; schema unchanged, hash unchanged): `POST/GET /api/purchase-returns`. There are no update or delete routes.
+
+Rules accepted by the owner [decision]:
+
+1. **Cost at which stock leaves.** Weighted-average cost (value on hand x qty out / qty on hand; the last unit out takes exactly what
+   is left). The difference between the saved supplier refund value (the return's taxable amount) and the inventory value taken out
+   is posted to account 5700 Purchase Price Variance: credit when the supplier refunds more than the stock was carried at, debit when less.
+2. **Settlement mode** is the method the supplier actually uses to refund or settle. `cash`, `upi` and `bank` are permitted on any posted
+   purchase regardless of its original payment mode; a fully paid credit purchase may be returned with a cash/UPI/bank refund.
+   (`card` is not a settlement mode in the schema.) `credit_adjust` is permitted only on a credit purchase.
+3. **Credit adjust limit.** `credit_adjust` is capped at the amount still outstanding on that same purchase (total - allocated payments -
+   earlier credit adjusts). This keeps the schema's allocation limit true.
+4. **Approval.** No separate approver for now: any active user who is not a viewer may record a return (the table has no approver column).
+5. **Tax and amounts.** The saved purchase-line taxable, CGST, SGST and IGST are used (never the item master). A partial return is the saved
+   amount x qty / purchased qty, rounded half-up per component; the return that brings the line fully back takes the exact remainder.
+6. **Negative stock.** A return that would take item stock or batch stock below zero is refused. No negative-stock override applies to returns.
+7. **Date.** A return is dated now (IST), cannot be backdated, and is blocked by the period lock.
+8. **Reason** is optional (the column allows null).
+
+Known limitations under the frozen schema (owner-accepted; no schema workaround is invented):
+
+- **Immutability is enforced at the API boundary only.** No API route updates or deletes a posted purchase return, but `purchase_returns` and
+  `purchase_return_lines` have no triggers, so direct SQLite SQL can still edit or delete their rows. The over-return limit and
+  header-equals-lines check are likewise application-level. This is not database-level immutability.
+- **Supplier credit note against a cash/UPI/bank purchase, and excess supplier-level credit, are not supported.** `credit_adjust` only reduces
+  the outstanding amount of one credit purchase, and `purchase_outstanding` lists credit purchases only. Settle those returns by cash, UPI or bank.
+- A cash/UPI/bank refund on a credit purchase does not change its outstanding payable (Supplier Payables is not touched). That is correct for a
+  fully paid purchase; for a partly unpaid one, use `credit_adjust` for the unpaid part.
+- **No idempotency key.** The schema is frozen and the app has no project-wide idempotency mechanism. Retrying a partial return request can create
+  a second return, bounded by the quantity still left on the purchase line.

@@ -10,6 +10,7 @@ from app.api.barcodes import router as barcodes_router
 from app.api.items import router as items_router
 from app.api.opening import router as opening_router
 from app.api.payables import router as payables_router
+from app.api.purchase_returns import router as purchase_returns_router
 from app.api.purchases import router as purchases_router
 from app.api.returns import router as returns_router
 from app.api.receivables import router as receivables_router
@@ -36,6 +37,7 @@ app.include_router(opening_router)
 app.include_router(customers_router)
 app.include_router(suppliers_router)
 app.include_router(purchases_router)
+app.include_router(purchase_returns_router)
 app.include_router(stock_router)
 app.include_router(supplier_payments_router)
 app.include_router(payables_router)
