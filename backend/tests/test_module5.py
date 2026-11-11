@@ -403,8 +403,8 @@ def test_bill_pricing_and_history_write_serialize_item_identity_change(env, monk
     release_price = threading.Event()
     original_price = billing._price
 
-    def pause_after_price(db, body):
-        priced = original_price(db, body)
+    def pause_after_price(db, body, today):
+        priced = original_price(db, body, today)
         if any(line["item_id"] == 5 for line in body["lines"]):
             entered_price.set()
             assert release_price.wait(5), "bill test gate timed out"

@@ -56,7 +56,89 @@ def list_bills(db, customer_id: int | None, limit: int) -> list[dict]:
     return db.all(sql + " ORDER BY id DESC LIMIT :limit", params)
 
 
-def _price(db, body: dict) -> dict:
+def _allocate_batches(db, lines: list[dict], today: str) -> dict[int, list[tuple[int, int]]]:
+    """Plan, for each line marked auto_batch, which batches it draws on: {line number: [(batch_id, qty_milli), ...]},
+    earliest expiry first (no expiry date last). It only plans; the line is priced once and then split (_split_line).
+
+    Only unexpired batches that still hold stock are used, after what the bill's own named-batch lines already draw. A
+    pack draws whole packs from its base item's batches. If the batches cannot cover the quantity the bill is refused;
+    nothing is borrowed from stock that is in no batch. Lines without auto_batch are not in the plan.
+    """
+    plans: dict[int, list[tuple[int, int]]] = {}
+    if not any(l.get("auto_batch") for l in lines):
+        return plans
+    info: dict[int, dict | None] = {}
+
+    def item_of(item_id):
+        if item_id not in info:
+            info[item_id] = db.one("SELECT i.id, i.sku, i.allow_fraction, i.base_item_id, i.base_units_milli, "
+                                   "COALESCE(b.track_expiry, i.track_expiry) AS track_expiry "
+                                   "FROM items i LEFT JOIN items b ON b.id = i.base_item_id WHERE i.id = :id", {"id": item_id})
+        return info[item_id]
+
+    def stock_units(item, qty):
+        return qty * item["base_units_milli"] // 1000 if item["base_item_id"] is not None else qty
+
+    drawn: dict[int, int] = {}
+    for line in lines:
+        item = item_of(line["item_id"])
+        if item is not None and line.get("batch_id") is not None:
+            drawn[line["batch_id"]] = drawn.get(line["batch_id"], 0) + stock_units(item, line["qty_milli"])
+    for number, line in enumerate(lines, start=1):
+        item = item_of(line["item_id"])
+        if not line.get("auto_batch") or item is None:            # a missing item is reported by the pricing loop
+            continue
+        if line.get("batch_id") is not None:
+            raise ServiceError(400, f"Line {number}: choose a batch or earliest-expiry-first, not both")
+        if not item["track_expiry"]:                              # nothing to choose: sold from stock as before
+            continue
+        stock_item = item["base_item_id"] if item["base_item_id"] is not None else item["id"]
+        candidates = db.all(
+            "SELECT batch_id, qty_milli FROM batch_stock WHERE item_id = :i AND qty_milli > 0 "
+            "AND (expiry_date IS NULL OR expiry_date >= :today) ORDER BY expiry_date IS NULL, expiry_date, batch_id",
+            {"i": stock_item, "today": today})
+        remaining, parts, available = line["qty_milli"], [], 0
+        for cand in candidates:
+            free = cand["qty_milli"] - drawn.get(cand["batch_id"], 0)
+            if free <= 0:
+                continue
+            cap = free * 1000 // item["base_units_milli"] if item["base_item_id"] is not None else free
+            if not item["allow_fraction"]:
+                cap -= cap % 1000
+            available += cap
+            take = min(remaining, cap)
+            if take > 0:
+                parts.append((cand["batch_id"], take))
+                drawn[cand["batch_id"]] = drawn.get(cand["batch_id"], 0) + stock_units(item, take)
+                remaining -= take
+        if remaining > 0:
+            raise ServiceError(400, f"Line {number}: not enough unexpired stock of {item['sku']} in batches "
+                                    f"({available} available, {line['qty_milli']} needed, in sale units)")
+        plans[number] = parts
+    return plans
+
+
+def _share(total: int, before: int, after: int, whole: int) -> int:
+    """The part of `total` that falls between two cumulative quantities. Differences of cumulative half-up roundings, so
+    the parts always add up to `total` exactly and the last part takes whatever rounding left."""
+    return div_half_up(total * after, whole) - div_half_up(total * before, whole)
+
+
+def _split_line(base: dict, amounts: dict, parts: list[tuple[int, int]], item: dict) -> list[dict]:
+    """Split one priced line across batches. The line was priced once; each batch line gets its quantity's share of
+    those amounts, so the lines add up to exactly what the single line came to (same discount, tax and total)."""
+    whole, done, out = base["qty_milli"], 0, []
+    for batch_id, take in parts:
+        shares = {k: _share(amounts[k], done, done + take, whole) for k in ("gross", "taxable", "cgst", "sgst", "igst", "discount")}
+        line_total = shares["taxable"] + shares["cgst"] + shares["sgst"] + shares["igst"]
+        pack = item["base_item_id"] is not None
+        out.append({**base, **shares, "qty_milli": take, "batch_id": batch_id, "line_total": line_total,
+                    "stock_qty": take * item["base_units_milli"] // 1000 if pack else take})
+        done += take
+    return out
+
+
+def _price(db, body: dict, today: str) -> dict:
     """Check the references and work out every line and the bill totals. Changes nothing."""
     settings = _settings(db)
     tax_mode = body.get("tax_mode") or settings.get("tax_mode_default") or "inclusive"
@@ -70,6 +152,7 @@ def _price(db, body: dict) -> dict:
             raise ServiceError(400, "Customer is not active")
 
     lines = []
+    plans = _allocate_batches(db, body["lines"], today)
     for number, line in enumerate(body["lines"], start=1):
         item = db.one(
             "SELECT i.id, i.sku, i.name, i.active, i.allow_fraction, i.gst_rate_bp, i.hsn, i.sell_price, i.cost_price, "
@@ -89,12 +172,13 @@ def _price(db, body: dict) -> dict:
             stock_qty = line["qty_milli"] * item["base_units_milli"] // 1000
         price = line["unit_price"] if line.get("unit_price") is not None else item["sell_price"]
         amounts = sale_line_amounts(line["qty_milli"], price, line.get("discount_bp") or 0, item["gst_rate_bp"], tax_mode)
-        lines.append({
+        priced_line = {
             "item": item, "item_id": item["id"], "product": item["name"], "hsn": item["hsn"],
             "batch_id": line.get("batch_id"), "qty_milli": line["qty_milli"], "unit_price": price,
             "discount_bp": line.get("discount_bp") or 0, "gst_rate_bp": item["gst_rate_bp"],
             "stock_item_id": item["base_item_id"] if pack else item["id"], "stock_qty": stock_qty, **amounts,
-        })
+        }
+        lines.extend(_split_line(priced_line, amounts, plans[number], item) if number in plans else [priced_line])
 
     totals = {k: sum(l[k] for l in lines) for k in ("taxable", "cgst", "sgst", "igst")}
     sum_of_lines = sum(l["line_total"] for l in lines)
@@ -109,8 +193,10 @@ def _price(db, body: dict) -> dict:
 
 def preview(db, body: dict) -> dict:
     """What the screen shows before payment. Nothing is saved."""
-    priced = _price(db, body)
-    keep = ("item_id", "product", "qty_milli", "unit_price", "discount_bp", "gross", "discount", "taxable",
+    today = now_ist()[:10]
+    priced = _price(db, body, today)
+    _check_batches(db, priced["lines"], today)
+    keep = ("item_id", "product", "batch_id", "qty_milli", "unit_price", "discount_bp", "gross", "discount", "taxable",
             "gst_rate_bp", "cgst", "sgst", "line_total")
     priced["lines"] = [{k: l[k] for k in keep} for l in priced["lines"]]
     return priced
@@ -177,14 +263,42 @@ def _take_stock(db, line: dict, bill_id: int, moved_at: str, user_id: int, overr
     return cogs
 
 
-def _check_batch(db, line: dict, number: int, today: str) -> None:
-    if line["batch_id"] is None:
-        return
-    batch = db.one("SELECT item_id, batch_no, expiry_date FROM item_batches WHERE id = :id", {"id": line["batch_id"]})
-    if batch is None or batch["item_id"] != line["stock_item_id"]:
-        raise ServiceError(400, f"Line {number}: batch does not belong to this item (batches are kept on the base item)")
-    if batch["expiry_date"] and batch["expiry_date"] < today:
-        raise ServiceError(400, f"Line {number}: batch {batch['batch_no']} expired on {batch['expiry_date']}")
+def _check_batches(db, lines: list[dict], today: str) -> None:
+    """Server-side batch rules; the screen's batch picker is a convenience, not the control.
+
+    An item that tracks expiry must be sold from a batch: one the cashier names, or earliest-expiry-first (auto_batch), which
+    the server turns into named batches before this check. Any batch that is named must belong to the item the stock
+    comes from (a pack uses its base item), must not have expired, and must hold enough, counting every line of this bill
+    that draws on it. These checks apply to a manager override too: a batch never goes below zero.
+
+    An item that does not track expiry may be sold without a batch, but not while a batch of it holds expired stock: that
+    stock has to be written off (or the sale made from a named, unexpired batch) first, so expired goods are never sold
+    by leaving the batch out.
+    """
+    drawn: dict[int, int] = {}
+    for number, line in enumerate(lines, start=1):
+        stock_item = db.one("SELECT sku, track_expiry FROM items WHERE id = :id", {"id": line["stock_item_id"]})
+        batch_id = line["batch_id"]
+        if batch_id is None:
+            if stock_item["track_expiry"]:
+                raise ServiceError(400, f"Line {number}: {stock_item['sku']} tracks expiry; choose a batch to sell from")
+            expired = db.one(
+                "SELECT batch_no, expiry_date FROM batch_stock WHERE item_id = :i AND qty_milli > 0 "
+                "AND expiry_date IS NOT NULL AND expiry_date < :today ORDER BY expiry_date LIMIT 1",
+                {"i": line["stock_item_id"], "today": today})
+            if expired:
+                raise ServiceError(400, f"Line {number}: {stock_item['sku']} has expired stock in batch {expired['batch_no']} "
+                                        f"(expired {expired['expiry_date']}); write it off before selling without a batch")
+            continue
+        batch = db.one("SELECT item_id, batch_no, expiry_date FROM item_batches WHERE id = :id", {"id": batch_id})
+        if batch is None or batch["item_id"] != line["stock_item_id"]:
+            raise ServiceError(400, f"Line {number}: batch does not belong to this item (batches are kept on the base item)")
+        if batch["expiry_date"] and batch["expiry_date"] < today:
+            raise ServiceError(400, f"Line {number}: batch {batch['batch_no']} expired on {batch['expiry_date']}")
+        drawn[batch_id] = drawn.get(batch_id, 0) + line["stock_qty"]
+        held = db.one("SELECT qty_milli FROM batch_stock WHERE batch_id = :id", {"id": batch_id})["qty_milli"]
+        if drawn[batch_id] > held:
+            raise ServiceError(400, f"Line {number}: batch {batch['batch_no']} holds only {held}, {drawn[batch_id]} needed")
 
 
 def create_bill(db, body: dict) -> dict:
@@ -203,12 +317,11 @@ def _create_bill_locked(db, body: dict) -> dict:
         if db.one("SELECT role FROM users WHERE id = :id", {"id": override_by})["role"] not in ("manager", "owner"):
             raise ServiceError(400, "Only a manager or owner can override")
 
-    priced = _price(db, body)
-    payments = _check_payments(body, priced)
     moved_at = now_ist()
     today = moved_at[:10]
-    for number, line in enumerate(priced["lines"], start=1):
-        _check_batch(db, line, number, today)
+    priced = _price(db, body, today)
+    payments = _check_payments(body, priced)
+    _check_batches(db, priced["lines"], today)
     credit_due = sum(p["amount"] for p in payments if p["mode"] == "credit")
 
     invoice_no = _next_invoice_no(db)

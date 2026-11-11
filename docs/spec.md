@@ -191,3 +191,28 @@ Known limitations under the frozen schema (owner-accepted; no schema workaround 
   fully paid purchase; for a partly unpaid one, use `credit_adjust` for the unpaid part.
 - **No idempotency key.** The schema is frozen and the app has no project-wide idempotency mechanism. Retrying a partial return request can create
   a second return, bounded by the quantity still left on the purchase line.
+
+## 14. Stock adjustments, wastage, batches and expiry (prompt-pack C5): owner decisions and limits (2026-11-12)
+Owner-approved 2026-11-12 after audit. Implemented and verified against the frozen schema; authentication remains a go-live prerequisite (see below).
+
+1. Only an active owner or manager can approve and post a stock adjustment. 2. A reduction below zero is refused; C5 has no
+negative-stock override. 3. Sales from expired batches are blocked on the server. 4. Accounting: decrease and wastage Dr 5600 / Cr 1100 at
+weighted-average cost; increase Dr 1100 / Cr 5600 at current weighted-average cost (master cost price when no stock); no journal at
+zero value; the exact remaining value leaves when stock reaches zero. 5. For an expiry-tracked item a sale must name a valid batch or ask for earliest-expiry-first (`auto_batch`), which the server turns into
+one line per batch. An item that does not track expiry may not be sold without a batch while a batch of it holds expired stock.
+6. Duplicate posting is prevented with `idempotency_keys`, inside the posting transaction.
+
+Limits with the frozen schema:
+- There is no adjustment header table, so a document is the set of stock movements sharing `ref_table='stock_adjustment'` and `ref_id`.
+  Who approved is the posting user on the movements and journal; there is no separate approver field.
+- Wastage and shrinkage share account 5600; they are told apart only by `reason` and `adjustment_reason`.
+- An adjustment line can create a batch (`new_batch`), and kind `batch_assign` moves unbatched stock into a batch at the item's
+  average value with no journal (no schema change).
+- An increase is valued at the average cost; the master price only when no stock is on hand; zero carrying value stays zero and a
+  negative carrying value is refused.
+- The owner/manager check trusts `user_id`: there is no login or PIN, so it is not real approval until M3 exists.
+- Immutability of movements and journals is enforced by the schema triggers; idempotency rows are not protected from edits by a trigger.
+- Tracked items whose stock has no batch (for example loaded in the opening entry without batch numbers) cannot be sold until the
+  stock is moved into a batch with a `batch_assign` adjustment.
+- The sales screen keeps one line per item; with automatic batch choice the server splits it across batches. A cashier who picks one
+  batch by hand cannot split that line by hand.

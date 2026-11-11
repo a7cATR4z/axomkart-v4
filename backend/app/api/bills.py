@@ -1,7 +1,7 @@
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
-from pydantic import BaseModel, ConfigDict, Field, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
 from app.db.deps import get_db
 from app.services import billing
@@ -15,7 +15,8 @@ class BillLineIn(BaseModel):
     qty_milli: StrictInt = Field(gt=0)                              # 1.5 kg = 1500
     unit_price: StrictInt | None = Field(default=None, ge=0)        # paise; default: the item's selling price
     discount_bp: StrictInt = Field(default=0, ge=0, le=10000)       # manual discount, 5% = 500
-    batch_id: StrictInt | None = Field(default=None, gt=0)          # optional; expired batches are refused
+    batch_id: StrictInt | None = Field(default=None, gt=0)          # an item that tracks expiry needs a batch; expired batches are refused
+    auto_batch: StrictBool = False                                  # true: the server takes the stock from batches, earliest expiry first (not with batch_id)
 
 
 class PaymentIn(BaseModel):

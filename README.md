@@ -168,3 +168,46 @@ The setup forms now match the everyday Product_Master, Customers and Suppliers f
 - Purchase returns (prompt-pack C3): backend only, no UI; accounting rules accepted by the owner 2026-11-10; 213 tests and 173 schema checks passed; tagged `c3-purchase-returns`.
 
 The frozen SQL baseline is schema.sql, SHA256 35E06272409417AF5C5EDFBB6179DA4D148874A937B8A7F0C6911B399D57B4C1, at tag schema-v1-frozen (commit f924769). The planned schema-freeze-1 tag was not created. The business specification remains a draft; the SQL baseline's freeze does not mean all business rules are frozen.
+
+## Stock adjustments, wastage, batches and expiry (prompt-pack C5, owner-approved 2026-11-12)
+Endpoints (see `/docs`): `POST /api/stock-adjustments` (header `Idempotency-Key` required), `GET /api/stock-adjustments`,
+`GET /api/stock-adjustments/{id}`, `GET /api/batches?item_id=&include_empty=0|1`, `GET /api/batches/expiry?days=30`.
+There are no update or delete routes; the stock movements and journal are immutable in the schema. UI: **Stock & expiry**
+(expiry list, "Write off" shortcut, adjustment/wastage form) and a batch picker on the sales bill.
+
+- One request is one document (`SA-n`): all lines, their stock movements and one journal entry are posted in a single
+  transaction. Any failure saves nothing, not even the document number or the idempotency key.
+- Only an active **owner or manager** can post (`user_id`); cashier and viewer get 403, unknown or inactive users 400.
+  There is no PIN yet (`require_pin_stock_adj` is not enforced) and no negative-stock override.
+- A reduction below zero is refused, at item level and, when a batch is named, at batch level. For an item that tracks expiry,
+  an increase must name a batch, and a reduction with no batch can only take stock that is not in any batch.
+  A batch must belong to the adjusted item. Packs are adjusted through their base item. Inactive items can be reduced, not increased.
+- Quantities are integer milli-units (signed; zero is refused); items without `allow_fraction` take whole units only.
+- **Batches from adjustments.** A line may carry `new_batch: {batch_no, expiry_date}` to create the batch that receives added stock
+  (not together with `batch_id`; not on a reduction). Kind `batch_assign` moves stock that is in no batch into a batch (an existing
+  `batch_id` or a `new_batch`): one movement out of the unbatched stock and one into the batch, same quantity and a proportional
+  share of the item's value, so item quantity and value are unchanged and no journal is posted. This is the recovery path for
+  opening stock of an item that tracks expiry, and it needs no schema change. Packs are moved through their base item.
+- Accounting (owner-accepted): decrease or wastage Dr 5600 / Cr 1100 at weighted-average cost; increase Dr 1100 / Cr 5600 at
+  the current weighted-average cost, or the master `cost_price` only when there is no stock to average (stock on hand that carries
+  zero value is added at zero value; a negative carrying value is refused, 409); no journal when the value is zero;
+  taking an item to zero removes the exact remaining value. Wastage and shrinkage share account 5600 (the only suitable account);
+  they differ in the movement `reason` (`wastage` / `adjustment`) and `adjustment_reason`.
+- The accounting period lock is checked for every adjustment, including zero-value ones that post no journal.
+- Duplicates: the same `Idempotency-Key` with the same request returns the first result (HTTP 200, header
+  `Idempotent-Replay: true`) and posts nothing; the same key with a different request is rejected (409). The key is stored in
+  `idempotency_keys` in the same transaction as the posting.
+- Expiry reporting is derived from `batch_stock`: expired = expiry date before today (IST); a batch expiring today can still be sold.
+  `GET /api/batches/expiry?days=0` lists only expired batches; `days=N` also lists batches expiring within N days, including today.
+- **Selling expiry-tracked items requires a batch** (bills and previews): either named (`batch_id`) or chosen by the server with
+  `auto_batch: true` on the line (earliest expiry first, expired and empty batches skipped, one bill line per batch used, never
+  stock that is in no batch). A line with neither, or with both, is refused; so is an unknown, wrong-item or expired batch or one
+  that holds less than the bill needs (counting all lines of the bill, also for a manager override). A pack of a tracked base item
+  is sold from the base item's batches, in whole packs. The cashier screen makes no default: the cashier must choose a batch or earliest-expiry-first before the bill can be reviewed.
+  A line that is split is priced once and its amounts are shared out by quantity, so the split lines add up exactly to the unsplit line.
+- An item that does **not** track expiry still sells without a batch, but not while one of its batches holds expired stock: write
+  that stock off first, or sell from a named unexpired batch.
+- **Approval is not authenticated.** `user_id` is trusted; until login and PIN (M3) exist the owner/manager check is a control for a
+  trusted local setup, not real approval. Treat M3 as a prerequisite for go-live.
+
+C5 verification: 269 tests passed; the standalone frozen-schema guard passed 173 checks. The schema hash remains unchanged.
