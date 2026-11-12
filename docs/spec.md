@@ -138,7 +138,7 @@ Owner uses these, so the tables exist now; the code is built last.
 - GST set-off figures and journals are recorded, not calculated, by the database.
 - Mobile and offline bills: only `device_bill_id` exists.
 - V3.5.28 (Perishable flag, expiry batch made from each purchase with the supplier bill number as batch) is not yet mapped: `items.track_expiry` and `item_batches` are the likely homes; confirm after the offers-fix build.
-- Daily closing, year-end roll-forward and the migration import need their own rules.
+- Daily closing, year-end roll-forward and the migration import need their own rules. (Daily close and year close: section 15. Migration import and reconciliation: section 16.)
 - A full V3.5.27 audit against this schema has not been run. Do that before tagging a freeze.
 
 ## 11. Git
@@ -236,3 +236,21 @@ GST set-off journal: Dr 2100/2101/2102 (ledger output through period_end, cleare
 Operational rule: a day close records the counted cash and variance but does not advance the period lock. After reconciling the close, an owner or manager must advance the lock separately to prevent later backdated postings. The lock advances only forward, to a date before today; there is no reopen route until M3.
 
 Known limits: no authentication (M3); no reopen; no manual-journal route, so a ledger/accountant difference cannot be reconciled in the app; the gst_setoffs row keeps no history of its own (journal chain + audit_log); the trial_balance view is cumulative, so a P&L for a closed year must exclude source_type 'fy_close'; no C6 screen.
+
+## 16. Migration import and reconciliation (prompt-pack C7): owner decisions and limits (2026-11-13)
+
+Requirement: opening stock and balances must tie to the ledger. V3.5.27 remains the live system until V4 passes reconciliation and acceptance tests.
+
+1. **What is compared.** The workbook's opening figures are compared with the posted `opening` journal entry (not with current balances), by account and by side: cash 1000, bank 1010, inventory 1100, customer receivables 1200, supplier payables 2000 and the selected equity account (3000 or 9990). Current ledger balances are shown separately as information only and are never compared with opening figures after trading has started. [owner decision]
+2. **Equity.** The equity account is an explicit choice for the import and is never inferred from the workbook. The workbook's figure for that account is compared with what was posted; any difference is reported and no adjustment is created. [owner decision]
+3. **Mismatch blocks.** A mismatch between the Opening_Balances sheet and what V4 would post blocks the import before any write (HTTP 422), with an explanation of what to correct and no override. [owner decision] This includes the equity row, a credit on cash or bank, a figure on the non-selected equity account, and a figure on any account the opening entry does not post.
+4. **All-or-nothing.** Masters and the opening entry are loaded in one transaction and the posted ledger is reconciled with the workbook before commit; a failure at any point rolls everything back. [owner decision]
+5. **Signs.** Customer advance (credit on 1200) and supplier debit balance (debit on 2000) keep the opening-entry sign handling and are reported per party. [owner decision]
+6. **Arithmetic.** Money is integer paise and quantities are integer milli-units. A stock line is valued at quantity x purchase price / 1000, rounded half-up to the paisa per line (the opening entry's rule). A workbook that ignores that rounding shows as a difference and is not absorbed.
+7. **Reuse.** The report reuses the inventory reconciliation (ledger 1100 against stock value, unbalanced entries) and the customer receivables ledger check; it adds the supplier payables ledger check and the opening-entry checks.
+8. **Target.** The import requires a database with no master data, no stock movements and no journal entries.
+9. **Absent account row.** A workbook with no row for an account counts as zero for it; if V4 would post a non-zero amount there, the difference is reported and blocks the import. [owner decision]
+10. **Batch totals.** Batch quantities that do not add up to the opening stock keep the Module 4 behaviour: a warning, and the stock loads without batches. Required follow-up: move that stock into batches with a C5 `batch_assign` adjustment before it is sold or expires. [owner decision]
+11. **Maintenance risk.** The atomic import repeats the master-data insert columns and defaults instead of calling the row-by-row endpoints; changes to those columns must be mirrored in `migration_import.py`. Accepted; covered by the C7 importer and Module 4 regression tests. [owner decision]
+
+Known limits: no authentication (M3); no screen; no manual-journal route, so a difference can only be fixed by correcting the workbook (or, after trading, by normal transactions); batch totals that do not match opening stock load without batches and are a warning; an equity figure that is not the balancing figure is a mismatch and blocks the import (owner-confirmed, decisions 2 and 3). Module status: PASS, independently verified from a clean extraction on Python 3.13.17 on 2026-11-13: full suite 500 passed, 0 failed (one Starlette/AnyIO deprecation warning); standalone frozen-schema guard 173 passed, 0 failed; schema hash unchanged. Released as `c7-migration-reconciliation`.

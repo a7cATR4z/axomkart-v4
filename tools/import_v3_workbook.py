@@ -1,22 +1,31 @@
 """Load a V3 workbook (Product_Master, Suppliers, Customers, Expiry_Tracking, Opening_Balances) into the V4 API.
 
     python tools\\import_v3_workbook.py --workbook MyShop.xlsx --as-of 2026-11-01 --user-id 1 --dry-run
-    python tools\\import_v3_workbook.py --workbook MyShop.xlsx --as-of 2026-11-01 --user-id 1
+    python tools\\import_v3_workbook.py --workbook MyShop.xlsx --as-of 2026-11-01 --user-id 1 --equity-account 3000
+    python tools\\import_v3_workbook.py --workbook MyShop.xlsx --reconcile --equity-account 3000
 
-Needs a running API on an EMPTY database (see README) and an existing owner user. The import is NOT atomic: if it stops
-half way, delete backend\\data\\axomkart.db*, run the Alembic upgrade again and re-run. Nothing is posted to the books
-until the very last step (the opening entry); inactive items and customers are deactivated after it.
+Needs a running API on a database with no items, customers or suppliers (see README) and an existing owner user.
+The import is ALL-OR-NOTHING: the whole workbook goes to POST /api/migration/import, which loads the master data and
+posts the opening entry in one transaction and checks it against the workbook before committing. If anything is wrong
+nothing is saved, the database is unchanged and you simply fix the cause and run again; no database reset is needed.
+A workbook whose Opening_Balances figures do not tie to the other sheets is rejected before any write. V4 never posts
+an adjustment to force a tie. --equity-account (3000 or 9990) is always your explicit choice; it is not read from the
+workbook. --reconcile (read-only) compares the workbook with the opening entry already posted in V4.
 """
 import argparse
 import sys
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 import openpyxl
 
 # Units that may be sold in parts (V3 test pack: Kg, g, L, ml take decimals; Dozen takes halves).
 FRACTION_UNITS = {"kg", "g", "l", "ml", "dozen"}
+
+SUPPORTED_ACCOUNTS = {"1000": "Cash", "1010": "Bank/UPI", "1100": "Inventory", "1200": "Customer Receivables",
+                      "2000": "Supplier Payables", "3000": "Owner Capital", "9990": "Opening Balance Suspense"}
+MAX_ABS = Decimal("1e12")           # larger than any shop figure; stops 1e999999 style cells
 
 PRODUCT_HEADERS = ["SKU", "Product Name", "Unit", "Purchase Price", "Selling Price"]
 SUPPLIER_HEADERS = ["Supplier ID", "Supplier Name"]
@@ -35,7 +44,10 @@ class Parsed:
     stock_lines: list = field(default_factory=list)    # {"sku", "qty_milli", "batch_no", "expiry_date"}
     cash: int = 0
     bank: int = 0
-    checks: list = field(default_factory=list)
+    checks: list = field(default_factory=list)         # sheet 1100/1200/2000 against the other sheets
+    extra_checks: list = field(default_factory=list)   # cash, bank and the chosen equity account
+    sheet_accounts: dict = field(default_factory=dict)  # Opening_Balances: account code -> (debit paise, credit paise)
+    equity_account: str = "3000"
     warnings: list = field(default_factory=list)
     errors: list = field(default_factory=list)
 
@@ -52,14 +64,37 @@ def text(value):
     return value or None
 
 
+class BadNumber(ValueError):
+    pass
+
+
 def number(value) -> Decimal:
     if value is None or str(value).strip() == "":
         return Decimal(0)
-    return Decimal(str(value).strip())
+    if isinstance(value, bool):
+        raise BadNumber(value)
+    try:
+        result = Decimal(str(value).strip())
+    except InvalidOperation as exc:
+        raise BadNumber(value) from exc
+    if not result.is_finite() or abs(result) > MAX_ABS:
+        raise BadNumber(value)
+    return result
 
 
-def to_paise(value, where: str, parsed: Parsed) -> int:
-    exact = number(value) * 100
+def _bad(where: str, value, parsed: Parsed) -> int:
+    parsed.errors.append(f"{where}: '{value}' is not a number (no text, no thousands separators)")
+    return 0
+
+
+def to_paise(value, where: str, parsed: Parsed, allow_negative: bool = False) -> int:
+    try:
+        exact = number(value) * 100
+    except BadNumber:
+        return _bad(where, value, parsed)
+    if exact < 0 and not allow_negative:
+        parsed.errors.append(f"{where}: {value} is negative; it must be zero or more")
+        return 0
     rounded = int(exact.quantize(Decimal(1), rounding=ROUND_HALF_UP))
     if exact != rounded:
         parsed.warnings.append(f"{where}: {value} has fractions of a paisa; rounded to {rounded / 100:.2f}")
@@ -67,23 +102,36 @@ def to_paise(value, where: str, parsed: Parsed) -> int:
 
 
 def to_milli(value, where: str, parsed: Parsed) -> int:
-    exact = number(value) * 1000
+    try:
+        exact = number(value) * 1000
+    except BadNumber:
+        return _bad(where, value, parsed)
     if exact != exact.to_integral_value():
         parsed.errors.append(f"{where}: {value} has more than 3 decimals")
+        return 0
+    if exact < 0:
+        parsed.errors.append(f"{where}: {value} is negative; it must be zero or more")
         return 0
     return int(exact)
 
 
 def to_bp(value, where: str, parsed: Parsed) -> int:
-    exact = number(value) * 100
+    try:
+        exact = number(value) * 100
+    except BadNumber:
+        return _bad(where, value, parsed)
     if exact != exact.to_integral_value():
         parsed.errors.append(f"{where}: GST {value}% has more than 2 decimals")
+        return 0
+    if not 0 <= exact <= 10000:
+        parsed.errors.append(f"{where}: GST {value}% must be between 0 and 100")
         return 0
     return int(exact)
 
 
 def read_sheet(workbook, name: str, required: list[str], parsed: Parsed):
-    """Yield one dict per data row, keyed by header text. Stops at the first row whose first column is empty."""
+    """Yield one dict per data row, keyed by header text. Stops at the first row whose first column is empty
+    (and reports an error if data is hidden below that blank row)."""
     if name not in workbook.sheetnames:
         parsed.errors.append(f"Sheet '{name}' is missing")
         return
@@ -96,14 +144,18 @@ def read_sheet(workbook, name: str, required: list[str], parsed: Parsed):
     for number_, row in enumerate(rows, start=2):
         record = dict(zip(headers, row))
         if text(record.get(required[0])) is None:
+            hidden = [n for n, later in enumerate(rows, start=number_ + 1) if any(text(c) is not None for c in later)]
+            if hidden:
+                parsed.errors.append(f"Sheet '{name}': row {number_} is blank but there is data below it (row {hidden[0]}); "
+                                     "those rows would be ignored. Delete the blank row.")
             return
         record["_row"] = number_
         yield record
 
 
 # ---------- parsing ----------
-def read_workbook(path: str) -> Parsed:
-    parsed = Parsed()
+def read_workbook(path: str, equity_account: str = "3000") -> Parsed:
+    parsed = Parsed(equity_account=equity_account)
     workbook = openpyxl.load_workbook(path, data_only=True)
 
     for r in read_sheet(workbook, "Suppliers", SUPPLIER_HEADERS, parsed):
@@ -123,12 +175,26 @@ def read_workbook(path: str) -> Parsed:
             "_active": (text(r.get("Status")) or "").lower() != "inactive",
         })
 
-    batches = {}
-    for r in read_sheet(workbook, "Expiry_Tracking", ["SKU", "Batch/Lot", "Expiry Date", "Qty"], parsed) \
-            if "Expiry_Tracking" in workbook.sheetnames else []:
-        batches.setdefault(text(r["SKU"]), []).append(
-            {"batch_no": text(r["Batch/Lot"]), "expiry_date": text(r["Expiry Date"]),
-             "qty_milli": to_milli(r["Qty"], f"Expiry_Tracking row {r['_row']}", parsed)})
+    batches, seen_batches = {}, set()
+    if "Expiry_Tracking" in workbook.sheetnames:
+        for r in read_sheet(workbook, "Expiry_Tracking", ["SKU", "Batch/Lot", "Expiry Date", "Qty"], parsed):
+            where, sku, batch, expiry = f"Expiry_Tracking row {r['_row']}", text(r["SKU"]), text(r["Batch/Lot"]), text(r["Expiry Date"])
+            if batch is None:
+                parsed.errors.append(f"{where}: batch number is missing")
+            if expiry is None:
+                parsed.errors.append(f"{where}: expiry date is missing")
+            else:
+                try:
+                    date.fromisoformat(expiry)
+                except ValueError:
+                    parsed.errors.append(f"{where}: '{expiry}' is not a valid date (use YYYY-MM-DD)")
+            if (sku, batch) in seen_batches:
+                parsed.errors.append(f"{where}: duplicate batch {batch} for {sku}")
+            seen_batches.add((sku, batch))
+            qty = to_milli(r["Qty"], where, parsed)
+            if qty <= 0 and not any(where in e for e in parsed.errors):
+                parsed.errors.append(f"{where}: quantity must be positive")
+            batches.setdefault(sku, []).append({"batch_no": batch, "expiry_date": expiry, "qty_milli": qty, "_row": r["_row"]})
 
     for r in read_sheet(workbook, "Product_Master", PRODUCT_HEADERS, parsed):
         where = f"Product_Master row {r['_row']} ({text(r['SKU'])})"
@@ -157,14 +223,24 @@ def read_workbook(path: str) -> Parsed:
         elif opening_qty:
             batch_list = batches.get(sku)
             if batch_list and sum(b["qty_milli"] for b in batch_list) == opening_qty:
-                for b in batch_list:
-                    parsed.stock_lines.append({"sku": sku, **b})
+                lines = [{"sku": sku, "qty_milli": b["qty_milli"], "batch_no": b["batch_no"], "expiry_date": b["expiry_date"]}
+                         for b in batch_list]
             else:
                 if batch_list:
                     parsed.warnings.append(
                         f"{sku}: batch quantities total {sum(b['qty_milli'] for b in batch_list) / 1000:g} but opening "
-                        f"stock is {opening_qty / 1000:g}; stock loaded without batches")
-                parsed.stock_lines.append({"sku": sku, "qty_milli": opening_qty, "batch_no": None, "expiry_date": None})
+                        f"stock is {opening_qty / 1000:g}; stock loaded without batches. Follow-up required: it is tracked stock with no batch, "
+                        "so after the import move it into batches with a batch_assign stock adjustment (C5) before it is sold or expires")
+                lines = [{"sku": sku, "qty_milli": opening_qty, "batch_no": None, "expiry_date": None}]
+            for line in lines:
+                if not item["allow_fraction"] and line["qty_milli"] % 1000:
+                    parsed.errors.append(f"{where}: unit {unit} only takes whole units; stock {line['qty_milli'] / 1000:g} is not a whole number")
+            parsed.stock_lines.extend(lines)
+
+    for sku, batch_list in batches.items():
+        if sku not in {i["sku"] for i in parsed.items}:
+            for b in batch_list:
+                parsed.errors.append(f"Expiry_Tracking row {b['_row']}: SKU {sku} is not in Product_Master")
 
     validate(parsed)
     read_opening_balances(workbook, parsed)
@@ -209,80 +285,144 @@ def stock_value(parsed: Parsed) -> int:
 
 
 def read_opening_balances(workbook, parsed: Parsed) -> None:
-    """Cash and bank come from the Opening_Balances sheet; stock, receivables and payables are worked out from the
-    other sheets and only CHECKED against the sheet (a mismatch is a warning, never silently changed)."""
+    """Every figure on the Opening_Balances sheet is read and must tie to what V4 will post. Cash and bank are loaded from
+    the sheet (debit column only); stock, receivables and payables are worked out from the other sheets and the sheet
+    must agree; the selected equity account must equal the balancing figure. A difference is an ERROR that stops the
+    import before anything is written: V4 does not post adjustments to force a tie."""
     if "Opening_Balances" not in workbook.sheetnames:
-        parsed.warnings.append("No Opening_Balances sheet: cash and bank start at 0")
+        parsed.errors.append("Sheet 'Opening_Balances' is missing: the opening figures cannot be reconciled")
         return
     sheet = {}
     for r in read_sheet(workbook, "Opening_Balances", ["Account Code", "Opening Debit", "Opening Credit"], parsed):
-        sheet[text(r["Account Code"])] = (to_paise(r["Opening Debit"], "Opening_Balances", parsed),
-                                          to_paise(r["Opening Credit"], "Opening_Balances", parsed))
+        code = text(r["Account Code"])
+        where = f"Opening_Balances row {r['_row']} ({code})"
+        figures = (to_paise(r["Opening Debit"], where, parsed), to_paise(r["Opening Credit"], where, parsed))
+        if code in sheet:
+            parsed.errors.append(f"{where}: account {code} appears twice; keep one row per account")
+            continue
+        sheet[code] = figures
+    parsed.sheet_accounts = sheet
+    equity = parsed.equity_account
     parsed.cash = sheet.get("1000", (0, 0))[0]
     parsed.bank = sheet.get("1010", (0, 0))[0]
-    computed = {
-        "1100": ("Inventory", stock_value(parsed), 0),
-        "1200": ("Customer Receivables", sum(max(c["opening_balance"], 0) for c in parsed.customers),
-                 sum(max(-c["opening_balance"], 0) for c in parsed.customers)),
-        "2000": ("Supplier Payables", sum(max(-s["opening_balance"], 0) for s in parsed.suppliers),
-                 sum(max(s["opening_balance"], 0) for s in parsed.suppliers)),
+    rec = [c["opening_balance"] for c in parsed.customers]
+    pay = [s["opening_balance"] for s in parsed.suppliers]
+    inventory = stock_value(parsed)
+    worked = {
+        "1100": (inventory, 0),
+        "1200": (sum(max(b, 0) for b in rec), sum(max(-b, 0) for b in rec)),
+        "2000": (sum(max(-b, 0) for b in pay), sum(max(b, 0) for b in pay)),
     }
-    for code, (name, debit, credit) in computed.items():
-        if code in sheet:
-            ok = sheet[code] == (debit, credit)
-            parsed.checks.append(f"{name} ({code}): sheet Dr {sheet[code][0] / 100:.2f} Cr {sheet[code][1] / 100:.2f}, "
-                                 f"worked out Dr {debit / 100:.2f} Cr {credit / 100:.2f} -> {'OK' if ok else 'DIFFERENT'}")
-            if not ok:
-                parsed.warnings.append(f"{name} on the Opening_Balances sheet differs from the other sheets; the other sheets are used")
+    balancing = parsed.cash + parsed.bank + inventory + worked["1200"][0] + worked["2000"][0] - worked["1200"][1] - worked["2000"][1]
+    loaded = {"1000": (parsed.cash, 0), "1010": (parsed.bank, 0), equity: (max(-balancing, 0), max(balancing, 0))}
+
+    def check(code, expected, target, correction):
+        name, got = SUPPORTED_ACCOUNTS[code], sheet.get(code, (0, 0))
+        ok = got == expected
+        line = (f"{name} ({code}): sheet Dr {got[0] / 100:.2f} Cr {got[1] / 100:.2f}, "
+                f"{correction[0]} Dr {expected[0] / 100:.2f} Cr {expected[1] / 100:.2f} -> {'OK' if ok else 'DIFFERENT'}")
+        target.append(line)
+        if not ok:
+            parsed.errors.append(f"{line}. Correct {correction[1]}; V4 does not post adjustments to force a tie.")
+
+    for code in ("1100", "1200", "2000"):
+        check(code, worked[code], parsed.checks, ("worked out", "the Opening_Balances row or the other sheets"))
+    check("1000", loaded["1000"], parsed.extra_checks, ("V4 loads", "the Opening_Balances cash row (debit column only; no credit cash)"))
+    check("1010", loaded["1010"], parsed.extra_checks, ("V4 loads", "the Opening_Balances bank row (debit column only; no credit bank)"))
+    check(equity, loaded[equity], parsed.extra_checks,
+          ("balancing figure", f"the Opening_Balances row for {equity} (it must equal assets minus liabilities)"))
+    for code, (debit, credit) in sheet.items():
+        if code not in loaded and code not in worked and (debit or credit):
+            parsed.errors.append(f"Opening_Balances: account {code} has Dr {debit / 100:.2f} Cr {credit / 100:.2f} but V4's opening entry "
+                                 f"posts only cash, bank, inventory, receivables, payables and equity account {equity}. "
+                                 "Remove it from the sheet or record it as a normal transaction after the opening.")
 
 
 # ---------- loading ----------
+def line_value(qty_milli: int, cost_paise: int) -> int:
+    """Value of one stock line in paise, half-up (same rule as V4's opening entry)."""
+    return (qty_milli * cost_paise * 2 + 1000) // 2000
+
+
+def accounts_payload(parsed: Parsed) -> list:
+    return [{"code": code, "debit": debit, "credit": credit} for code, (debit, credit) in parsed.sheet_accounts.items()]
+
+
+def build_payload(parsed: Parsed, as_of: str, user_id: int, equity_account: str = "3000") -> dict:
+    """The one request body for POST /api/migration/import: plain JSON, integers only (paise and milli-units)."""
+    return {
+        "as_of": as_of, "user_id": user_id, "equity_account": equity_account, "cash": parsed.cash, "bank": parsed.bank,
+        "workbook": {"accounts": accounts_payload(parsed)},
+        "suppliers": [dict(s) for s in parsed.suppliers],
+        "customers": [{**{k: v for k, v in c.items() if not k.startswith("_")}, "active": c["_active"]} for c in parsed.customers],
+        "items": [{**{k: v for k, v in i.items() if not k.startswith("_")}, "supplier_code": i["_supplier"],
+                   "base_sku": i["_base_sku"], "barcode": i["_barcode"], "active": i["_active"]} for i in parsed.items],
+        "stock_lines": [dict(l) for l in parsed.stock_lines],
+    }
+
+
+def reconcile_payload(parsed: Parsed, equity_account: str | None = None) -> dict:
+    """What the read-only report compares with the posted opening entry: sheet figures and the per-party / per-item lists."""
+    cost = {i["sku"]: i["cost_price"] for i in parsed.items}
+    items: dict = {}
+    for line in parsed.stock_lines:
+        row = items.setdefault(line["sku"], {"sku": line["sku"], "qty_milli": 0, "value": 0})
+        row["qty_milli"] += line["qty_milli"]
+        row["value"] += line_value(line["qty_milli"], cost[line["sku"]])
+    return {"equity_account": equity_account or parsed.equity_account, "accounts": accounts_payload(parsed),
+            "customers": [{"code": c["code"], "balance": c["opening_balance"]} for c in parsed.customers],
+            "suppliers": [{"code": s["code"], "balance": s["opening_balance"]} for s in parsed.suppliers],
+            "items": list(items.values())}
+
+
+def _failure(response) -> str:
+    try:
+        detail = response.json().get("detail")
+    except ValueError:
+        detail = None
+    if isinstance(detail, dict) and detail.get("problems"):
+        return f"HTTP {response.status_code}: {detail.get('message', '')}\n" + "\n".join(f"  - {p}" for p in detail["problems"])
+    return f"HTTP {response.status_code} {detail if detail is not None else response.text}"
+
+
 def call(client, method: str, url: str, what: str, **kwargs):
     response = client.request(method, url, **kwargs)
     if response.status_code >= 300:
-        raise ImportProblem(f"{what}: HTTP {response.status_code} {response.text}")
+        raise ImportProblem(f"{what}: {_failure(response)}")
     return response.json()
 
 
 def run_import(client, parsed: Parsed, as_of: str, user_id: int, equity_account: str = "3000", log=print) -> dict:
-    supplier_ids, customer_ids, item_ids = {}, {}, {}
-    for s in parsed.suppliers:
-        supplier_ids[s["code"]] = call(client, "POST", "/api/suppliers", f"Supplier {s['code']}", json=s)["id"]
-    log(f"suppliers: {len(supplier_ids)}")
-    for c in parsed.customers:
-        body = {k: v for k, v in c.items() if not k.startswith("_")}
-        customer_ids[c["code"]] = call(client, "POST", "/api/customers", f"Customer {c['code']}", json=body)["id"]
-    log(f"customers: {len(customer_ids)}")
+    """One atomic request. Returns the opening-entry result (inventory, receivables, payables, equity_credit, ...)."""
+    result = call(client, "POST", "/api/migration/import", "Import", json=build_payload(parsed, as_of, user_id, equity_account))
+    log(f"imported: {result['counts']}")
+    log(f"opening entry posted: {result['opening']}")
+    for line in format_report(result["report"]):
+        log(line)
+    return result["opening"]
 
-    # Base items first, then packs (a pack needs its base item's id).
-    for item in sorted(parsed.items, key=lambda i: i["_base_sku"] is not None):
-        body = {k: v for k, v in item.items() if not k.startswith("_") and v is not None}
-        if item["_supplier"]:
-            body["default_supplier_id"] = supplier_ids[item["_supplier"]]
-        if item["_base_sku"]:
-            body["base_item_id"] = item_ids[item["_base_sku"]]
-        item_ids[item["sku"]] = call(client, "POST", "/api/items", f"Item {item['sku']}", json=body)["id"]
-        if item["_barcode"]:
-            call(client, "POST", f"/api/items/{item_ids[item['sku']]}/barcodes", f"Barcode of {item['sku']}",
-                 json={"barcode": item["_barcode"]})
-    log(f"items: {len(item_ids)}")
 
-    lines = [{"item_id": item_ids[l["sku"]], "qty_milli": l["qty_milli"],
-              **({"batch_no": l["batch_no"]} if l["batch_no"] else {}),
-              **({"expiry_date": l["expiry_date"]} if l["expiry_date"] else {})} for l in parsed.stock_lines]
-    result = call(client, "POST", "/api/opening", "Opening entry", json={
-        "as_of": as_of, "user_id": user_id, "cash": parsed.cash, "bank": parsed.bank,
-        "equity_account": equity_account, "lines": lines})
-    log(f"opening entry posted: {result}")
+def reconcile(client, parsed: Parsed, equity_account: str | None = None) -> dict:
+    """Read-only: compare the workbook figures with the opening entry already posted in V4."""
+    return call(client, "POST", "/api/reconciliation/opening", "Reconciliation", json=reconcile_payload(parsed, equity_account))
 
-    # Deactivate packs before bases so the API's active-pack guard is respected.
-    for item in sorted(parsed.items, key=lambda i: i["_base_sku"] is None):
-        if not item["_active"]:
-            call(client, "POST", f"/api/items/{item_ids[item['sku']]}/deactivate", f"Deactivate {item['sku']}")
-    for c in parsed.customers:
-        if not c["_active"]:
-            call(client, "POST", f"/api/customers/{customer_ids[c['code']]}/deactivate", f"Deactivate {c['code']}")
-    return result
+
+def format_report(report: dict) -> list[str]:
+    def rs(paise):
+        return "-" if paise is None else f"{paise / 100:,.2f}"
+    lines = []
+    for r in report.get("accounts", []):
+        state = "not compared" if r["ok"] is None else ("OK" if r["ok"] else "DIFFERENT")
+        lines.append(f"  {r['account']:<5}{r['name']:<26} workbook Dr {rs(r['workbook_debit'])} Cr {rs(r['workbook_credit'])} | "
+                     f"V4 opening Dr {rs(r['v4_debit'])} Cr {rs(r['v4_credit'])} | {state}")
+    for p in report.get("problems", []):
+        lines.append(f"  PROBLEM: {p}")
+    current = (report.get("current_position") or {}).get("accounts", [])
+    if current:
+        lines.append("  Current ledger balances (information only, not compared with opening): " +
+                     ", ".join(f"{a['account']} {rs(a['net'])}" for a in current))
+    lines.append("  Result: " + ("every figure ties" if report.get("ok") else "DIFFERENCES FOUND"))
+    return lines
 
 
 def summary(parsed: Parsed) -> str:
@@ -294,17 +434,24 @@ def summary(parsed: Parsed) -> str:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--workbook", required=True)
-    ap.add_argument("--as-of", required=True, help="opening date, YYYY-MM-DD")
-    ap.add_argument("--user-id", type=int, required=True, help="id of the owner user who posts the opening entry")
+    ap.add_argument("--as-of", help="opening date, YYYY-MM-DD (needed to import)")
+    ap.add_argument("--user-id", type=int, help="id of the owner user who posts the opening entry (needed to import)")
     ap.add_argument("--api", default="http://127.0.0.1:8000")
-    ap.add_argument("--equity-account", choices=["3000", "9990"], default="3000")
-    ap.add_argument("--dry-run", action="store_true", help="read and check the workbook; change nothing")
+    ap.add_argument("--equity-account", choices=["3000", "9990"], default="3000",
+                    help="account that takes the balancing figure; always your explicit choice")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", action="store_true", help="read and check the workbook; change nothing")
+    mode.add_argument("--reconcile", action="store_true",
+                      help="read-only: compare the workbook with the opening entry already posted in V4")
     args = ap.parse_args(argv)
-    date.fromisoformat(args.as_of)
+    if not (args.dry_run or args.reconcile) and not (args.as_of and args.user_id):
+        ap.error("--as-of and --user-id are required to import")
+    if args.as_of:
+        date.fromisoformat(args.as_of)
 
-    parsed = read_workbook(args.workbook)
+    parsed = read_workbook(args.workbook, equity_account=args.equity_account)
     print(summary(parsed))
-    for line in parsed.checks:
+    for line in parsed.checks + parsed.extra_checks:
         print("check:", line)
     for line in parsed.warnings:
         print("WARNING:", line)
@@ -319,13 +466,21 @@ def main(argv=None) -> int:
     import httpx
 
     with httpx.Client(base_url=args.api, timeout=60) as client:
+        if args.reconcile:
+            try:
+                report = reconcile(client, parsed)
+            except ImportProblem as exc:
+                print("STOPPED:", exc)
+                return 2
+            print("\n".join(format_report(report)))
+            return 0 if report["ok"] else 3
         try:
             run_import(client, parsed, args.as_of, args.user_id, args.equity_account)
         except ImportProblem as exc:
             print("STOPPED:", exc)
-            print("The import is not atomic. Delete backend\\data\\axomkart.db*, run the Alembic upgrade and start again.")
+            print("Nothing was saved: the import is all-or-nothing, so the database is unchanged. Fix the cause and run again.")
             return 2
-    print("Done. Check GET /api/stock/reconciliation.")
+    print("Done. Run with --reconcile or open GET /api/reconciliation/opening to see the report again.")
     return 0
 
 

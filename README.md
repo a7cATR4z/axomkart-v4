@@ -62,7 +62,7 @@ The API reads the database at `backend/data/axomkart.db`. Create it first with t
 - **Users**: `POST /api/users` (name, role) and `POST /api/users/{id}/deactivate`. No PIN or login yet. Create the owner first; every review, posting and payment needs an active user id.
 - **Barcodes**: `POST /api/items/{id}/barcodes`, `GET /api/items/{id}/barcodes`, `GET /api/barcodes/{barcode}` (finds the item). Barcodes are text, so leading zeros are kept.
 - **Opening entry** (`GET/POST /api/opening`): the one entry that starts the books, posted once and only as the first entry (before any stock movement or journal). It takes the opening date, cash, bank, stock lines (item, quantity in milli-units, optional unit cost in paise, defaulting to the item's purchase price; optional batch number and expiry date) and the equity account (`3000` Owner Capital by default, or `9990` Opening Balance Suspense). Customer and supplier opening balances are read from the customers and suppliers themselves, so enter them in the master data first (positive customer balance = they owe us; positive supplier balance = we owe them). The entry debits cash, bank, inventory and receivables, credits payables, and puts the balancing figure in equity. Afterwards `opening_balance` cannot be changed or set on new customers and suppliers (409); record a normal transaction instead. A pack cannot hold opening stock (use its base item), and inactive items cannot receive stock (deactivate them after the opening).
-- **V3 workbook import** (`tools\import_v3_workbook.py`): reads Product_Master, Suppliers, Customers, Expiry_Tracking and Opening_Balances from a V3 workbook and loads them through the API. It checks the workbook first and loads nothing if there are errors; stock, receivables and payables are worked out from the sheets and compared with the Opening_Balances sheet. It is not atomic: if it stops half way, delete `backend\data\axomkart.db*`, run the Alembic upgrade and start again.
+- **V3 workbook import** (`tools\import_v3_workbook.py`): reads Product_Master, Suppliers, Customers, Expiry_Tracking and Opening_Balances from a V3 workbook and loads them through the API. Since C7 it is all-or-nothing and strict: see "Migration import and reconciliation report (prompt-pack C7)" below. A workbook whose Opening_Balances figures do not tie is rejected before anything is written, and a failure part-way leaves the database exactly as it was.
 
 Day-one routine on a new database:
 ```powershell
@@ -70,8 +70,9 @@ Day-one routine on a new database:
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend        # leave running
 # in a second window:
 Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/api/users -ContentType 'application/json' -Body '{"name":"Owner","role":"owner"}'
-.\.venv\Scripts\python.exe tools\import_v3_workbook.py --workbook MyShop.xlsx --as-of 2026-11-01 --user-id 1 --dry-run
-.\.venv\Scripts\python.exe tools\import_v3_workbook.py --workbook MyShop.xlsx --as-of 2026-11-01 --user-id 1
+.\.venv\Scripts\python.exe tools\import_v3_workbook.py --workbook MyShop.xlsx --as-of 2026-11-01 --user-id 1 --equity-account 3000 --dry-run
+.\.venv\Scripts\python.exe tools\import_v3_workbook.py --workbook MyShop.xlsx --as-of 2026-11-01 --user-id 1 --equity-account 3000
+.\.venv\Scripts\python.exe tools\import_v3_workbook.py --workbook MyShop.xlsx --equity-account 3000 --reconcile      # read-only report
 ```
 Mapping notes: prices are rupees in the sheet and paise in V4; units Kg, g, L, ml and Dozen accept fractions, other units are whole numbers only; GST % becomes basis points (5 -> 500); Opening Stock is valued at the Purchase Price; items listed in Expiry_Tracking get expiry tracking, and their batches are loaded only when the batch quantities add up to the opening stock (otherwise a warning is printed and the stock is loaded without batches).
 
@@ -168,6 +169,7 @@ The setup forms now match the everyday Product_Master, Customers and Suppliers f
 - Purchase returns (prompt-pack C3): backend only, no UI; accounting rules accepted by the owner 2026-11-10; 213 tests and 173 schema checks passed; tagged `c3-purchase-returns`.
 - C5 stock adjustments, wastage, batches and expiry: backend and Stock & expiry UI; 269 tests and 173 schema checks passed; tagged `c5-stock-adjustments`.
 - C6 daily close, period lock, GST set-off/payment, year close and cash movements: backend only; 353 tests and 173 schema checks passed; tagged `c6-accounting-close`.
+- C7 migration import and reconciliation report: backend and tool only; independently verified on Python 3.13.17 with 500 tests passed and 173 schema checks passed; tagged `c7-migration-reconciliation`.
 
 The frozen SQL baseline is schema.sql, SHA256 35E06272409417AF5C5EDFBB6179DA4D148874A937B8A7F0C6911B399D57B4C1, at tag schema-v1-frozen (commit f924769). The planned schema-freeze-1 tag was not created. The business specification remains a draft; the SQL baseline's freeze does not mean all business rules are frozen.
 
@@ -222,3 +224,44 @@ Endpoints (posting ones need an `Idempotency-Key` header): `POST/GET /api/day-cl
 C6 operating note: day close records the counted cash and variance but does not advance the period lock. Reconcile the close, then advance the lock separately to prevent later backdated postings. The lock advances only forward to a date before today; there is no reopen route until M3.
 
 C6 verification on the complete source package: 353 tests passed, 0 failed (one Starlette/AnyIO deprecation warning) on Python 3.13.17; the standalone frozen-schema guard passed 173 checks. `schema.sql` remains unchanged at SHA-256 `35E06272409417AF5C5EDFBB6179DA4D148874A937B8A7F0C6911B399D57B4C1`.
+
+## Migration import and reconciliation report (prompt-pack C7)
+
+Prompt-pack requirement: "Opening stock and balances must tie to the ledger." V3.5.27 stays the live system until V4 passes this reconciliation and the acceptance tests. Use dummy data only when testing; keep real customer, supplier, GSTIN, phone, PIN and workbook data out of prompts.
+
+**Status: PASS — independently audited and verified from a clean extraction on 2026-11-13.** See "C7 verification".
+
+### What was added (no schema, migration, dependency or accepted-rule change)
+| Piece | What it does |
+|---|---|
+| `POST /api/migration/import` | Loads suppliers, customers, items, barcodes and the opening entry in **one** `BEGIN IMMEDIATE` transaction, reconciles the posted ledger with the workbook figures, and commits only if everything ties. |
+| `GET /api/reconciliation/opening` | Read-only report of the posted opening entry per account, current ledger balances (information only) and integrity checks. |
+| `POST /api/reconciliation/opening` | Same report plus a comparison of workbook figures sent in the body. `POST` only carries the figures; nothing is written. |
+| `tools\import_v3_workbook.py` | Strict parsing, one atomic request, `--equity-account` always explicit, `--reconcile` for the read-only report. |
+
+Existing checks are reused, not duplicated: `/api/stock/reconciliation` (inventory ledger against stock value) and `/api/receivables/balances` logic (`customer_balance` against the 1200 ledger) are called by the report. The one new ledger check is per-supplier 2000 ledger against `supplier_balance`.
+
+### What the report compares
+- **Workbook against the `opening` journal entry**, per account and per side (debit and credit separately): cash 1000, bank 1010, inventory 1100, customer receivables 1200, supplier payables 2000, and the equity account selected for the import (3000 Owner Capital or 9990 Opening Balance Suspense). Optional per-customer, per-supplier and per-item (quantity in milli-units and value in paise) lists are compared one by one.
+- **Current ledger balances** are shown separately as information only. They move with every sale, so they are never compared with opening figures.
+- **Integrity checks** that need no workbook: inventory ledger against stock value and unbalanced entries; customer balances against the 1200 ledger; supplier balances against the 2000 ledger; the opening entry balanced, each party's master opening balance equal to its opening journal line, and opening stock movements equal to the 1100 line.
+- A difference is **reported, never corrected**. V4 posts no adjustment entry to force a tie. Each differing row says what to correct.
+
+### Import rules and safety limits
+1. **All-or-nothing.** The import is one transaction. Any failure, including a mismatch found after posting, rolls back masters, stock movements, batches and journal together. The normal recovery is to fix the cause and run the import again; deleting the database is not needed.
+2. **Blocked before any write on a mismatch.** The workbook's Opening_Balances rows are compared with what V4 would post (cash and bank from the debit column, inventory as quantity x purchase price rounded half-up to the paisa per line, receivables and payables from the Customers and Suppliers sheets, the balancing figure in the chosen equity account). Any difference returns HTTP 422 with the problems and the account-by-account report. There is no override. Do not "fix" it by editing the figure V4 computes; correct the workbook.
+3. **Equity account is explicit.** `--equity-account 3000` or `9990`; it is never inferred from the workbook. The workbook's row for the selected account must equal the balancing figure. A figure on the other equity account, or on any account V4's opening entry does not post (for example 1201), is a mismatch, as is a credit on cash or bank.
+4. **Target must be empty.** The database must have no items, customers, suppliers, barcodes, batches, stock movements or journal entries, and the opening entry must not be posted (409 otherwise, nothing changed).
+5. **Strict parsing.** Rows are referenced by sheet and row number. Errors (nothing loaded): non-numeric cells, NaN or absurdly large values, negative prices, stock, reorder levels or balances on the Opening_Balances sheet, GST outside 0-100, more than 3 decimals in a quantity, fractional stock on a whole-number unit, duplicate account rows, a missing Opening_Balances sheet, batches for an unknown SKU, duplicate batches, missing or invalid batch numbers and expiry dates, non-positive batch quantities, and data hidden below a blank row. Fractions of a paisa are rounded half-up with a warning, and the sheet figures must then match the rounded result.
+6. **Batch totals** that do not add up to the opening stock stay a warning: the stock is loaded without batches (as before). The report does not treat this as a money difference.
+7. **Money and quantities** are integer paise and integer milli-units end to end; the import request contains no floats.
+8. **Master data duplication.** The import inserts masters with the same columns and database rules as the existing endpoints but does not call them (they commit one row at a time). The existing master-data endpoints are unchanged. This duplication is an accepted maintenance risk (owner-confirmed): a future change to master-data insert columns or defaults must be mirrored in `migration_import.py`; the C7 importer tests and the Module 4 regression tests cover it.
+
+### Interpretations decided by the owner (2026-11-13)
+Workbook figures are compared with the opening entry, not with current balances; the equity account is never inferred; a mismatch blocks the import with no override; the import is all-or-nothing; customer-advance (credit 1200) and supplier-debit (debit 2000) balances keep the existing sign handling and are tested in both directions.
+
+### Known limits
+No authentication yet (M3). The report and import are API and tool only; there is no screen. The mismatch block also applies to the equity row: a workbook whose equity figure is not the balancing figure is rejected (owner-confirmed 2026-11-13). A workbook with no row for an account is treated as zero for that account, so it is reported as a mismatch if V4 would post a non-zero amount there (owner-confirmed). Batch totals that do not match opening stock keep the Module 4 behaviour: a warning, with the stock loaded unbatched. Follow-up: move that tracked stock into batches with a C5 `batch_assign` stock adjustment before it is sold or expires.
+
+### C7 verification
+The first package had one test expectation failure (HTTP 405 expected where the static mount at `/` returns 404); delivery2 corrected this by checking route methods directly. Independently run from a clean extraction on Python 3.13.17: `python -m pytest -q backend/tests -s` — 500 passed, 0 failed, one Starlette/AnyIO deprecation warning. Standalone frozen-schema guard: 173 passed, 0 failed. `schema.sql` SHA-256 remains `35E06272409417AF5C5EDFBB6179DA4D148874A937B8A7F0C6911B399D57B4C1`.

@@ -9,12 +9,14 @@ from app.api.customer_receipts import router as customer_receipts_router
 from app.api.customers import router as customers_router
 from app.api.barcodes import router as barcodes_router
 from app.api.items import router as items_router
+from app.api.migration import router as migration_router
 from app.api.opening import router as opening_router
 from app.api.payables import router as payables_router
 from app.api.purchase_returns import router as purchase_returns_router
 from app.api.purchases import router as purchases_router
 from app.api.returns import router as returns_router
 from app.api.receivables import router as receivables_router
+from app.api.reconciliation import router as reconciliation_router
 from app.api.stock import router as stock_router
 from app.api.stock_adjustments import router as stock_adjustments_router
 from app.api.day_close import router as day_close_router
@@ -59,6 +61,8 @@ app.include_router(bills_router)
 app.include_router(returns_router)
 app.include_router(customer_receipts_router)
 app.include_router(receivables_router)
+app.include_router(migration_router)
+app.include_router(reconciliation_router)
 
 frontend_dir = Path(__file__).resolve().parents[2] / "frontend"
 if frontend_dir.is_dir():
