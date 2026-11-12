@@ -166,6 +166,8 @@ The setup forms now match the everyday Product_Master, Customers and Suppliers f
 - Module 9: workbook-aligned item, customer and supplier setup UI/API, tagged `module-9` at 602f56f after independent review.
 - Module 9.1: draft purchase discard, post/discard race protection, and stronger concurrency coverage; follow-up release tag.
 - Purchase returns (prompt-pack C3): backend only, no UI; accounting rules accepted by the owner 2026-11-10; 213 tests and 173 schema checks passed; tagged `c3-purchase-returns`.
+- C5 stock adjustments, wastage, batches and expiry: backend and Stock & expiry UI; 269 tests and 173 schema checks passed; tagged `c5-stock-adjustments`.
+- C6 daily close, period lock, GST set-off/payment, year close and cash movements: backend only; 353 tests and 173 schema checks passed; tagged `c6-accounting-close`.
 
 The frozen SQL baseline is schema.sql, SHA256 35E06272409417AF5C5EDFBB6179DA4D148874A937B8A7F0C6911B399D57B4C1, at tag schema-v1-frozen (commit f924769). The planned schema-freeze-1 tag was not created. The business specification remains a draft; the SQL baseline's freeze does not mean all business rules are frozen.
 
@@ -211,3 +213,12 @@ There are no update or delete routes; the stock movements and journal are immuta
   trusted local setup, not real approval. Treat M3 as a prerequisite for go-live.
 
 C5 verification: 269 tests passed; the standalone frozen-schema guard passed 173 checks. The schema hash remains unchanged.
+
+## Daily close, period lock, GST, year close, drawings and deposits (prompt-pack C6, backend only, owner-approved 2026-11-12)
+
+Endpoints (posting ones need an `Idempotency-Key` header): `POST/GET /api/day-close`, `POST/GET /api/cash-movements` (owner_drawing, bank_deposit), `GET /api/period-lock` and `POST /api/period-lock/advance` (forward only, no reopen), `POST/GET /api/gst/setoffs`, `POST /api/gst/setoffs/{period_end}/corrections`, `POST/GET /api/gst/payments`, `POST/GET /api/fy-close`. There is no login or PIN until M3: user ids are unverified claims. See spec section 15.
+
+
+C6 operating note: day close records the counted cash and variance but does not advance the period lock. Reconcile the close, then advance the lock separately to prevent later backdated postings. The lock advances only forward to a date before today; there is no reopen route until M3.
+
+C6 verification on the complete source package: 353 tests passed, 0 failed (one Starlette/AnyIO deprecation warning) on Python 3.13.17; the standalone frozen-schema guard passed 173 checks. `schema.sql` remains unchanged at SHA-256 `35E06272409417AF5C5EDFBB6179DA4D148874A937B8A7F0C6911B399D57B4C1`.

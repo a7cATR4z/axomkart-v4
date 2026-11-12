@@ -216,3 +216,23 @@ Limits with the frozen schema:
   stock is moved into a batch with a `batch_assign` adjustment.
 - The sales screen keeps one line per item; with automatic batch choice the server splits it across batches. A cashier who picks one
   batch by hand cannot split that line by hand.
+
+## 15. Daily close, period lock, GST set-off/payment, year close, drawings/deposits (prompt-pack C6): owner decisions and limits (2026-11-12)
+
+Owner rules: (1) expected cash = posted Cash 1000 ledger through the business date; counted cash and the difference go through Cash Over/Short 5800 (over = Dr 1000 Cr 5800, short = reverse; zero posts nothing). (2) GST set-off figures are entered from the accountant's approved figures; no allocation order is coded. (3) Year close moves net income/expense to Retained Earnings 3100; balance-sheet balances carry forward.
+
+Decisions A-F below were confirmed by the owner in chat and are recorded as owner-approved on 2026-11-12.
+
+- A: the period lock only moves forward, to a date before today; there is no reopen route until M3 (authenticated approval); advancing is refused while a draft purchase is dated inside the range, and past the end of a financial year that has not been closed.
+- B: a successful year close also locks through that year's last day, in the same transaction.
+- C: owner/manager approval is required only when the absolute cash variance is strictly greater than settings.cash_variance_pin_threshold (matching the V3 workbook), and for every repeat close of a date; it is recorded as an unverified user-id claim because no login or PIN exists. M3 stays a go-live prerequisite.
+- D: roles are owner/manager/cashier for day close, owner/manager for GST set-off, correction and payment and for lock advance, owner only for year close.
+- E: financial years run 1 April to 31 March (label 2026-27) and close in order; net_sales = 4000 + 4100, cogs = 5000, expenses = every other Expense account, net_profit = all income less all expense (it includes 4900 round-off).
+- F: an earlier date cannot be closed once a later date has been closed.
+- Cash movements: owner drawings are owner only; bank deposits are owner or manager.
+
+GST set-off journal: Dr 2100/2101/2102 (ledger output through period_end, cleared in full), Cr 1201/1202/1203 (credit used), Cr 2200 (sum of payable). Refused unless output = credit used + payable, credit used <= input balance, payable per head <= that head's output. The credit-to-liability matrix is not stored. Correction (latest set-off only, period unlocked, reason required): reverse journal + replacement journal + in-place update of the single gst_setoffs row + audit_log row (old and new figures); refused if GST Payable would fall below payments already made. Owner drawings (Dr 3200 Cr 1000, owner only) and bank deposits (Dr 1010 Cr 1000, owner/manager) are dated today and cannot exceed ledger cash; bank-to-cash withdrawals and owner capital are not built.
+
+Operational rule: a day close records the counted cash and variance but does not advance the period lock. After reconciling the close, an owner or manager must advance the lock separately to prevent later backdated postings. The lock advances only forward, to a date before today; there is no reopen route until M3.
+
+Known limits: no authentication (M3); no reopen; no manual-journal route, so a ledger/accountant difference cannot be reconciled in the app; the gst_setoffs row keeps no history of its own (journal chain + audit_log); the trial_balance view is cumulative, so a P&L for a closed year must exclude source_type 'fy_close'; no C6 screen.

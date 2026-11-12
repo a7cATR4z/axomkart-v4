@@ -62,15 +62,16 @@ def next_document_no(db, document_type: str, prefix: str) -> str:
     return f"{row['prefix']}{row['n']}"
 
 
-def post_journal(db, *, journal_no, entry_date, source_type, source_ref, memo, posted_by, lines) -> int:
+def post_journal(db, *, journal_no, entry_date, source_type, source_ref, memo, posted_by, lines, reverses_entry_id=None) -> int:
     """Write a balanced journal entry and post it. lines = (account_code, debit, credit, party_type, party_id).
 
     Zero-amount lines are skipped. The database refuses an unbalanced, locked-period or duplicate-source entry.
     """
     entry_id = db.execute(
-        "INSERT INTO journal_entries(journal_no, entry_date, source_type, source_ref, memo, posted_by) "
-        "VALUES (:no, :d, :st, :sr, :memo, :by)",
-        {"no": journal_no, "d": entry_date, "st": source_type, "sr": source_ref, "memo": memo, "by": posted_by},
+        "INSERT INTO journal_entries(journal_no, entry_date, source_type, source_ref, memo, posted_by, reverses_entry_id) "
+        "VALUES (:no, :d, :st, :sr, :memo, :by, :rev)",
+        {"no": journal_no, "d": entry_date, "st": source_type, "sr": source_ref, "memo": memo, "by": posted_by,
+         "rev": reverses_entry_id},
     ).lastrowid
     for code, debit, credit, party_type, party_id in lines:
         if debit == 0 and credit == 0:
