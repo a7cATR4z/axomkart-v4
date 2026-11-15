@@ -1,8 +1,9 @@
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pathlib import Path
 
+from app.api.auth import router as auth_router
 from app.api.batches import router as batches_router
 from app.api.bills import router as bills_router
 from app.api.customer_receipts import router as customer_receipts_router
@@ -17,6 +18,7 @@ from app.api.purchases import router as purchases_router
 from app.api.returns import router as returns_router
 from app.api.receivables import router as receivables_router
 from app.api.reconciliation import router as reconciliation_router
+from app.api.security import install_security, require_user
 from app.api.stock import router as stock_router
 from app.api.stock_adjustments import router as stock_adjustments_router
 from app.api.day_close import router as day_close_router
@@ -31,6 +33,7 @@ from app.api.users import router as users_router
 from app.services.errors import ServiceError
 
 app = FastAPI(title="AxomKart V4 API")
+install_security(app)                 # loopback host check + CSRF header/origin check for unsafe /api requests
 
 
 @app.exception_handler(ServiceError)
@@ -38,31 +41,34 @@ async def service_error_handler(_request: Request, exc: ServiceError):
     return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
 
 
+# Public: health and the login routes. Everything else needs a logged-in user (checked before the request body is read).
+PROTECTED = [Depends(require_user)]
 app.include_router(system_router)
-app.include_router(users_router)
-app.include_router(items_router)
-app.include_router(barcodes_router)
-app.include_router(opening_router)
-app.include_router(customers_router)
-app.include_router(suppliers_router)
-app.include_router(purchases_router)
-app.include_router(purchase_returns_router)
-app.include_router(stock_router)
-app.include_router(stock_adjustments_router)
-app.include_router(day_close_router)
-app.include_router(cash_movements_router)
-app.include_router(period_lock_router)
-app.include_router(gst_router)
-app.include_router(fy_close_router)
-app.include_router(batches_router)
-app.include_router(supplier_payments_router)
-app.include_router(payables_router)
-app.include_router(bills_router)
-app.include_router(returns_router)
-app.include_router(customer_receipts_router)
-app.include_router(receivables_router)
-app.include_router(migration_router)
-app.include_router(reconciliation_router)
+app.include_router(auth_router)
+app.include_router(users_router, dependencies=PROTECTED)
+app.include_router(items_router, dependencies=PROTECTED)
+app.include_router(barcodes_router, dependencies=PROTECTED)
+app.include_router(opening_router, dependencies=PROTECTED)
+app.include_router(customers_router, dependencies=PROTECTED)
+app.include_router(suppliers_router, dependencies=PROTECTED)
+app.include_router(purchases_router, dependencies=PROTECTED)
+app.include_router(purchase_returns_router, dependencies=PROTECTED)
+app.include_router(stock_router, dependencies=PROTECTED)
+app.include_router(stock_adjustments_router, dependencies=PROTECTED)
+app.include_router(day_close_router, dependencies=PROTECTED)
+app.include_router(cash_movements_router, dependencies=PROTECTED)
+app.include_router(period_lock_router, dependencies=PROTECTED)
+app.include_router(gst_router, dependencies=PROTECTED)
+app.include_router(fy_close_router, dependencies=PROTECTED)
+app.include_router(batches_router, dependencies=PROTECTED)
+app.include_router(supplier_payments_router, dependencies=PROTECTED)
+app.include_router(payables_router, dependencies=PROTECTED)
+app.include_router(bills_router, dependencies=PROTECTED)
+app.include_router(returns_router, dependencies=PROTECTED)
+app.include_router(customer_receipts_router, dependencies=PROTECTED)
+app.include_router(receivables_router, dependencies=PROTECTED)
+app.include_router(migration_router, dependencies=PROTECTED)
+app.include_router(reconciliation_router, dependencies=PROTECTED)
 
 frontend_dir = Path(__file__).resolve().parents[2] / "frontend"
 if frontend_dir.is_dir():

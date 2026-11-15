@@ -209,7 +209,7 @@ def correct_setoff(db, period_end: str, body: dict, idempotency_key: str | None)
         _require_payable_covers_payments(db)
         document = {"period_end": period_end, "correction_no": number, "reason": body["reason"], "previous": old,
                     "reversed_journal_no": original["journal_no"], "setoff": get_setoff(db, period_end),
-                    "approval_status": support.UNVERIFIED, "authentication_note": support.AUTH_NOTE}
+                    "approval_status": support.VERIFIED, "authentication_note": support.AUTH_NOTE}
         document["replacement_journal_no"] = document["setoff"]["journal_no"]
         support.finish(db, key=key, endpoint=CORRECTION_ENDPOINT, digest=digest, user_id=body["user_id"],
                        action="gst_setoff_correction", reference=f"{period_end}#{number}", document=document,

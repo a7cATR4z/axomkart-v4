@@ -24,6 +24,7 @@ PACK = BACKEND / "tests" / "data" / "AxomKart_Test_Data_Pack.xlsx"
 
 @pytest.fixture()
 def env(tmp_path):
+    from authkit import authed_client
     db_path = tmp_path / "c7api.db"
     con = sqlite3.connect(db_path)
     con.executescript((ROOT / "schema.sql").read_text(encoding="utf-8"))
@@ -36,16 +37,15 @@ def env(tmp_path):
             yield conn
 
     app.dependency_overrides[get_conn] = override
-    with TestClient(app) as client:
+    with authed_client(app, db_path, tmp_path) as client:
+        client.seed_user("Admin", "owner")                  # someone has to be logged in to do anything
         yield client, db_path
     app.dependency_overrides.clear()
     test_engine.dispose()
 
 
 def make_owner(client):
-    r = client.post("/api/users", json={"name": "Owner", "role": "owner"})
-    assert r.status_code == 201, r.text
-    return r.json()["id"]
+    return client.seed_user("Owner", "owner")      # users cannot be created without a logged-in owner, so seed like a first-owner setup
 
 
 def snapshot(path):
@@ -58,7 +58,7 @@ def snapshot(path):
 
 
 def pack_payload(owner, equity="3000"):
-    return importer.build_payload(importer.read_workbook(str(PACK), equity_account=equity), "2026-11-01", owner, equity)
+    return importer.build_payload(importer.read_workbook(str(PACK), equity_account=equity), "2026-11-01", equity)
 
 
 def tiny(owner):
@@ -191,7 +191,7 @@ def test_tool_run_import_is_one_atomic_call_and_reproduces_the_v3_figures(env):
     client, _ = env
     owner = make_owner(client)
     parsed = importer.read_workbook(str(PACK))
-    result = importer.run_import(client, parsed, "2026-11-01", owner, log=lambda _m: None)
+    result = importer.run_import(client, parsed, "2026-11-01", log=lambda _m: None)
     assert (result["inventory"], result["receivables"], result["payables"], result["equity_credit"]) == (6237400, 170000, 300000, 8607400)
     report = importer.reconcile(client, parsed)
     assert report["ok"] is True
@@ -206,7 +206,7 @@ def test_tool_reports_what_to_correct_and_the_database_stays_clean(env):
     parsed.sheet_accounts["1000"] = (parsed.sheet_accounts["1000"][0] + 1, 0)       # workbook says one paisa more cash than it loads
     before = snapshot(path)
     with pytest.raises(importer.ImportProblem) as exc:
-        importer.run_import(client, parsed, "2026-11-01", owner, log=lambda _m: None)
+        importer.run_import(client, parsed, "2026-11-01", log=lambda _m: None)
     assert "1000" in str(exc.value) and "correct" in str(exc.value).lower()
     assert snapshot(path) == before
     assert client.get("/api/items").json() == []                                    # no master data left to delete

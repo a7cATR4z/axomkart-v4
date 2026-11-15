@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
 from app.db.deps import get_db
+from app.api.security import Principal, check_approver, require_user
 from app.services import billing
 
 router = APIRouter(prefix="/api/bills", tags=["bills"])
@@ -29,22 +30,28 @@ class PaymentIn(BaseModel):
 
 class BillIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    cashier_id: StrictInt = Field(gt=0)
     customer_id: StrictInt | None = Field(default=None, gt=0)
     tax_mode: Literal["inclusive", "exclusive"] | None = None       # default: setting tax_mode_default
     override_by: StrictInt | None = Field(default=None, gt=0)       # manager/owner allowing negative stock
+    approver_pin: str | None = Field(default=None, min_length=1, max_length=32)   # the approver's own PIN when it is not you
     lines: list[BillLineIn] = Field(min_length=1)
     payments: list[PaymentIn] | None = None                         # required to post; ignored by the preview
 
 
 @router.post("/preview")
-def preview_bill(body: BillIn, db=Depends(get_db)):
-    return billing.preview(db, body.model_dump(mode="json"))
+def preview_bill(body: BillIn, user: Principal = Depends(require_user), db=Depends(get_db)):
+    data = body.model_dump(mode="json")
+    data.pop("approver_pin")
+    data["cashier_id"] = user.id
+    return billing.preview(db, data)
 
 
 @router.post("", status_code=201)
-def create_bill(body: BillIn, db=Depends(get_db)):
-    return billing.create_bill(db, body.model_dump(mode="json"))
+def create_bill(body: BillIn, user: Principal = Depends(require_user), db=Depends(get_db)):
+    data = body.model_dump(mode="json")
+    check_approver(db, user, data["override_by"], data.pop("approver_pin"))
+    data["cashier_id"] = user.id
+    return billing.create_bill(db, data)
 
 
 @router.get("")

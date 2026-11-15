@@ -29,6 +29,7 @@ PACK = BACKEND / "tests" / "data" / "AxomKart_Test_Data_Pack.xlsx"
 
 @pytest.fixture()
 def env(tmp_path):
+    from authkit import authed_client
     db_path = tmp_path / "test.db"
     con = sqlite3.connect(db_path)
     con.executescript((ROOT / "schema.sql").read_text(encoding="utf-8"))
@@ -41,7 +42,8 @@ def env(tmp_path):
             yield conn
 
     app.dependency_overrides[get_conn] = override
-    with TestClient(app) as client:
+    with authed_client(app, db_path, tmp_path) as client:
+        client.seed_user("Admin", "owner")                  # someone has to be logged in to do anything
         yield client, db_path
     app.dependency_overrides.clear()
     test_engine.dispose()
@@ -53,9 +55,7 @@ def client(env):
 
 
 def make_owner(client):
-    r = client.post("/api/users", json={"name": "Owner", "role": "owner"})
-    assert r.status_code == 201, r.text
-    return r.json()["id"]
+    return client.seed_user("Owner", "owner")      # users cannot be created without a logged-in owner, so seed like a first-owner setup
 
 
 def make_item(client, sku="RICE", **over):
@@ -68,12 +68,13 @@ def make_item(client, sku="RICE", **over):
 
 # ---------- users ----------
 def test_create_user_without_exposing_pin_hash(client):
-    r = client.post("/api/users", json={"name": "Owner", "role": "owner"})
-    assert r.status_code == 201 and r.json() == {"id": 1, "name": "Owner", "role": "owner", "active": 1}
-    assert client.post("/api/users", json={"name": "Owner", "role": "owner"}).status_code == 409  # unique name
+    r = client.post("/api/users", json={"name": "Helper", "role": "cashier", "pin": "482915"})
+    assert r.status_code == 201 and r.json() == {"id": 2, "name": "Helper", "role": "cashier", "active": 1}
+    assert "482915" not in r.text and "pin_hash" not in client.get("/api/users/2").text
+    assert client.post("/api/users", json={"name": "Helper", "role": "cashier"}).status_code == 409  # unique name
     assert client.post("/api/users", json={"name": "Boss", "role": "boss"}).status_code == 422
     assert client.post("/api/users", json={"name": "Boss", "role": "owner", "pin_hash": "x"}).status_code == 422
-    r = client.post("/api/users/1/deactivate")
+    r = client.post("/api/users/2/deactivate")
     assert r.status_code == 200 and r.json()["active"] == 0 and "pin_hash" not in r.json()
     assert client.post("/api/users/99/deactivate").status_code == 404
     assert client.delete("/api/users/1").status_code == 405
@@ -167,7 +168,7 @@ def test_opening_line_rules(client):
     assert post([{"item_id": rice, "qty_milli": 0}]).status_code == 422
     assert post([{"item_id": rice, "qty_milli": 1000, "unit_cost": 1.5}]).status_code == 422
     assert post([{"item_id": rice, "qty_milli": 1500}]).status_code == 400            # fraction on a count item
-    assert client.post("/api/opening", json={"as_of": "2026-11-01", "user_id": 99, "cash": 1}).status_code == 400
+    assert client.post("/api/opening", json={"as_of": "2026-11-01", "user_id": 99, "cash": 1}).status_code == 401   # unknown user: cannot log in
     assert client.post("/api/opening", json={**base}).status_code == 400              # nothing to post
     assert client.post("/api/opening", json={**base, "cash": -1}).status_code == 422
     assert client.post("/api/opening", json={**base, "cash": 1, "equity_account": "5000"}).status_code == 422
@@ -227,7 +228,7 @@ def test_import_runs_end_to_end_and_reproduces_the_v3_opening_figures(env):
     client, db_path = env
     owner = make_owner(client)
     parsed = importer.read_workbook(str(PACK))
-    result = importer.run_import(client, parsed, "2026-11-01", owner, log=lambda _m: None)
+    result = importer.run_import(client, parsed, "2026-11-01", log=lambda _m: None)
     assert result["inventory"] == 6237400 and result["receivables"] == 170000 and result["payables"] == 300000
     assert result["equity_credit"] == 8607400                            # V3 sheet: Owner Capital 86,074.00
     assert client.get("/api/stock/reconciliation").json()["ok"] is True
@@ -259,7 +260,7 @@ def test_import_preflight_rejects_inactive_base_with_active_pack(tmp_path, capsy
 
     parsed = importer.read_workbook(str(path))
     assert any("EGG-PC" in error and "EGG-H15" in error for error in parsed.errors)
-    assert importer.main(["--workbook", str(path), "--as-of", "2026-11-01", "--user-id", "1", "--dry-run"]) == 1
+    assert importer.main(["--workbook", str(path), "--as-of", "2026-11-01", "--dry-run"]) == 1
     assert "Nothing was loaded" in capsys.readouterr().out
 
 
@@ -270,7 +271,7 @@ def test_import_deactivates_inactive_pack_before_base(env):
     for item in parsed.items:
         if item["sku"] in {"EGG-PC", "EGG-H15", "EGG-T30"}:
             item["_active"] = False
-    importer.run_import(client, parsed, "2026-11-01", owner, log=lambda _m: None)
+    importer.run_import(client, parsed, "2026-11-01", log=lambda _m: None)
     inactive = {row["sku"] for row in client.get("/api/items?active=0").json()}
     assert {"EGG-PC", "EGG-H15", "EGG-T30"}.issubset(inactive)
 

@@ -18,7 +18,7 @@ pip install -r requirements.txt
 
 ## Run the API
 ```powershell
-uvicorn app.main:app --app-dir backend --reload
+uvicorn app.main:app --app-dir backend --host 127.0.0.1 --reload
 ```
 Health check: `GET http://127.0.0.1:8000/api/system/health`.
 
@@ -59,7 +59,7 @@ The API reads the database at `backend/data/axomkart.db`. Create it first with t
 - Not in this module: opening stock and balances, purchase orders, OCR import, GST set-off. (Purchase returns were added later: see "Purchase returns" below.)
 
 ## Module 4: opening position, barcodes, users, V3 workbook import
-- **Users**: `POST /api/users` (name, role) and `POST /api/users/{id}/deactivate`. No PIN or login yet. Create the owner first; every review, posting and payment needs an active user id.
+- **Users**: owner-only `POST /api/users` (name, role, optional 6-digit PIN), `POST /api/users/{id}/deactivate`, `POST /api/users/{id}/pin` and `POST /api/users/{id}/unlock`; any logged-in user may list users. Since M3 every `/api` route except the health check and the login routes needs a login (see "Authentication (M3)" below). The first owner is created with the local tool, not over HTTP.
 - **Barcodes**: `POST /api/items/{id}/barcodes`, `GET /api/items/{id}/barcodes`, `GET /api/barcodes/{barcode}` (finds the item). Barcodes are text, so leading zeros are kept.
 - **Opening entry** (`GET/POST /api/opening`): the one entry that starts the books, posted once and only as the first entry (before any stock movement or journal). It takes the opening date, cash, bank, stock lines (item, quantity in milli-units, optional unit cost in paise, defaulting to the item's purchase price; optional batch number and expiry date) and the equity account (`3000` Owner Capital by default, or `9990` Opening Balance Suspense). Customer and supplier opening balances are read from the customers and suppliers themselves, so enter them in the master data first (positive customer balance = they owe us; positive supplier balance = we owe them). The entry debits cash, bank, inventory and receivables, credits payables, and puts the balancing figure in equity. Afterwards `opening_balance` cannot be changed or set on new customers and suppliers (409); record a normal transaction instead. A pack cannot hold opening stock (use its base item), and inactive items cannot receive stock (deactivate them after the opening).
 - **V3 workbook import** (`tools\import_v3_workbook.py`): reads Product_Master, Suppliers, Customers, Expiry_Tracking and Opening_Balances from a V3 workbook and loads them through the API. Since C7 it is all-or-nothing and strict: see "Migration import and reconciliation report (prompt-pack C7)" below. A workbook whose Opening_Balances figures do not tie is rejected before anything is written, and a failure part-way leaves the database exactly as it was.
@@ -67,11 +67,11 @@ The API reads the database at `backend/data/axomkart.db`. Create it first with t
 Day-one routine on a new database:
 ```powershell
 .\.venv\Scripts\python.exe -m alembic -c backend\alembic.ini upgrade head
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend        # leave running
+.\.venv\Scripts\python.exe tools\m3_auth_admin.py setup-owner --name Owner     # once: first owner and PIN (hidden prompt)
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --app-dir backend --host 127.0.0.1        # leave running
 # in a second window:
-Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/api/users -ContentType 'application/json' -Body '{"name":"Owner","role":"owner"}'
-.\.venv\Scripts\python.exe tools\import_v3_workbook.py --workbook MyShop.xlsx --as-of 2026-11-01 --user-id 1 --equity-account 3000 --dry-run
-.\.venv\Scripts\python.exe tools\import_v3_workbook.py --workbook MyShop.xlsx --as-of 2026-11-01 --user-id 1 --equity-account 3000
+.\.venv\Scripts\python.exe tools\import_v3_workbook.py --workbook MyShop.xlsx --as-of 2026-11-01 --equity-account 3000 --dry-run
+.\.venv\Scripts\python.exe tools\import_v3_workbook.py --workbook MyShop.xlsx --as-of 2026-11-01 --user Owner --equity-account 3000     # asks for the PIN
 .\.venv\Scripts\python.exe tools\import_v3_workbook.py --workbook MyShop.xlsx --equity-account 3000 --reconcile      # read-only report
 ```
 Mapping notes: prices are rupees in the sheet and paise in V4; units Kg, g, L, ml and Dozen accept fractions, other units are whole numbers only; GST % becomes basis points (5 -> 500); Opening Stock is valued at the Purchase Price; items listed in Expiry_Tracking get expiry tracking, and their batches are loaded only when the batch quantities add up to the opening stock (otherwise a warning is printed and the stock is loaded without batches).
@@ -83,7 +83,7 @@ the bill in one transaction), `GET /api/bills`, `GET /api/bills/{id}`.
 
 Example (Rs 140.00 per kg Toor Dal, 1.104 kg, paid in cash; amounts are paise, quantity is milli-units):
 ```json
-{"cashier_id": 2, "lines": [{"item_id": 1, "qty_milli": 1104}],
+{"lines": [{"item_id": 1, "qty_milli": 1104}],
  "payments": [{"mode": "cash", "amount": 15500, "tendered": 20000}]}
 ```
 Call the preview first to get the net total (here 15500). A bill needs payments that add up to exactly the net total.
@@ -96,12 +96,12 @@ Endpoints (see `/docs`): `POST /api/returns/preview` (refund shown before handin
 
 Example (return 1 of the first bill line, refund by cash, manager 4 approves; ids come from `GET /api/bills/{id}`):
 ```json
-{"bill_id": 1, "cashier_id": 2, "refund_mode": "cash", "approved_by": 4,
+{"bill_id": 1, "refund_mode": "cash", "approved_by": 4, "approver_pin": "<their own PIN>",
  "lines": [{"bill_line_id": 1, "qty_milli": 1000}]}
 ```
 A return always uses the original bill line's saved price, tax and cost. The piece that brings a line fully back takes the
 rounding remainder. A void is a posted return of everything not yet returned, plus a void record (reason required).
-Approval (`approved_by`, a manager or owner) is required while the setting `require_pin_returns` is Yes; PIN checks are not built yet.
+Approval (`approved_by`, a manager or owner) is required while the setting `require_pin_returns` is Yes. Since M3 the approver is verified: the logged-in manager or owner approves as themselves, or another manager or owner supplies their own PIN as `approver_pin`.
 Not in Module 6: customer receipts, inter-state returns.
 
 
@@ -124,7 +124,7 @@ preview routes (PUT/PATCH/DELETE return 405), and no screen yet.
 
 Example (send back 1 unit of the first line of purchase 7; the supplier refunds in cash; ids come from `GET /api/purchases/7`):
 ```json
-{"purchase_id": 7, "cashier_id": 2, "settlement_mode": "cash", "reason": "Damaged",
+{"purchase_id": 7, "settlement_mode": "cash", "reason": "Damaged",
  "lines": [{"purchase_line_id": 12, "qty_milli": 1000}]}
 ```
 Accepted rules (owner decisions, 2026-11-10; details in `docs/spec.md` section 13):
@@ -155,7 +155,7 @@ Known limitations (frozen schema, owner-accepted):
 Status: implemented; full suite passed (213 passed, 0 failed) and schema guard passed (173 passed, 0 failed) on 2026-11-11. Released as `c3-purchase-returns`.
 
 ## Browser app (first cashier screen)
-Start the API with the command above and open http://127.0.0.1:8000/. The browser screen supports product search, bill preview and confirmation, cash/UPI/card/credit/other payments, customer receipts, optional allocation to one open bill, and customer balance readouts. The cashier is selected from active users. The screen does not add login/PIN security; use it only on a trusted shop computer while authentication is pending.
+Start the API with the command above and open http://127.0.0.1:8000/. The browser screen supports product search, bill preview and confirmation, cash/UPI/card/credit/other payments, customer receipts, optional allocation to one open bill, and customer balance readouts. Since M3 the screen opens with a login (pick your name, type your 6-digit PIN), shows who is logged in, has a Log out button, and records every sale, receipt and stock adjustment against the logged-in user; the cashier is no longer chosen on the screen. Use it only on the shop computer, on 127.0.0.1.
 The Data setup screen adds and deactivates products, customers and suppliers. Pack items require a base item and pack quantity; changing a pack size uses a new SKU.
 
 The setup forms now match the everyday Product_Master, Customers and Suppliers fields. Customer IDs are generated as C001-style codes and supplier IDs as SUP001-style codes when left blank; caller-supplied codes remain supported for workbook imports. Product SKUs are suggested from the product name, checked against existing SKUs, and remain editable. Opening stock and opening receivable/payable balances belong to the initial opening/import workflow. The UI supports deactivation but not reactivation yet.
@@ -181,8 +181,8 @@ There are no update or delete routes; the stock movements and journal are immuta
 
 - One request is one document (`SA-n`): all lines, their stock movements and one journal entry are posted in a single
   transaction. Any failure saves nothing, not even the document number or the idempotency key.
-- Only an active **owner or manager** can post (`user_id`); cashier and viewer get 403, unknown or inactive users 400.
-  There is no PIN yet (`require_pin_stock_adj` is not enforced) and no negative-stock override.
+- Only a logged-in **owner or manager** can post (the poster is the logged-in user); cashier and viewer get 403, and an unknown or inactive user cannot log in (401).
+  The `require_pin_stock_adj` setting is not enforced separately and there is no negative-stock override.
 - A reduction below zero is refused, at item level and, when a batch is named, at batch level. For an item that tracks expiry,
   an increase must name a batch, and a reduction with no batch can only take stock that is not in any batch.
   A batch must belong to the adjusted item. Packs are adjusted through their base item. Inactive items can be reduced, not increased.
@@ -211,17 +211,16 @@ There are no update or delete routes; the stock movements and journal are immuta
   A line that is split is priced once and its amounts are shared out by quantity, so the split lines add up exactly to the unsplit line.
 - An item that does **not** track expiry still sells without a batch, but not while one of its batches holds expired stock: write
   that stock off first, or sell from a named unexpired batch.
-- **Approval is not authenticated.** `user_id` is trusted; until login and PIN (M3) exist the owner/manager check is a control for a
-  trusted local setup, not real approval. Treat M3 as a prerequisite for go-live.
+- **Approval is authenticated since M3.** The poster is the logged-in user; see "Authentication (M3)".
 
 C5 verification: 269 tests passed; the standalone frozen-schema guard passed 173 checks. The schema hash remains unchanged.
 
 ## Daily close, period lock, GST, year close, drawings and deposits (prompt-pack C6, backend only, owner-approved 2026-11-12)
 
-Endpoints (posting ones need an `Idempotency-Key` header): `POST/GET /api/day-close`, `POST/GET /api/cash-movements` (owner_drawing, bank_deposit), `GET /api/period-lock` and `POST /api/period-lock/advance` (forward only, no reopen), `POST/GET /api/gst/setoffs`, `POST /api/gst/setoffs/{period_end}/corrections`, `POST/GET /api/gst/payments`, `POST/GET /api/fy-close`. There is no login or PIN until M3: user ids are unverified claims. See spec section 15.
+Endpoints (posting ones need an `Idempotency-Key` header): `POST/GET /api/day-close`, `POST/GET /api/cash-movements` (owner_drawing, bank_deposit), `GET /api/period-lock` and `POST /api/period-lock/advance` (forward only, no reopen), `POST/GET /api/gst/setoffs`, `POST /api/gst/setoffs/{period_end}/corrections`, `POST/GET /api/gst/payments`, `POST/GET /api/fy-close`. Since M3 these routes need a login: the acting user is the logged-in user, and an approver (`approved_by`) other than the logged-in user is verified by their own PIN (`approver_pin`); responses report `approval_status: verified_by_login_or_pin`. See spec sections 15 and 17.
 
 
-C6 operating note: day close records the counted cash and variance but does not advance the period lock. Reconcile the close, then advance the lock separately to prevent later backdated postings. The lock advances only forward to a date before today; there is no reopen route until M3.
+C6 operating note: day close records the counted cash and variance but does not advance the period lock. Reconcile the close, then advance the lock separately to prevent later backdated postings. The lock advances only forward to a date before today; there is no reopen route.
 
 C6 verification on the complete source package: 353 tests passed, 0 failed (one Starlette/AnyIO deprecation warning) on Python 3.13.17; the standalone frozen-schema guard passed 173 checks. `schema.sql` remains unchanged at SHA-256 `35E06272409417AF5C5EDFBB6179DA4D148874A937B8A7F0C6911B399D57B4C1`.
 
@@ -261,7 +260,54 @@ Existing checks are reused, not duplicated: `/api/stock/reconciliation` (invento
 Workbook figures are compared with the opening entry, not with current balances; the equity account is never inferred; a mismatch blocks the import with no override; the import is all-or-nothing; customer-advance (credit 1200) and supplier-debit (debit 2000) balances keep the existing sign handling and are tested in both directions.
 
 ### Known limits
-No authentication yet (M3). The report and import are API and tool only; there is no screen. The mismatch block also applies to the equity row: a workbook whose equity figure is not the balancing figure is rejected (owner-confirmed 2026-11-13). A workbook with no row for an account is treated as zero for that account, so it is reported as a mismatch if V4 would post a non-zero amount there (owner-confirmed). Batch totals that do not match opening stock keep the Module 4 behaviour: a warning, with the stock loaded unbatched. Follow-up: move that tracked stock into batches with a C5 `batch_assign` stock adjustment before it is sold or expires.
+Authentication: see "Authentication (M3)". The report and import are API and tool only; there is no screen. The mismatch block also applies to the equity row: a workbook whose equity figure is not the balancing figure is rejected (owner-confirmed 2026-11-13). A workbook with no row for an account is treated as zero for that account, so it is reported as a mismatch if V4 would post a non-zero amount there (owner-confirmed). Batch totals that do not match opening stock keep the Module 4 behaviour: a warning, with the stock loaded unbatched. Follow-up: move that tracked stock into batches with a C5 `batch_assign` stock adjustment before it is sold or expires.
 
 ### C7 verification
 The first package had one test expectation failure (HTTP 405 expected where the static mount at `/` returns 404); delivery2 corrected this by checking route methods directly. Independently run from a clean extraction on Python 3.13.17: `python -m pytest -q backend/tests -s` — 500 passed, 0 failed, one Starlette/AnyIO deprecation warning. Standalone frozen-schema guard: 173 passed, 0 failed. `schema.sql` SHA-256 remains `35E06272409417AF5C5EDFBB6179DA4D148874A937B8A7F0C6911B399D57B4C1`.
+
+## Authentication (prompt-pack M3: users, roles, PIN login)
+
+Not to be confused with README "Module 3" above (purchases and stock). Release tag to use: `m3-authentication`.
+
+**Status: PASS; released as `m3-authentication`.** Independently audited from a clean extraction on Python 3.13.17: 655 passed, 0 failed, one Starlette/AnyIO deprecation warning; standalone frozen-schema guard 173 passed, 0 failed. The schema hash is unchanged. The audit confirmed the last active owner cannot be deactivated, the 600,000-iteration floor is unconditional in a normal app run, the identity migration tests pass, and the authentication documentation is consistent.
+
+### What changed
+- Every `/api` route needs a logged-in user, except `GET /api/system/health`, `GET /api/auth/names`, `POST /api/auth/login` and `POST /api/auth/logout`. The check runs before the request body is read, and `test_m3_api.py` sweeps the whole route table so a future unprotected route is caught.
+- **The actor is always the logged-in user.** `cashier_id`, `user_id`, `closed_by`, `voided_by` and `reviewed_by` are no longer accepted in any request: sending one is a 422 and nothing is written. The persisted actor columns (bills, receipts, stock movements, journal `posted_by`, audit rows and so on) take the logged-in user. Accounting maths, the role matrix and every existing role check are unchanged; a role check now looks at the real user.
+- **Approval by a second person** (`approved_by`, `override_by`) keeps its id but now needs proof: the logged-in owner or manager may approve as themselves; if someone else approves, the request must carry that person's own PIN in `approver_pin`, which must match the id. A wrong PIN is 403, five wrong PINs lock that user (below). An id that is missing or inactive is refused by the business rule with its usual error. The C6 notes (`authentication_note`, `approval_status`) now say "verified_by_login_or_pin".
+- User administration is **owner-only**: create, deactivate, set or reset a PIN, unlock, and "sign everyone out". Any logged-in user may list users (`id`, `name`, `role`, `active`; never any PIN data) and change their own PIN. Opening, migration and every other route keep exactly their existing role rules; M3 adds authentication, not permissions.
+
+### First run and recovery (local machine only)
+There is no HTTP way to create an owner or to reset the owner's PIN.
+1. `python tools\m3_auth_admin.py setup-owner --name Owner` asks for a 6-digit PIN twice (hidden). It creates the first owner, or sets the PIN of an existing owner when **no** user has a PIN yet, creates the key file and then refuses to run again.
+2. Start the API with `--host 127.0.0.1` and open http://127.0.0.1:8000/. Never use `--host 0.0.0.0` or put the app on the LAN: it is plain HTTP, and LAN or internet access needs HTTPS (separate work).
+3. Owner forgot the PIN or is locked out: `python tools\m3_auth_admin.py emergency-reset --name Owner`. `unlock --name <user>` clears a lockout early. `status` shows the authentication state without secrets.
+4. Key file lost or wrong: `emergency-reset --name Owner --new-key` starts a new key and **discards every user's PIN** (the owner then sets each one again). Without `--new-key` it refuses.
+5. Existing databases whose users have no PIN yet: run step 1 with the owner's existing name.
+
+### The key file is part of the database
+PINs are stored as PBKDF2-HMAC-SHA256 hashes (600,000 iterations, per-user salt, versioned format; the floor is fixed in code: no environment variable, setting or request can lower it, a weaker stored hash never verifies, and only the test suite can lower it, in-process and only while pytest is loaded) over an HMAC with a secret key kept **outside** the database in `backend\data\auth.key` (gitignored). A stolen database file alone therefore cannot be brute-forced, which matters because a 6-digit PIN has only a million possibilities. The consequence: **back up `auth.key` together with every backup of the database**, and the C8 backup and restore package must carry it. A database restored without its key (or with a different one) cannot sign anybody in: every API call answers 503 with an explicit message, `GET /api/system/health` reports `auth: key_missing` or `key_mismatch`, and the login screen says so. That is deliberate, so a restore without the key is never mistaken for a successful one.
+
+### PIN, login, sessions, lockout
+- PIN: exactly 6 digits; refused if all digits are the same, a run (123456, 654321) or a repeated block (121212, 123123).
+- Login by name (the login screen lists active names only, no ids or roles). All login failures return the same 401 text; unknown and inactive names take the same time as a wrong PIN.
+- Session: a random token in an `HttpOnly`, `SameSite=Strict` cookie; no `Secure` flag because the app is plain HTTP on 127.0.0.1. Only the token's SHA-256 is stored, as `settings` row `auth:session:<hash>`. Ends after **30 minutes idle** or **12 hours** in total, on logout, on deactivation, when that user's PIN is changed or reset, and on owner "sign everyone out". Sessions survive a server restart. The user and role are re-read on every request, so deactivation takes effect at once.
+- Lockout: **5 consecutive wrong PINs** (login, `approver_pin` or the current PIN when changing your own) lock that user for **15 minutes**; a correct PIN resets the count; existing sessions keep working. The lock is the `settings` row `auth:lock:<id>`, so it survives restarts. The owner can unlock early (`POST /api/users/{id}/unlock` or the local tool). Because the lock is per user, someone who can reach the server can lock a named user out; the 15-minute expiry and the owner's unlock are the mitigation.
+- Audit: `audit_log` records successful logins, lockouts, logouts, PIN set/changed/reset, unlock, deactivation and sign-everyone-out. Failed attempts are not logged one by one, so they cannot flood the append-only log. No PIN, hash or token is ever returned, logged or audited.
+- CSRF and host: state-changing `/api` requests need the header `X-AxomKart-Request: 1` (a browser cannot add it to a cross-site form, and a cross-origin script is stopped by CORS) and any `Origin` header must match the host; only the host names `127.0.0.1` and `localhost` are served (blocks DNS-rebinding). The browser UI sends the header automatically.
+- Browser UI: a login screen, a "Log out" button and the logged-in name in the header. The cashier and approver pickers are gone; the screens act as the logged-in user. Role rules are enforced by the server; the UI only explains them.
+
+### Tool change
+`tools\import_v3_workbook.py` logs in (`--user NAME`, PIN at a hidden prompt) instead of taking `--user-id`; `--dry-run` still needs neither.
+
+### Known limits
+- A 6-digit PIN is weak against anyone who has both the database and the key file. Keep both private and backed up.
+- State is kept in `settings` rows (owner-approved); a separate store would be cleaner but needs its own schema decision.
+- No "must change PIN at first login" (there is no column for it): the owner sets PINs and tells people to change them.
+- The last active owner cannot be deactivated (409), by themselves or by anyone else; the local emergency reset remains the recovery path for a locked-out or forgotten owner PIN.
+- The per-user lock can be triggered by anyone who can reach the server (see above).
+- The `require_pin_stock_adj` and `require_pin_returns` settings keep their existing meaning; M3 does not add new PIN prompts beyond second-person approval.
+- Not covered: HTTPS, LAN access, password-style policies, multi-process deployments, rate limiting by address.
+
+### M3 verification
+Independent audit, clean extraction, Python 3.13.17: `python -m pytest -q backend/tests -s` — **655 passed, 0 failed**, one existing Starlette/AnyIO deprecation warning. Standalone frozen-schema guard — **173 passed, 0 failed**. `schema.sql` SHA-256: `35E06272409417AF5C5EDFBB6179DA4D148874A937B8A7F0C6911B399D57B4C1`. The audit included the M3 API tests and all migrated module tests. The author's service-level SQLite stand-in checks are supplementary, not a substitute for this full run.

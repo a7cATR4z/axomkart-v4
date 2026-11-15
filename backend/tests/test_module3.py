@@ -23,6 +23,7 @@ from app.services.money import div_half_up, purchase_line_amounts  # noqa: E402
 
 @pytest.fixture()
 def env(tmp_path):
+    from authkit import authed_client
     db_path = tmp_path / "test.db"
     con = sqlite3.connect(db_path)
     con.executescript((ROOT / "schema.sql").read_text(encoding="utf-8"))
@@ -48,7 +49,7 @@ def env(tmp_path):
             yield conn
 
     app.dependency_overrides[get_conn] = override
-    with TestClient(app) as client:
+    with authed_client(app, db_path, tmp_path) as client:
         yield client, db_path
     app.dependency_overrides.clear()
     test_engine.dispose()
@@ -148,8 +149,8 @@ def test_edit_draft_replaces_lines_and_clears_review(client):
 
 def test_review_rules(client):
     pid = client.post("/api/purchases", json=purchase()).json()["id"]
-    assert client.post(f"/api/purchases/{pid}/review", json={"user_id": 3}).status_code == 400  # inactive user
-    assert client.post(f"/api/purchases/{pid}/review", json={"user_id": 99}).status_code == 400
+    assert client.post(f"/api/purchases/{pid}/review", json={"user_id": 3}).status_code == 401  # inactive user: cannot log in
+    assert client.post(f"/api/purchases/{pid}/review", json={"user_id": 99}).status_code == 401   # unknown user: cannot log in
     r = client.post(f"/api/purchases/{pid}/review", json={"user_id": 1})
     assert r.status_code == 200 and r.json()["reviewed_by"] == 1 and r.json()["reviewed_at"]
     assert client.post("/api/purchases/99/review", json={"user_id": 1}).status_code == 404
@@ -385,7 +386,7 @@ def test_payment_validation_and_not_found(client):
     assert client.post("/api/supplier-payments", json={**base, "amount": 1.5}).status_code == 422
     assert client.post("/api/supplier-payments", json={**base, "mode": "credit"}).status_code == 422
     assert client.post("/api/supplier-payments", json={**base, "supplier_id": 99}).status_code == 400
-    assert client.post("/api/supplier-payments", json={**base, "cashier_id": 3}).status_code == 400
+    assert client.post("/api/supplier-payments", json={**base, "cashier_id": 3}).status_code == 401   # inactive: cannot log in
     assert client.get("/api/supplier-payments/99").status_code == 404
     assert client.post("/api/supplier-payments/99/allocations",
                        json={"purchase_id": 1, "amount": 1, "user_id": 2}).status_code == 404

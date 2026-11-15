@@ -193,7 +193,7 @@ Known limitations under the frozen schema (owner-accepted; no schema workaround 
   a second return, bounded by the quantity still left on the purchase line.
 
 ## 14. Stock adjustments, wastage, batches and expiry (prompt-pack C5): owner decisions and limits (2026-11-12)
-Owner-approved 2026-11-12 after audit. Implemented and verified against the frozen schema; authentication remains a go-live prerequisite (see below).
+Owner-approved 2026-11-12 after audit. Implemented and verified against the frozen schema; authentication was a go-live prerequisite and is addressed by M3 (section 17, awaiting audit).
 
 1. Only an active owner or manager can approve and post a stock adjustment. 2. A reduction below zero is refused; C5 has no
 negative-stock override. 3. Sales from expired batches are blocked on the server. 4. Accounting: decrease and wastage Dr 5600 / Cr 1100 at
@@ -210,7 +210,7 @@ Limits with the frozen schema:
   average value with no journal (no schema change).
 - An increase is valued at the average cost; the master price only when no stock is on hand; zero carrying value stays zero and a
   negative carrying value is refused.
-- The owner/manager check trusts `user_id`: there is no login or PIN, so it is not real approval until M3 exists.
+- Since M3 the acting user is the logged-in user and a second approver is verified by their own PIN (section 17); before M3 the owner/manager check trusted a `user_id` in the request.
 - Immutability of movements and journals is enforced by the schema triggers; idempotency rows are not protected from edits by a trigger.
 - Tracked items whose stock has no batch (for example loaded in the opening entry without batch numbers) cannot be sold until the
   stock is moved into a batch with a `batch_assign` adjustment.
@@ -223,9 +223,9 @@ Owner rules: (1) expected cash = posted Cash 1000 ledger through the business da
 
 Decisions A-F below were confirmed by the owner in chat and are recorded as owner-approved on 2026-11-12.
 
-- A: the period lock only moves forward, to a date before today; there is no reopen route until M3 (authenticated approval); advancing is refused while a draft purchase is dated inside the range, and past the end of a financial year that has not been closed.
+- A: the period lock only moves forward, to a date before today; there is no reopen route (M3 now provides authenticated approval, but no reopen was added); advancing is refused while a draft purchase is dated inside the range, and past the end of a financial year that has not been closed.
 - B: a successful year close also locks through that year's last day, in the same transaction.
-- C: owner/manager approval is required only when the absolute cash variance is strictly greater than settings.cash_variance_pin_threshold (matching the V3 workbook), and for every repeat close of a date; it is recorded as an unverified user-id claim because no login or PIN exists. M3 stays a go-live prerequisite.
+- C: owner/manager approval is required only when the absolute cash variance is strictly greater than settings.cash_variance_pin_threshold (matching the V3 workbook), and for every repeat close of a date; since M3 the approver is verified (the logged-in owner or manager approving as themselves, or another person's own PIN) and it is recorded as `verified_by_login_or_pin`.
 - D: roles are owner/manager/cashier for day close, owner/manager for GST set-off, correction and payment and for lock advance, owner only for year close.
 - E: financial years run 1 April to 31 March (label 2026-27) and close in order; net_sales = 4000 + 4100, cogs = 5000, expenses = every other Expense account, net_profit = all income less all expense (it includes 4900 round-off).
 - F: an earlier date cannot be closed once a later date has been closed.
@@ -233,9 +233,9 @@ Decisions A-F below were confirmed by the owner in chat and are recorded as owne
 
 GST set-off journal: Dr 2100/2101/2102 (ledger output through period_end, cleared in full), Cr 1201/1202/1203 (credit used), Cr 2200 (sum of payable). Refused unless output = credit used + payable, credit used <= input balance, payable per head <= that head's output. The credit-to-liability matrix is not stored. Correction (latest set-off only, period unlocked, reason required): reverse journal + replacement journal + in-place update of the single gst_setoffs row + audit_log row (old and new figures); refused if GST Payable would fall below payments already made. Owner drawings (Dr 3200 Cr 1000, owner only) and bank deposits (Dr 1010 Cr 1000, owner/manager) are dated today and cannot exceed ledger cash; bank-to-cash withdrawals and owner capital are not built.
 
-Operational rule: a day close records the counted cash and variance but does not advance the period lock. After reconciling the close, an owner or manager must advance the lock separately to prevent later backdated postings. The lock advances only forward, to a date before today; there is no reopen route until M3.
+Operational rule: a day close records the counted cash and variance but does not advance the period lock. After reconciling the close, an owner or manager must advance the lock separately to prevent later backdated postings. The lock advances only forward, to a date before today; there is no reopen route.
 
-Known limits: no authentication (M3); no reopen; no manual-journal route, so a ledger/accountant difference cannot be reconciled in the app; the gst_setoffs row keeps no history of its own (journal chain + audit_log); the trial_balance view is cumulative, so a P&L for a closed year must exclude source_type 'fy_close'; no C6 screen.
+Known limits: no reopen; no manual-journal route, so a ledger/accountant difference cannot be reconciled in the app; the gst_setoffs row keeps no history of its own (journal chain + audit_log); the trial_balance view is cumulative, so a P&L for a closed year must exclude source_type 'fy_close'; no C6 screen.
 
 ## 16. Migration import and reconciliation (prompt-pack C7): owner decisions and limits (2026-11-13)
 
@@ -253,4 +253,22 @@ Requirement: opening stock and balances must tie to the ledger. V3.5.27 remains 
 10. **Batch totals.** Batch quantities that do not add up to the opening stock keep the Module 4 behaviour: a warning, and the stock loads without batches. Required follow-up: move that stock into batches with a C5 `batch_assign` adjustment before it is sold or expires. [owner decision]
 11. **Maintenance risk.** The atomic import repeats the master-data insert columns and defaults instead of calling the row-by-row endpoints; changes to those columns must be mirrored in `migration_import.py`. Accepted; covered by the C7 importer and Module 4 regression tests. [owner decision]
 
-Known limits: no authentication (M3); no screen; no manual-journal route, so a difference can only be fixed by correcting the workbook (or, after trading, by normal transactions); batch totals that do not match opening stock load without batches and are a warning; an equity figure that is not the balancing figure is a mismatch and blocks the import (owner-confirmed, decisions 2 and 3). Module status: PASS, independently verified from a clean extraction on Python 3.13.17 on 2026-11-13: full suite 500 passed, 0 failed (one Starlette/AnyIO deprecation warning); standalone frozen-schema guard 173 passed, 0 failed; schema hash unchanged. Released as `c7-migration-reconciliation`.
+Known limits: no screen; no manual-journal route, so a difference can only be fixed by correcting the workbook (or, after trading, by normal transactions); batch totals that do not match opening stock load without batches and are a warning; an equity figure that is not the balancing figure is a mismatch and blocks the import (owner-confirmed, decisions 2 and 3). Module status: PASS, independently verified from a clean extraction on Python 3.13.17 on 2026-11-13: full suite 500 passed, 0 failed (one Starlette/AnyIO deprecation warning); standalone frozen-schema guard 173 passed, 0 failed; schema hash unchanged. Released as `c7-migration-reconciliation`.
+
+## 17. Users, roles and PIN authentication (prompt-pack M3): owner decisions and limits (2026-11-13)
+
+Status: PASS; independently audited from a clean extraction on Python 3.13.17 (655 passed, 0 failed; one Starlette/AnyIO deprecation warning; standalone schema guard 173 passed, 0 failed). Released as `m3-authentication`. Schema remains frozen at SHA-256 `35E06272409417AF5C5EDFBB6179DA4D148874A937B8A7F0C6911B399D57B4C1`.
+
+1. **First owner and reset.** Local command-line tool only; no HTTP bootstrap endpoint exists. It may create the first owner or set an existing owner's PIN while no user has a PIN, then refuses. A separate explicit emergency reset/unlock needs local machine access. [owner decision]
+2. **PIN.** Six digits per user; obvious sequences and repeated digits are refused. Only a versioned, salted hash is stored (PBKDF2-HMAC-SHA256, 600,000 iterations, over an HMAC with a secret key kept outside the database). The 600,000-iteration floor is unconditional in a normal app run: no environment variable, setting or request can lower it, a weaker stored hash never verifies, and only the test suite can lower it (in-process, only while pytest is loaded). [owner decision]
+3. **Lockout.** Five consecutive failures lock the user for 15 minutes; applies to login and approver PIN checks; a correct PIN resets the count; sessions stay active during a lock. Successful logins, lockouts, PIN changes or resets and logouts are audited; each failed attempt is not. [owner decision]
+4. **Auth state.** Namespaced `auth:` rows in `settings` hold sessions (hash of the token only) and lockouts; no API exposes them. The key file is gitignored and is required backup material for C8: restoring the database without it must not be presented as a successful restore, and the system says so (503, health `auth` field). [owner decision]
+5. **Sessions.** 30 minutes idle, 12 hours absolute; logout, deactivation, PIN reset or change and owner "sign everyone out" revoke sessions. Sessions and lockouts survive a restart. [owner decision]
+6. **Network.** Loopback only (`127.0.0.1`); plain HTTP; LAN access would need HTTPS as separate work. Cookie: `HttpOnly`, `SameSite=Strict`, no `Secure`. CSRF: required `X-AxomKart-Request` header plus an Origin check; only loopback host names are served. [owner decision]
+7. **Approvals.** Existing approval rules are preserved. A logged-in owner or manager approves as themselves; a different approver is verified by their own PIN (`approver_pin`) and must match `approved_by` / `override_by`. [owner decision]
+8. **Request identity.** `cashier_id`, `user_id`, `closed_by`, `voided_by` and similar fields are removed from requests and rejected with 422; persisted actors come from the authenticated principal. Approval ids remain only where required. [owner decision]
+9. **Roles.** Authentication is required on protected APIs; every existing role check is unchanged (opening and migration are not made owner-only). User creation, deactivation, PIN reset and unlock are owner-only. Any other role change needs a separate decision. [owner decision]
+10. **Login screen.** A name picker showing active names only; no ids or roles before login. Cashier identity comes from the session. [owner decision]
+11. **Last owner.** The server refuses (409) to deactivate the last active owner, whoever asks; the local emergency reset remains the recovery path for a forgotten or locked owner PIN. [owner decision, 2026-11-14]
+
+Known limits: 6-digit PINs are weak against an attacker who holds both the database and the key file; a per-user lock can be triggered by anyone who can reach the server; no forced PIN change at first login (no column); no HTTPS/LAN support; no per-address rate limiting; sessions live in `settings` rows rather than a dedicated table.

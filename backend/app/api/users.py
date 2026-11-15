@@ -3,8 +3,10 @@ from typing import Literal
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.api.crud import deactivate_row, fetch_all, fetch_one, insert_row
-from app.db.deps import get_conn
+from app.api.crud import fetch_all, fetch_one
+from app.api.security import Principal, require_owner
+from app.db.deps import get_conn, get_db
+from app.services import auth
 
 router = APIRouter(prefix="/api/users", tags=["users"])
 
@@ -23,17 +25,36 @@ def get_user(user_id: int, conn=Depends(get_conn)):
 
 
 class UserCreate(BaseModel):
-    """No PIN or login yet: this only creates the person who reviews, posts and takes payments."""
+    """Owner only. The PIN is optional here; without one the person cannot log in until the owner sets it."""
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     name: str = Field(min_length=1)
     role: Literal["owner", "manager", "cashier", "viewer"]
+    pin: str | None = Field(default=None, min_length=1, max_length=32)
+
+
+class PinIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    pin: str = Field(min_length=1, max_length=32)
 
 
 @router.post("", status_code=201)
-def create_user(body: UserCreate, conn=Depends(get_conn)):
-    return insert_row(conn, "users", body.model_dump(), "User", COLUMNS)
+def create_user(body: UserCreate, owner: Principal = Depends(require_owner), db=Depends(get_db)):
+    return auth.create_user(db, body.name, body.role, body.pin, actor_id=owner.id)
 
 
 @router.post("/{user_id}/deactivate")
-def deactivate_user(user_id: int, conn=Depends(get_conn)):
-    return deactivate_row(conn, "users", user_id, "User", COLUMNS)
+def deactivate_user(user_id: int, owner: Principal = Depends(require_owner), db=Depends(get_db)):
+    return auth.deactivate_user(db, user_id, actor_id=owner.id)
+
+
+@router.post("/{user_id}/pin")
+def reset_pin(user_id: int, body: PinIn, owner: Principal = Depends(require_owner), db=Depends(get_db)):
+    """Owner sets or resets a user's PIN. Ends that user's sessions and clears their lockout."""
+    auth.set_pin(db, user_id, body.pin, actor_id=owner.id)
+    return {"ok": True}
+
+
+@router.post("/{user_id}/unlock")
+def unlock_user(user_id: int, owner: Principal = Depends(require_owner), db=Depends(get_db)):
+    auth.unlock_user(db, user_id, actor_id=owner.id)
+    return {"ok": True}

@@ -19,6 +19,7 @@ INSERT INTO items(id,sku,name,unit,sell_price,gst_rate_bp) VALUES (1,'TEA','Tea 
 
 @pytest.fixture()
 def env(tmp_path):
+    from authkit import authed_client
     from fastapi.testclient import TestClient
 
     from app.db.deps import get_conn
@@ -38,7 +39,7 @@ def env(tmp_path):
             yield conn
 
     app.dependency_overrides[get_conn] = override
-    with TestClient(app) as client:
+    with authed_client(app, db_path, tmp_path) as client:
         yield client, db_path
     app.dependency_overrides.clear()
     test_engine.dispose()

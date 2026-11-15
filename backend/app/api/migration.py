@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
 from app.db.deps import get_db
+from app.api.security import Principal, require_user
 from app.services import migration_import
 
 router = APIRouter(prefix="/api/migration", tags=["migration"])
@@ -75,7 +76,6 @@ class StockLineIn(Strict):
 
 class MigrationImportIn(Strict):
     as_of: date
-    user_id: StrictInt = Field(gt=0)
     equity_account: Literal["3000", "9990"]             # explicit choice; never read from the workbook
     cash: StrictInt = Field(default=0, ge=0)            # paise
     bank: StrictInt = Field(default=0, ge=0)            # paise
@@ -87,6 +87,8 @@ class MigrationImportIn(Strict):
 
 
 @router.post("/import", status_code=201)
-def import_workbook(body: MigrationImportIn, db=Depends(get_db)):
+def import_workbook(body: MigrationImportIn, user: Principal = Depends(require_user), db=Depends(get_db)):
     """All-or-nothing: masters + opening entry in one transaction, reconciled with the workbook before commit."""
-    return migration_import.run(db, body.model_dump(mode="json"))
+    data = body.model_dump(mode="json")
+    data["user_id"] = user.id
+    return migration_import.run(db, data)

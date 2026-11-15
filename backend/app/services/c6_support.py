@@ -1,7 +1,7 @@
 """Shared helpers for the C6 services: clock, roles, ledger balances, idempotency and the audit log.
 
-Authentication does not exist until M3. A user id in a request is an unverified claim: the role checks below stop a wrong
-role being named, but they do not prove who is at the keyboard. Every response that depends on a user id says so.
+Since M3 the acting user is the logged-in user (the API fills it in; request bodies cannot name it) and a second person
+approving (approved_by / override_by) is verified by their own PIN. The role checks below are unchanged.
 """
 import hashlib
 import json
@@ -10,9 +10,9 @@ from datetime import date, timedelta
 from app.services.errors import ServiceError
 from app.services.ledger import now_ist, require_active_user
 
-UNVERIFIED = "unverified_user_id_claim"
-AUTH_NOTE = ("There is no login or PIN until M3. The user ids in this request are unverified claims, "
-             "so this is not authenticated approval.")
+VERIFIED = "verified_by_login_or_pin"
+AUTH_NOTE = ("Recorded against the logged-in user (M3 PIN authentication). An approver other than the logged-in user "
+             "was verified by their own PIN.")
 
 
 def now() -> str:

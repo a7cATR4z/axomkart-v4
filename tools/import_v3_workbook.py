@@ -1,10 +1,12 @@
 """Load a V3 workbook (Product_Master, Suppliers, Customers, Expiry_Tracking, Opening_Balances) into the V4 API.
 
-    python tools\\import_v3_workbook.py --workbook MyShop.xlsx --as-of 2026-11-01 --user-id 1 --dry-run
-    python tools\\import_v3_workbook.py --workbook MyShop.xlsx --as-of 2026-11-01 --user-id 1 --equity-account 3000
-    python tools\\import_v3_workbook.py --workbook MyShop.xlsx --reconcile --equity-account 3000
+    python tools\\import_v3_workbook.py --workbook MyShop.xlsx --as-of 2026-11-01 --dry-run
+    python tools\\import_v3_workbook.py --workbook MyShop.xlsx --as-of 2026-11-01 --user Owner --equity-account 3000
+    python tools\\import_v3_workbook.py --workbook MyShop.xlsx --reconcile --user Owner --equity-account 3000
 
-Needs a running API on a database with no items, customers or suppliers (see README) and an existing owner user.
+Needs a running API on a database with no items, customers or suppliers (see README). Since M3 the tool logs in: --user is the
+name of a user who may post the opening entry, and the PIN is typed at a hidden prompt (never on the command line). The opening
+entry is recorded against that logged-in user.
 The import is ALL-OR-NOTHING: the whole workbook goes to POST /api/migration/import, which loads the master data and
 posts the opening entry in one transaction and checks it against the workbook before committing. If anything is wrong
 nothing is saved, the database is unchanged and you simply fix the cause and run again; no database reset is needed.
@@ -348,10 +350,11 @@ def accounts_payload(parsed: Parsed) -> list:
     return [{"code": code, "debit": debit, "credit": credit} for code, (debit, credit) in parsed.sheet_accounts.items()]
 
 
-def build_payload(parsed: Parsed, as_of: str, user_id: int, equity_account: str = "3000") -> dict:
-    """The one request body for POST /api/migration/import: plain JSON, integers only (paise and milli-units)."""
-    return {
-        "as_of": as_of, "user_id": user_id, "equity_account": equity_account, "cash": parsed.cash, "bank": parsed.bank,
+def build_payload(parsed: Parsed, as_of: str, equity_account: str = "3000", user_id: int | None = None) -> dict:
+    """The one request body for POST /api/migration/import: plain JSON, integers only (paise and milli-units).
+    The API never accepts a user id (it uses the logged-in user); user_id exists only for service-level callers."""
+    body = {
+        "as_of": as_of, "equity_account": equity_account, "cash": parsed.cash, "bank": parsed.bank,
         "workbook": {"accounts": accounts_payload(parsed)},
         "suppliers": [dict(s) for s in parsed.suppliers],
         "customers": [{**{k: v for k, v in c.items() if not k.startswith("_")}, "active": c["_active"]} for c in parsed.customers],
@@ -359,6 +362,9 @@ def build_payload(parsed: Parsed, as_of: str, user_id: int, equity_account: str 
                    "base_sku": i["_base_sku"], "barcode": i["_barcode"], "active": i["_active"]} for i in parsed.items],
         "stock_lines": [dict(l) for l in parsed.stock_lines],
     }
+    if user_id is not None:
+        body["user_id"] = user_id
+    return body
 
 
 def reconcile_payload(parsed: Parsed, equity_account: str | None = None) -> dict:
@@ -392,9 +398,9 @@ def call(client, method: str, url: str, what: str, **kwargs):
     return response.json()
 
 
-def run_import(client, parsed: Parsed, as_of: str, user_id: int, equity_account: str = "3000", log=print) -> dict:
+def run_import(client, parsed: Parsed, as_of: str, equity_account: str = "3000", log=print) -> dict:
     """One atomic request. Returns the opening-entry result (inventory, receivables, payables, equity_credit, ...)."""
-    result = call(client, "POST", "/api/migration/import", "Import", json=build_payload(parsed, as_of, user_id, equity_account))
+    result = call(client, "POST", "/api/migration/import", "Import", json=build_payload(parsed, as_of, equity_account))
     log(f"imported: {result['counts']}")
     log(f"opening entry posted: {result['opening']}")
     for line in format_report(result["report"]):
@@ -431,11 +437,21 @@ def summary(parsed: Parsed) -> str:
             f"cash Rs {parsed.cash / 100:,.2f}, bank Rs {parsed.bank / 100:,.2f}")
 
 
-def main(argv=None) -> int:
+def log_in(client, name: str, pin: str) -> None:
+    """Log in through the real API; the session cookie stays in the client. The PIN is never printed or stored."""
+    response = client.request("POST", "/api/auth/login", json={"name": name, "pin": pin})
+    if response.status_code >= 300:
+        raise ImportProblem(f"Login failed: {_failure(response)}")
+
+
+def main(argv=None, pin_reader=None) -> int:
+    if pin_reader is None:
+        import getpass
+        pin_reader = getpass.getpass
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--workbook", required=True)
     ap.add_argument("--as-of", help="opening date, YYYY-MM-DD (needed to import)")
-    ap.add_argument("--user-id", type=int, help="id of the owner user who posts the opening entry (needed to import)")
+    ap.add_argument("--user", help="name of the user to log in as (needed to import or reconcile); the PIN is asked for at a hidden prompt")
     ap.add_argument("--api", default="http://127.0.0.1:8000")
     ap.add_argument("--equity-account", choices=["3000", "9990"], default="3000",
                     help="account that takes the balancing figure; always your explicit choice")
@@ -444,8 +460,10 @@ def main(argv=None) -> int:
     mode.add_argument("--reconcile", action="store_true",
                       help="read-only: compare the workbook with the opening entry already posted in V4")
     args = ap.parse_args(argv)
-    if not (args.dry_run or args.reconcile) and not (args.as_of and args.user_id):
-        ap.error("--as-of and --user-id are required to import")
+    if not args.dry_run and not args.user:
+        ap.error("--user is required to import or reconcile")
+    if not (args.dry_run or args.reconcile) and not args.as_of:
+        ap.error("--as-of is required to import")
     if args.as_of:
         date.fromisoformat(args.as_of)
 
@@ -465,7 +483,12 @@ def main(argv=None) -> int:
         return 0
     import httpx
 
-    with httpx.Client(base_url=args.api, timeout=60) as client:
+    with httpx.Client(base_url=args.api, timeout=60, headers={"X-AxomKart-Request": "1"}) as client:
+        try:
+            log_in(client, args.user, pin_reader(f"PIN for {args.user} (hidden): "))
+        except ImportProblem as exc:
+            print("STOPPED:", exc)
+            return 2
         if args.reconcile:
             try:
                 report = reconcile(client, parsed)
@@ -475,7 +498,7 @@ def main(argv=None) -> int:
             print("\n".join(format_report(report)))
             return 0 if report["ok"] else 3
         try:
-            run_import(client, parsed, args.as_of, args.user_id, args.equity_account)
+            run_import(client, parsed, args.as_of, args.equity_account)
         except ImportProblem as exc:
             print("STOPPED:", exc)
             print("Nothing was saved: the import is all-or-nothing, so the database is unchanged. Fix the cause and run again.")

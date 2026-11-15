@@ -34,6 +34,7 @@ INSERT INTO items(id,sku,name,unit,sell_price,cost_price,gst_rate_bp) VALUES (7,
 # ---------- fixtures (the only part that needs FastAPI) ----------
 @pytest.fixture()
 def env(tmp_path):
+    from authkit import authed_client
     from fastapi.testclient import TestClient
 
     from app.db.deps import get_conn
@@ -53,7 +54,7 @@ def env(tmp_path):
             yield conn
 
     app.dependency_overrides[get_conn] = override
-    with TestClient(app) as client:
+    with authed_client(app, db_path, tmp_path) as client:
         yield client, db_path
     app.dependency_overrides.clear()
     test_engine.dispose()
@@ -348,8 +349,8 @@ def test_cashier_rules(env):
     buy(client, 3, 5000, 18900, "T1")
     one, pay = [{"item_id": 3, "qty_milli": 1000}], [{"mode": "cash", "amount": 22000}]
     assert sale(client, one, pay, cashier_id=3).status_code == 400           # viewer
-    assert sale(client, one, pay, cashier_id=5).status_code == 400           # inactive
-    assert sale(client, one, pay, cashier_id=99).status_code == 400          # unknown
+    assert sale(client, one, pay, cashier_id=5).status_code == 401           # inactive: cannot log in
+    assert sale(client, one, pay, cashier_id=99).status_code == 401          # unknown: cannot log in
     assert sale(client, one, pay, cashier_id=4).status_code == 201
 
 

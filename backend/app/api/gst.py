@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, Header, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from app.db.deps import get_db
+from app.api.security import Principal, require_user
 from app.services import gst
 
 router = APIRouter(prefix="/api/gst", tags=["gst"])
@@ -13,7 +14,6 @@ Paise = StrictInt
 class Figures(BaseModel):
     """The accountant's approved figures, entered as given (paise). Nothing here is calculated."""
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    user_id: StrictInt = Field(gt=0)                              # an unverified user-id claim until M3
     igst_credit_used: Paise = Field(ge=0, le=100_000_000_000)
     cgst_credit_used: Paise = Field(ge=0, le=100_000_000_000)
     sgst_credit_used: Paise = Field(ge=0, le=100_000_000_000)
@@ -32,7 +32,6 @@ class CorrectionIn(Figures):
 
 class PaymentIn(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    user_id: StrictInt = Field(gt=0)
     amount: StrictInt = Field(gt=0, le=100_000_000_000)
     mode: Literal["cash", "upi", "card", "bank"]
     challan_reference: str | None = Field(default=None, max_length=100)
@@ -47,8 +46,9 @@ def _respond(result, response: Response):
 
 
 @router.post("/setoffs", status_code=201)
-def create_setoff(body: SetoffIn, response: Response, idempotency_key: str | None = Header(default=None), db=Depends(get_db)):
-    return _respond(gst.create_setoff(db, body.model_dump(), idempotency_key), response)
+def create_setoff(body: SetoffIn, response: Response, idempotency_key: str | None = Header(default=None),
+                  user: Principal = Depends(require_user), db=Depends(get_db)):
+    return _respond(gst.create_setoff(db, {**body.model_dump(), "user_id": user.id}, idempotency_key), response)
 
 
 @router.get("/setoffs")
@@ -63,13 +63,14 @@ def get_setoff(period_end: str, db=Depends(get_db)):
 
 @router.post("/setoffs/{period_end}/corrections", status_code=201)
 def correct_setoff(period_end: str, body: CorrectionIn, response: Response, idempotency_key: str | None = Header(default=None),
-                   db=Depends(get_db)):
-    return _respond(gst.correct_setoff(db, period_end, body.model_dump(), idempotency_key), response)
+                   user: Principal = Depends(require_user), db=Depends(get_db)):
+    return _respond(gst.correct_setoff(db, period_end, {**body.model_dump(), "user_id": user.id}, idempotency_key), response)
 
 
 @router.post("/payments", status_code=201)
-def create_payment(body: PaymentIn, response: Response, idempotency_key: str | None = Header(default=None), db=Depends(get_db)):
-    return _respond(gst.create_payment(db, body.model_dump(), idempotency_key), response)
+def create_payment(body: PaymentIn, response: Response, idempotency_key: str | None = Header(default=None),
+                   user: Principal = Depends(require_user), db=Depends(get_db)):
+    return _respond(gst.create_payment(db, {**body.model_dump(), "user_id": user.id}, idempotency_key), response)
 
 
 @router.get("/payments")

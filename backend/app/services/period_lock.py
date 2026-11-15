@@ -44,6 +44,6 @@ def advance(db, body: dict) -> dict:
         else:
             db.execute("INSERT INTO settings(key, value) VALUES ('period_locked_through', :v)", {"v": target})
         support.audit(db, user_id=body["user_id"], action="period_lock_advance", reference=target,
-                      details={"from": locked or None, "to": target, "approval_status": support.UNVERIFIED,
+                      details={"from": locked or None, "to": target, "approval_status": support.VERIFIED,
                                "authentication_note": support.AUTH_NOTE})
         return {**current(db), "changed": True}

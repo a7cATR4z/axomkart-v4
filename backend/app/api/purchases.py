@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from app.db.deps import get_db
+from app.api.security import Principal, require_user
 from app.services import purchasing
 
 router = APIRouter(prefix="/api/purchases", tags=["purchases"])
@@ -31,9 +32,8 @@ class PurchaseIn(BaseModel):
     lines: list[PurchaseLineIn] = Field(min_length=1)
 
 
-class UserIn(BaseModel):
+class NoBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    user_id: StrictInt = Field(gt=0)
 
 
 @router.post("", status_code=201)
@@ -62,10 +62,10 @@ def discard_purchase(purchase_id: int, db=Depends(get_db)):
 
 
 @router.post("/{purchase_id}/review")
-def review_purchase(purchase_id: int, body: UserIn, db=Depends(get_db)):
-    return purchasing.review(db, purchase_id, body.user_id)
+def review_purchase(purchase_id: int, body: NoBody | None = None, user: Principal = Depends(require_user), db=Depends(get_db)):
+    return purchasing.review(db, purchase_id, user.id)
 
 
 @router.post("/{purchase_id}/post")
-def post_purchase(purchase_id: int, body: UserIn, db=Depends(get_db)):
-    return purchasing.post(db, purchase_id, body.user_id)
+def post_purchase(purchase_id: int, body: NoBody | None = None, user: Principal = Depends(require_user), db=Depends(get_db)):
+    return purchasing.post(db, purchase_id, user.id)

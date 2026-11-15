@@ -38,6 +38,7 @@ INSERT INTO items(id,sku,name,unit,sell_price,gst_rate_bp,allow_fraction,track_e
 # ---------- fixtures (the only part that needs FastAPI) ----------
 @pytest.fixture()
 def env(tmp_path):
+    from authkit import authed_client
     from fastapi.testclient import TestClient
 
     from app.db.deps import get_conn
@@ -57,7 +58,7 @@ def env(tmp_path):
             yield conn
 
     app.dependency_overrides[get_conn] = override
-    with TestClient(app) as client:
+    with authed_client(app, db_path, tmp_path) as client:
         yield client, db_path
     app.dependency_overrides.clear()
     test_engine.dispose()
@@ -381,7 +382,7 @@ def test_only_an_active_owner_or_manager_may_post(env):
         assert r.status_code == 403, (user, r.text)
     for user in (5, 6, 99):                                                   # inactive manager, inactive owner, unknown
         r = adjust(client, [ln(1, -1000)], user=user)
-        assert r.status_code == 400, (user, r.text)
+        assert r.status_code == 401, (user, r.text)                           # none of them can log in
     assert snapshot(db) == before
     assert adjust(client, [ln(1, -1000)], user=4).status_code == 201          # manager
     assert adjust(client, [ln(1, -1000)], user=1, kind="wastage").status_code == 201   # owner
@@ -968,8 +969,7 @@ def test_adjustment_body_validation(env):
         {**base, "override_by": 1},                             # there is no negative-stock override in C5
         {**base, "lines": [{**ln(1, -1000), "override_by": 1}]},
         {**base, "lines": [ln(1, -1000, 0)]},                   # batch ids start at 1
-        {k: v for k, v in base.items() if k != "user_id"},
-    ]
+    ]                                                           # (user_id is not part of the body any more: the actor is the logged-in user)
     for body in bad_bodies:
         assert client.post("/api/stock-adjustments", json=body, headers=hdr).status_code == 422, body
     assert snapshot(db) == before

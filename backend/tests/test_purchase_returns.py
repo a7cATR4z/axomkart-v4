@@ -30,6 +30,7 @@ INSERT INTO items(id,sku,name,unit,sell_price,gst_rate_bp,allow_fraction) VALUES
 # ---------- fixtures (the only part that needs FastAPI) ----------
 @pytest.fixture()
 def env(tmp_path):
+    from authkit import authed_client
     from fastapi.testclient import TestClient
 
     from app.db.deps import get_conn
@@ -49,7 +50,7 @@ def env(tmp_path):
             yield conn
 
     app.dependency_overrides[get_conn] = override
-    with TestClient(app) as client:
+    with authed_client(app, db_path, tmp_path) as client:
         yield client, db_path
     app.dependency_overrides.clear()
     test_engine.dispose()
@@ -562,12 +563,12 @@ def test_a_locked_period_blocks_the_return_and_saves_nothing(env):
     assert snapshot(db) == before
 
 
-@pytest.mark.parametrize("cashier", [3, 5, 99])
-def test_only_an_active_non_viewer_user_can_record_a_return(env, cashier):
+@pytest.mark.parametrize(("cashier", "status"), [(3, 400), (5, 401), (99, 401)])   # viewer: role rule; inactive / unknown: cannot log in
+def test_only_an_active_non_viewer_user_can_record_a_return(env, cashier, status):
     client, db = env
     p = buy(client, [tea()], mode="cash")
     before = snapshot(db)
-    assert pret(client, p, {1: 1000}, cashier_id=cashier).status_code == 400
+    assert pret(client, p, {1: 1000}, cashier_id=cashier).status_code == status
     assert snapshot(db) == before
 
 
@@ -580,10 +581,16 @@ def test_request_validation_returns_422(env):
     for bad in ({"lines": []}, {"lines": [{**line, "qty_milli": 0}]}, {"lines": [{**line, "qty_milli": -5}]},
                 {"lines": [{**line, "qty_milli": 1.5}]}, {"lines": [line, line]},
                 {"settlement_mode": "card"}, {"settlement_mode": "barter"}, {"surprise": 1},
-                {"purchase_id": 0}, {"cashier_id": 0}, {"lines": [{**line, "unit_cost": 1}]}):
+                {"purchase_id": 0}, {"lines": [{**line, "unit_cost": 1}]}):
         assert client.post("/api/purchase-returns", json={**base, **bad}).status_code == 422, bad
     missing = {k: v for k, v in base.items() if k != "settlement_mode"}
     assert client.post("/api/purchase-returns", json=missing).status_code == 422
+    # A caller-supplied identity is refused. The helper would treat a cashier_id in the body as the user to log in as, so this
+    # sends the body exactly as given, with a valid session cookie (the rule itself is swept in test_m3_api.py).
+    with client.raw():
+        forged = client.post("/api/purchase-returns", json=base,
+                             headers={"X-AxomKart-Request": "1", "Cookie": f"axomkart_session={client.token_for(1)}"})
+    assert forged.status_code == 422 and "cashier_id" in forged.text
     assert snapshot(db) == before
 
 

@@ -32,6 +32,7 @@ NOTE_WORD = "M3"          # every response that depends on a user id says that a
 
 @pytest.fixture()
 def env(tmp_path):
+    from authkit import authed_client
     from fastapi.testclient import TestClient
 
     from app.db.deps import get_conn
@@ -51,7 +52,7 @@ def env(tmp_path):
             yield conn
 
     app.dependency_overrides[get_conn] = override
-    with TestClient(app) as client:
+    with authed_client(app, db_path, tmp_path) as client:
         yield client, db_path
     app.dependency_overrides.clear()
     test_engine.dispose()
@@ -262,7 +263,7 @@ def test_cash_short_posts_dr_over_short_cr_cash(env):
     assert_books_ok(db)
 
 
-def test_variance_above_the_threshold_needs_an_active_owner_or_manager_and_is_recorded_as_unverified(env):
+def test_variance_above_the_threshold_needs_an_active_owner_or_manager_and_is_recorded_as_verified(env):
     client, db = env
     y = ymd(-1)
     post(db, ymd(-3), ("1000", 100000, 0), ("3000", 0, 100000))
@@ -280,9 +281,9 @@ def test_variance_above_the_threshold_needs_an_active_owner_or_manager_and_is_re
     ok = close(client, 105001, y, approver=4)
     assert ok.status_code == 201, ok.text
     d = ok.json()
-    assert (d["variance"], d["approved_by"], d["approval_status"]) == (5001, 4, "unverified_user_id_claim")
+    assert (d["variance"], d["approved_by"], d["approval_status"]) == (5001, 4, "verified_by_login_or_pin")
     assert NOTE_WORD in d["authentication_note"]
-    assert audit(db, "day_close")[0][2]["approval_status"] == "unverified_user_id_claim"
+    assert audit(db, "day_close")[0][2]["approval_status"] == "verified_by_login_or_pin"
 
 
 def test_a_variance_exactly_at_the_threshold_needs_no_approval_in_either_direction(env):
@@ -307,8 +308,8 @@ def test_only_an_active_owner_manager_or_cashier_can_close(env):
     client, db = env
     before = snapshot(db)
     assert close(client, 0, closer=3).status_code == 403            # viewer
-    assert close(client, 0, closer=5).status_code == 400            # inactive
-    assert close(client, 0, closer=99).status_code == 400           # unknown
+    assert close(client, 0, closer=5).status_code == 401            # inactive: cannot log in
+    assert close(client, 0, closer=99).status_code == 401           # unknown: cannot log in
     assert snapshot(db) == before
     for days, user in ((-3, 1), (-2, 4), (-1, 2)):                  # owner, manager, cashier; dates ascend because of the ordering rule
         assert close(client, 0, ymd(days), closer=user).status_code == 201
@@ -329,7 +330,7 @@ def test_closing_the_same_date_again_needs_approval_and_starts_from_the_posted_r
     d = r.json()
     assert (d["close_no"], d["opening_cash"], d["expected_cash"], d["variance"], d["approved_by"]) == (2, 117000, 120500, 0, 4)
     assert q(db, "SELECT COUNT(*) FROM journal_entries WHERE source_type='day_close'") == [(1,)]      # the second variance is zero: no journal
-    assert d["approval_status"] == "unverified_user_id_claim"
+    assert d["approval_status"] == "verified_by_login_or_pin"
 
 
 def test_an_earlier_date_cannot_be_closed_after_a_later_one(env):
@@ -497,8 +498,8 @@ def test_cash_movement_roles(env):
         assert move(client, "owner_drawing", 100, user=user).status_code == 403
     for user in (2, 3):                                               # deposits: owner or manager
         assert move(client, "bank_deposit", 100, user=user).status_code == 403
-    for user in (5, 6, 99):
-        assert move(client, "bank_deposit", 100, user=user).status_code == 400
+    for user in (5, 6, 99):                                           # inactive / unknown: cannot log in
+        assert move(client, "bank_deposit", 100, user=user).status_code == 401
     assert snapshot(db) == before
     assert move(client, "bank_deposit", 100, user=4).status_code == 201
     assert move(client, "bank_deposit", 100, user=1).status_code == 201
@@ -629,7 +630,7 @@ def test_the_lock_advances_forward_only_and_is_audit_logged(env, clock):
     assert advance(client, "2026-02-30").status_code == 422
     assert advance(client, "2026-11-12", user=2).status_code == 403
     assert advance(client, "2026-11-12", user=3).status_code == 403
-    assert advance(client, "2026-11-12", user=5).status_code == 400
+    assert advance(client, "2026-11-12", user=5).status_code == 401   # inactive: cannot log in
     assert snapshot(db) == before
     assert advance(client, "2026-11-15", user=1).json()["locked_through"] == "2026-11-15"
 
@@ -800,8 +801,8 @@ def test_setoff_roles_and_validation(env, clock):
     before = snapshot(db)
     for user in (2, 3):
         assert setoff(client, user=user).status_code == 403
-    for user in (5, 6, 99):
-        assert setoff(client, user=user).status_code == 400
+    for user in (5, 6, 99):                                           # inactive / unknown: cannot log in
+        assert setoff(client, user=user).status_code == 401
     for bad in (-1, 1.5, "5", True, None):
         assert setoff(client, payable_cgst=bad).status_code == 422
     r = client.post("/api/gst/setoffs", json={"period_end": "2026-10-31", "user_id": 4, **FIG, "extra": 1}, headers=key())
@@ -943,8 +944,8 @@ def test_correction_roles_and_unknown_period(env, clock):
     before = snapshot(db)
     for user in (2, 3):
         assert correct(client, user=user, **NEW).status_code == 403
-    for user in (5, 99):
-        assert correct(client, user=user, **NEW).status_code == 400
+    for user in (5, 99):                                              # inactive / unknown: cannot log in
+        assert correct(client, user=user, **NEW).status_code == 401
     assert correct(client, "2026-09-30", **NEW).status_code == 404
     assert snapshot(db) == before
     assert correct(client, user=1, **NEW).status_code == 201
@@ -1078,8 +1079,8 @@ def test_gst_payment_refusals(env, clock):
     assert gst_pay(client, 8001).status_code == 409                    # more than the payable balance
     for user in (2, 3):
         assert gst_pay(client, 100, user=user).status_code == 403
-    for user in (5, 99):
-        assert gst_pay(client, 100, user=user).status_code == 400
+    for user in (5, 99):                                              # inactive / unknown: cannot log in
+        assert gst_pay(client, 100, user=user).status_code == 401
     for bad in (0, -1, 1.5, "1", True):
         assert client.post("/api/gst/payments", json={"user_id": 4, "amount": bad, "mode": "bank"}, headers=key()).status_code == 422
     assert client.post("/api/gst/payments", json={"user_id": 4, "amount": 5, "mode": "cheque"}, headers=key()).status_code == 422
@@ -1196,7 +1197,7 @@ def test_fy_close_preconditions(env, clock):
     for user in (2, 3, 4):                                                          # owner only
         assert fy_close(client, user=user).status_code == 403
     for user in (6, 99):                                                            # inactive owner / unknown user
-        assert fy_close(client, user=user).status_code == 400
+        assert fy_close(client, user=user).status_code == 401
     assert snapshot(db) == before
     draft = client.post("/api/purchases", json={"supplier_id": 1, "bill_no": "D1", "bill_date": "2026-12-01", "supply_type": "intra",
                                                 "payment_mode": "cash", "lines": [{"item_id": 4, "qty_milli": 1000, "unit_cost": 2000}]})
@@ -1322,4 +1323,4 @@ def test_every_c6_posting_is_in_the_audit_log_and_audit_rows_cannot_change(env, 
                 con.execute(sql)
     finally:
         con.close()
-    assert {a for (a,) in q(db, "SELECT action FROM audit_log")} == {"gst_setoff", "gst_payment"}
+    assert {a for (a,) in q(db, "SELECT action FROM audit_log WHERE action NOT IN ('login_ok')")} == {"gst_setoff", "gst_payment"}

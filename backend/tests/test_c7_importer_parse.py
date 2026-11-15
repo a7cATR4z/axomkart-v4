@@ -57,7 +57,7 @@ def test_equity_account_is_the_explicit_choice_not_read_from_the_workbook(tmp_pa
 
 def test_payload_is_plain_json_integers_only(tmp_path):
     parsed = parse(tmp_path)
-    body = importer.build_payload(parsed, "2026-11-01", 1, "3000")
+    body = importer.build_payload(parsed, "2026-11-01", "3000")
     assert json.loads(json.dumps(body)) == body
 
     def walk(value):

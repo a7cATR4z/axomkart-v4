@@ -28,12 +28,13 @@ function renderRecent(rows) {
 }
 
 function fillAdjustForm() {
-  const approvers = S.users.filter(u => u.role === "owner" || u.role === "manager");
-  const current = $("#adj-user").value;
-  $("#adj-user").innerHTML = approvers.length
-    ? '<option value="">Choose approver</option>' + approvers.map(u => '<option value="' + u.id + '">' + esc(u.name) + " · " + esc(u.role) + "</option>").join("")
-    : '<option value="">No active owner or manager</option>';
-  if (approvers.some(u => String(u.id) === current)) $("#adj-user").value = current;
+  // The adjustment is posted as the logged-in user; the server refuses anyone who is not an owner or manager.
+  const me = window.axomUser || {};
+  const allowed = me.role === "owner" || me.role === "manager";
+  $("#adj-user").textContent = allowed
+    ? "Posting as " + me.name + " (" + me.role + ")"
+    : "Only an owner or manager can post stock adjustments. You are logged in as " + (me.name || "?") + " (" + (me.role || "?") + ").";
+  Array.from($("#adjust-form").elements).forEach(el => { el.disabled = !allowed; });
   // Packs are not adjusted directly: their stock is kept on the base item.
   const base = S.items.filter(x => !x.base_item_id);
   const item = $("#adj-item").value;
@@ -66,9 +67,9 @@ window.loadStockView = loadStockView;
 async function postAdjustment(e) {
   e.preventDefault();
   if (ST.busy) return;
-  const user = Number($("#adj-user").value), item = Number($("#adj-item").value), qty = parseQty($("#adj-qty").value);
+  const item = Number($("#adj-item").value), qty = parseQty($("#adj-qty").value);
   const reason = $("#adj-reason").value.trim(), kind = $("#adj-kind").value;
-  if (!user || !item || !reason) { notice("Choose the approver and item, and give a reason."); return; }
+  if (!item || !reason) { notice("Choose the item and give a reason."); return; }
   if (qty === null || qty <= 0) { notice("Enter a quantity greater than zero, up to three decimal places."); return; }
   const move = kind === "batch_assign";
   const add = move || (kind === "adjustment" && $("#adj-direction").value === "add");
@@ -80,7 +81,7 @@ async function postAdjustment(e) {
     line.new_batch = { batch_no: newNo, expiry_date: $("#adj-newbatch-exp").value || null };
   }
   if (move && !line.batch_id && !line.new_batch) { notice("Choose the batch the stock moves into, or give a new batch number."); return; }
-  const body = { user_id: user, kind: kind, adjustment_reason: reason, lines: [line] };
+  const body = { kind: kind, adjustment_reason: reason, lines: [line] };
   // One key per attempt: a retry after a dropped connection sends the same key and request, so it cannot post twice.
   if (!ST.key) ST.key = newKey();
   ST.busy = true;

@@ -533,7 +533,7 @@ def test_dummy_workbook_imports_and_ties_to_the_v3_opening_sheet(db_env):
     db, path = db_env
     parsed = importer.read_workbook(str(PACK))
     assert parsed.errors == []
-    result = migration_import.run(db, importer.build_payload(parsed, "2026-11-01", 1, "3000"))
+    result = migration_import.run(db, importer.build_payload(parsed, "2026-11-01", "3000", user_id=1))
     assert result["report"]["ok"] is True
     opening_result = result["opening"]
     assert (opening_result["inventory"], opening_result["receivables"], opening_result["payables"]) == (6237400, 170000, 300000)

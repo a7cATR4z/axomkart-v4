@@ -6,8 +6,8 @@ over  = Dr 1000, Cr 5800;  short = Dr 5800, Cr 1000. A zero difference posts no 
 the count, so the next close starts from what was counted. The whole close is one transaction.
 
 Approval: a variance whose size is strictly greater than settings.cash_variance_pin_threshold, and every repeat close of a
-date, needs an active owner or manager in approved_by. With no login or PIN (M3) that is an unverified user-id claim and is
-recorded and reported as such. A date cannot be closed once a later date has been closed, so recorded opening cash stays true.
+date, needs an active owner or manager in approved_by: the logged-in user approving as themselves, or another person whose
+own PIN was verified (M3). A date cannot be closed once a later date has been closed, so recorded opening cash stays true.
 """
 from app.services import c6_support as support
 from app.services.errors import ServiceError
@@ -30,7 +30,7 @@ def _document(db, row: dict) -> dict:
     journal = db.one("SELECT journal_no FROM journal_entries WHERE source_type = 'day_close' AND source_ref = :r",
                      {"r": f"{row['business_date']}#{row['close_no']}"})
     return {**row, "journal_no": journal["journal_no"] if journal else None,
-            "approval_status": support.UNVERIFIED if row["approved_by"] is not None else "not_required",
+            "approval_status": support.VERIFIED if row["approved_by"] is not None else "not_required",
             "authentication_note": support.AUTH_NOTE}
 
 
@@ -83,7 +83,7 @@ def close_day(db, body: dict, idempotency_key: str | None) -> tuple[dict, bool]:
         elif needed:
             why = "closing a date again" if close_no > 1 else f"a variance of {variance} paise above the {threshold} paise threshold"
             raise ServiceError(403, f"{why.capitalize()} needs an active owner or manager in approved_by "
-                                    "(recorded as an unverified claim until M3)")
+                                    "(yourself, or another person who gives approver_pin)")
 
         closed_at = support.now()
         close_id = db.execute(
