@@ -8,3 +8,10 @@ backend/data/*.db-shm
 backend/data/*.db-wal
 backend/data/auth.key
 backend/data/auth.key.old-*
+# C8 backup/restore leftovers after a failed live replacement (may hold the database or auth.key); any folder
+**/*.replaced-*
+**/*.stray-*
+**/.axomkart-restore-*/
+**/.axomkart-probe-*
+**/.axomkart-tmp-*/
+**/*.partial

@@ -311,3 +311,22 @@ PINs are stored as PBKDF2-HMAC-SHA256 hashes (600,000 iterations, per-user salt,
 
 ### M3 verification
 Independent audit, clean extraction, Python 3.13.17: `python -m pytest -q backend/tests -s` — **655 passed, 0 failed**, one existing Starlette/AnyIO deprecation warning. Standalone frozen-schema guard — **173 passed, 0 failed**. `schema.sql` SHA-256: `35E06272409417AF5C5EDFBB6179DA4D148874A937B8A7F0C6911B399D57B4C1`. The audit included the M3 API tests and all migrated module tests. The author's service-level SQLite stand-in checks are supplementary, not a substitute for this full run.
+
+
+## Backup and restore (prompt-pack C8, command line only)
+`tools\c8_backup_admin.py` backs up the database **together with its authentication key** (`auth.key`): they only work as a pair, and a database restored without its matching key cannot sign anybody in. There is no web route for any of this.
+
+```powershell
+python tools\c8_backup_admin.py backup --dest D:\AxomKartBackups                   # safe while the API is running
+python tools\c8_backup_admin.py verify D:\AxomKartBackups\axomkart-backup-<UTC>.zip
+python tools\c8_backup_admin.py restore D:\AxomKartBackups\axomkart-backup-<UTC>.zip                     # into a NEW folder; live files untouched
+python tools\c8_backup_admin.py restore <archive> --replace-live --dest D:\AxomKartBackups               # replaces the live database and key
+```
+- **Destination:** a full path outside the project folder, and not inside the folder that holds the live database or key. The archive holds customer data and the key together and is **not encrypted**: keep it on a protected drive (for example BitLocker). Nothing is scheduled and nothing is deleted automatically; remove old archives yourself.
+- **What a backup contains:** `axomkart.db` (a consistent snapshot, including committed data that is still in the WAL), `auth.key` when the database has PINs, and `manifest.json`. A backup is refused if the live key is missing or does not match the live database.
+- **Checksums** in the manifest detect accidental corruption only. They do not protect against deliberate changes to an archive.
+- **Restore into a new folder** (the default) never touches the live files. Look at it by starting a separate API with `DATABASE_URL` and `AXOMKART_AUTH_KEY_FILE` pointing at the new folder.
+- **`--replace-live`:** **stop the API first** (close the uvicorn window; with `--reload` both processes). The tool cannot prove the API is stopped: it only looks for a listener on `127.0.0.1:8000` (`--api-port`) and a held write lock. It makes a *pre-restore* archive of the current database and key first (never deleted by the tool; it is the recovery copy) and runs the tool's own verification on it: if that fails (for example the live database has an extra table or another schema revision) the replacement is refused with the live files untouched, the archive is kept and the message says to move the live files aside by hand. Archives of a broken live pair (key missing, key mismatch, key only) still pass, because that is when a restore is needed. Then it swaps the files by renaming, and puts everything back if any step fails. Stale `-wal`/`-shm` files are never applied to the restored database. The old key never stays at the active key path.
+- **Exit codes:** 0 done · 1 refused or failed, live files unchanged · 2 usage · 3 archive valid but not restorable (for example key only) · 4 rollback failed, follow the printed steps · 5 done, but an old file could not be cleaned up (the path is printed).
+- **Key-only or mismatched archives** (made as a pre-restore copy when the live pair was already broken) cannot be restored by this tool; unzip `auth.key` or `axomkart.db` from them by hand.
+- If a replacement fails half-way it can leave files named `*.replaced-*`, `*.stray-*` or a `.axomkart-restore-*` folder beside the live files. They may contain the database or the key, so `.gitignore` excludes them everywhere in the project (a test checks the patterns against the real filenames and that `git add -A` stages none of them). Delete them yourself once the pre-restore archive is confirmed.
