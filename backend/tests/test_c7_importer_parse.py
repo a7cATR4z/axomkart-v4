@@ -123,8 +123,8 @@ def test_credit_on_cash_or_bank_is_an_error(tmp_path):
 
 
 def test_unsupported_account_with_a_balance_is_an_error(tmp_path):
-    parsed = parse(tmp_path, lambda wb: wb["Opening_Balances"].append(["1201", "Input CGST", 50, 0, "x"]))
-    assert has(parsed.errors, "1201")
+    parsed = parse(tmp_path, lambda wb: wb["Opening_Balances"].append(["8888", "Unknown account", 50, 0, "x"]))
+    assert has(parsed.errors, "8888")
 
 
 def test_unsupported_account_with_zero_balance_is_ignored(tmp_path):
@@ -212,3 +212,12 @@ def test_half_paisa_price_is_a_warning_and_the_sheet_must_then_carry_the_rounded
 def test_half_paisa_price_without_correcting_the_sheet_is_blocked(tmp_path):
     parsed = parse(tmp_path, lambda wb: set_cell(wb, "Product_Master", 2, "Purchase Price", 500.005))
     assert has(parsed.errors, "Inventory", "correct")
+
+
+@pytest.mark.parametrize(("report", "expected"), [
+    ({"ok": True, "complete": True}, 0),
+    ({"ok": False, "complete": True}, 3),
+    ({"ok": True, "complete": False}, 4),
+])
+def test_reconciliation_cli_distinguishes_mismatch_from_incomplete(report, expected):
+    assert importer.reconciliation_exit_code(report) == expected

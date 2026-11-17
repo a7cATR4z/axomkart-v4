@@ -5,9 +5,34 @@ ledger and the party balances start equal. Once this entry is posted those field
 """
 from app.services.errors import ServiceError
 from app.services.ledger import atomic, post_journal, require_active_user
+from app.services import c6_support
 from app.services.money import div_half_up
 
 SOURCE = "opening"
+GST_STATUS_SETTING = "gst_opening_status"
+GST_INPUT_ACCOUNTS = {"input_cgst": "1201", "input_sgst": "1202", "input_igst": "1203"}
+GST_OUTPUT_ACCOUNTS = {"output_cgst": "2100", "output_sgst": "2101", "output_igst": "2102"}
+GST_OPENING_FIELDS = tuple(GST_INPUT_ACCOUNTS) + tuple(GST_OUTPUT_ACCOUNTS) + ("gst_payable",)
+GST_PAYABLE_ACCOUNT = "2200"
+MAX_GST_OPENING_PAISE = 100_000_000_000
+
+
+def _gst_opening_record(db, entry_id: int | None = None) -> dict:
+    if entry_id is None:
+        return {"status": "not_posted", "balances": None}
+    status_value = c6_support.opening_gst_status(db, entry_id)  # legacy or inconsistent attestations fail closed
+    if status_value != "verified":
+        return {"status": "unresolved", "balances": None}
+    lines = db.all(
+        "SELECT a.code, COALESCE(SUM(l.debit), 0) AS debit, COALESCE(SUM(l.credit), 0) AS credit "
+        "FROM journal_lines l JOIN accounts a ON a.id = l.account_id WHERE l.entry_id = :e GROUP BY a.code",
+        {"e": entry_id},
+    )
+    by_code = {line["code"]: line for line in lines}
+    balances = {field: by_code.get(code, {"debit": 0})["debit"] for field, code in GST_INPUT_ACCOUNTS.items()}
+    balances.update({field: by_code.get(code, {"credit": 0})["credit"] for field, code in GST_OUTPUT_ACCOUNTS.items()})
+    balances["gst_payable"] = by_code.get(GST_PAYABLE_ACCOUNT, {"credit": 0})["credit"]
+    return {"status": "verified", "balances": balances}
 
 
 def is_posted(db) -> bool:
@@ -33,14 +58,15 @@ def status(db) -> dict:
         existing = db.one("SELECT (SELECT COUNT(*) FROM stock_movements) AS m, (SELECT COUNT(*) FROM journal_entries) AS j")
         return {"posted": False, "can_post": existing["m"] == 0 and existing["j"] == 0,
                 "blocked_by_existing_entries": not (existing["m"] == 0 and existing["j"] == 0),
-                "master_data": _party_totals(db)}
+                "master_data": _party_totals(db), "gst_opening": _gst_opening_record(db)}
     lines = db.all(
         "SELECT a.code, SUM(l.debit) AS debit, SUM(l.credit) AS credit FROM journal_lines l "
         "JOIN accounts a ON a.id = l.account_id WHERE l.entry_id = :e GROUP BY a.code ORDER BY a.code",
         {"e": entry["id"]},
     )
     return {"posted": True, "journal_entry_id": entry["id"], "as_of": entry["entry_date"],
-            "lines": [{"account": l["code"], "debit": l["debit"], "credit": l["credit"]} for l in lines]}
+            "lines": [{"account": l["code"], "debit": l["debit"], "credit": l["credit"]} for l in lines],
+            "gst_opening": _gst_opening_record(db, entry["id"])}
 
 
 def _batch_for_line(db, item_id: int, line: dict) -> int | None:
@@ -65,12 +91,32 @@ def post(db, body: dict) -> dict:
 
 
 def _post_locked(db, body: dict) -> dict:
-    require_active_user(db, body["user_id"], "Posting user")
+    c6_support.require_role(db, body["user_id"], ("owner", "manager"), "Posting user")
     if is_posted(db):
         raise ServiceError(409, "The opening entry is already posted")
     existing = db.one("SELECT (SELECT COUNT(*) FROM stock_movements) AS m, (SELECT COUNT(*) FROM journal_entries) AS j")
     if existing["m"] or existing["j"]:
         raise ServiceError(409, "The opening entry must be the first entry: stock movements or journals already exist")
+
+    gst = body.get("gst_opening")
+    if gst is None:
+        gst = {"status": "unresolved"}
+    if not isinstance(gst, dict) or gst.get("status") not in ("verified", "unresolved"):
+        raise ServiceError(422, "GST opening status must be verified or unresolved")
+    unexpected = set(gst) - {"status", *GST_OPENING_FIELDS}
+    if unexpected:
+        raise ServiceError(422, "Unknown GST opening field(s): " + ", ".join(sorted(unexpected)))
+    if gst["status"] == "verified":
+        missing = [field for field in GST_OPENING_FIELDS if type(gst.get(field)) is not int or gst[field] < 0]
+        if missing:
+            raise ServiceError(422, "A verified GST opening position requires nonnegative integer paise for every head, including zeros: "
+                                    + ", ".join(missing))
+        oversized = [field for field in GST_OPENING_FIELDS if gst[field] > MAX_GST_OPENING_PAISE]
+        if oversized:
+            raise ServiceError(422, f"GST opening amounts cannot exceed {MAX_GST_OPENING_PAISE} paise per head: "
+                                    + ", ".join(oversized))
+    elif any(field in gst and gst[field] is not None for field in GST_OPENING_FIELDS):
+        raise ServiceError(422, "An unresolved GST opening position cannot include balance amounts")
 
     # Work out every stock line first, so a bad line is reported before anything is written.
     stock_lines, inventory = [], 0
@@ -99,6 +145,15 @@ def _post_locked(db, body: dict) -> dict:
         journal.append(("1010", body["bank"], 0, None, None))
     if inventory:
         journal.append(("1100", inventory, 0, None, None))
+    if gst["status"] == "verified":
+        for field, code in GST_INPUT_ACCOUNTS.items():
+            if gst[field]:
+                journal.append((code, gst[field], 0, None, None))
+        for field, code in GST_OUTPUT_ACCOUNTS.items():
+            if gst[field]:
+                journal.append((code, 0, gst[field], None, None))
+        if gst["gst_payable"]:
+            journal.append((GST_PAYABLE_ACCOUNT, 0, gst["gst_payable"], None, None))
     for c in customers:
         amount = c["opening_balance"]
         journal.append(("1200", max(amount, 0), max(-amount, 0), "customer", c["id"]))
@@ -123,10 +178,13 @@ def _post_locked(db, body: dict) -> dict:
         )
     entry_id = post_journal(
         db, journal_no="JE-OPENING", entry_date=body["as_of"], source_type=SOURCE, source_ref=SOURCE,
-        memo="Opening balances", posted_by=body["user_id"], lines=journal,
+        memo=f"Opening balances; GST position {gst['status']}", posted_by=body["user_id"], lines=journal,
     )
+    db.execute("INSERT OR REPLACE INTO settings(key, value) VALUES (:k, :v)",
+               {"k": GST_STATUS_SETTING, "v": gst["status"]})
     return {"journal_entry_id": entry_id, "as_of": body["as_of"], "cash": body["cash"], "bank": body["bank"],
             "inventory": inventory, "stock_lines": len(stock_lines),
             "receivables": sum(c["opening_balance"] for c in customers),
             "payables": sum(s["opening_balance"] for s in suppliers),
-            "equity_account": body["equity_account"], "equity_credit": equity}
+            "equity_account": body["equity_account"], "equity_credit": equity,
+            "gst_opening": _gst_opening_record(db, entry_id)}

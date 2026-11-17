@@ -10,12 +10,17 @@ with an explanation of what to correct; there is no override and no adjustment e
 """
 from app.services import opening, reconciliation
 from app.services.errors import ServiceError
+from app.services import c6_support
 from app.services.ledger import atomic, require_active_user
 from app.services.money import div_half_up
 
 ITEM_DEFAULTS = {"allow_fraction": 0, "cost_price": 0, "gst_rate_bp": 0, "reorder_level_milli": 0, "track_expiry": 0}
 ITEM_COLUMNS = ("sku", "name", "category", "brand", "unit", "allow_fraction", "cost_price", "sell_price", "gst_rate_bp",
                 "hsn", "reorder_level_milli", "track_expiry", "base_units_milli")
+GST_INPUT_CODES = {"input_cgst": "1201", "input_sgst": "1202", "input_igst": "1203"}
+GST_OUTPUT_CODES = {"output_cgst": "2100", "output_sgst": "2101", "output_igst": "2102"}
+GST_PAYABLE_CODE = "2200"
+GST_IMPORT_CODES = tuple(GST_INPUT_CODES.values()) + tuple(GST_OUTPUT_CODES.values()) + (GST_PAYABLE_CODE,)
 
 
 def _dups(values) -> list:
@@ -44,6 +49,18 @@ def validate_payload(body: dict) -> list[str]:
     problems += [f"Duplicate SKU {s}." for s in _dups(i["sku"] for i in items)]
     problems += [f"Duplicate barcode {b}." for b in _dups(i["barcode"] for i in items if i.get("barcode"))]
     problems += reconciliation.workbook_figures((body.get("workbook") or {}).get("accounts"))[1]
+    gst_sheet, _ = reconciliation.workbook_figures((body.get("workbook") or {}).get("accounts"))
+    gst_nonzero = any(gst_sheet.get(code, (0, 0)) != (0, 0) for code in GST_IMPORT_CODES)
+    gst_present = set(GST_IMPORT_CODES) & set(gst_sheet)
+    if gst_nonzero and gst_present != set(GST_IMPORT_CODES):
+        missing = ", ".join(sorted(set(GST_IMPORT_CODES) - gst_present))
+        problems.append("GST opening position is incomplete; add every GST account row, including explicit zero balances, "
+                        f"before importing nonzero GST balances. Missing: {missing}.")
+    oversized_gst = [code for code in GST_IMPORT_CODES
+                     if any(amount > opening.MAX_GST_OPENING_PAISE for amount in gst_sheet.get(code, (0, 0)))]
+    if oversized_gst:
+        problems.append(f"GST opening balances exceed {opening.MAX_GST_OPENING_PAISE} paise per account: "
+                        + ", ".join(sorted(oversized_gst)) + ".")
 
     by_sku = {i["sku"]: i for i in items}
     supplier_codes = {s["code"] for s in suppliers}
@@ -103,10 +120,31 @@ def expected_figures(body: dict) -> dict:
     supp = [s["opening_balance"] for s in body.get("suppliers") or []]
     rec_dr, rec_cr = sum(max(b, 0) for b in cust), sum(max(-b, 0) for b in cust)
     pay_dr, pay_cr = sum(max(-b, 0) for b in supp), sum(max(b, 0) for b in supp)
-    equity = (cash + bank + inventory + rec_dr + pay_dr) - (rec_cr + pay_cr)      # + = credit (capital), - = debit
+    sheet, _ = reconciliation.workbook_figures((body.get("workbook") or {}).get("accounts"))
+    gst_opening = {"status": "unresolved"}
+    gst_accounts = {}
+    if set(GST_IMPORT_CODES).issubset(sheet):
+        gst_opening = {"status": "verified"}
+        for field, code in GST_INPUT_CODES.items():
+            gst_opening[field] = sheet[code][0]
+            gst_accounts[code] = (sheet[code][0], 0)
+        for field, code in GST_OUTPUT_CODES.items():
+            gst_opening[field] = sheet[code][1]
+            gst_accounts[code] = (0, sheet[code][1])
+        gst_opening["gst_payable"] = sheet[GST_PAYABLE_CODE][1]
+        gst_accounts[GST_PAYABLE_CODE] = (0, sheet[GST_PAYABLE_CODE][1])
+    elif any(sheet.get(code, (0, 0)) != (0, 0) for code in GST_IMPORT_CODES):
+        # validate_payload will reject this partial position before any database write.
+        for code in GST_IMPORT_CODES:
+            gst_accounts[code] = (0, 0)
+    gst_net = sum(debit - credit for debit, credit in gst_accounts.values())
+    equity = (cash + bank + inventory + rec_dr + pay_dr) - (rec_cr + pay_cr) + gst_net  # + = credit (capital), - = debit
     accounts = {"1000": (cash, 0), "1010": (bank, 0), "1100": (inventory, 0), "1200": (rec_dr, rec_cr),
-                "2000": (pay_dr, pay_cr), body["equity_account"]: (max(-equity, 0), max(equity, 0))}
-    return {"accounts": accounts, "totals": {"cash": cash, "bank": bank, "inventory": inventory, "rec": rec_dr + rec_cr, "pay": pay_dr + pay_cr}}
+                "2000": (pay_dr, pay_cr), **gst_accounts,
+                body["equity_account"]: (max(-equity, 0), max(equity, 0))}
+    return {"accounts": accounts, "gst_opening": gst_opening,
+            "totals": {"cash": cash, "bank": bank, "inventory": inventory, "rec": rec_dr + rec_cr, "pay": pay_dr + pay_cr,
+                       "gst": sum(abs(debit) + abs(credit) for debit, credit in gst_accounts.values())}}
 
 
 def _verification_figures(body: dict) -> dict:
@@ -124,7 +162,7 @@ def _verification_figures(body: dict) -> dict:
 
 
 def _preflight(db, body: dict) -> None:
-    require_active_user(db, body["user_id"], "Posting user")
+    c6_support.require_role(db, body["user_id"], ("owner", "manager"), "Posting user")
     if opening.is_posted(db):
         raise ServiceError(409, "The opening entry is already posted; the migration import cannot run again on this database.")
     if db.one("SELECT 1 AS x FROM stock_movements LIMIT 1") or db.one("SELECT 1 AS x FROM journal_entries LIMIT 1"):
@@ -181,7 +219,8 @@ def run(db, body: dict) -> dict:
         lines = [{"item_id": ids["items"][l["sku"]], "qty_milli": l["qty_milli"], "batch_no": l.get("batch_no"),
                   "expiry_date": l.get("expiry_date")} for l in body.get("stock_lines") or []]
         posted = opening._post_locked(db, {"as_of": body["as_of"], "user_id": body["user_id"], "cash": body.get("cash", 0),
-                                           "bank": body.get("bank", 0), "equity_account": body["equity_account"], "lines": lines})
+                                           "bank": body.get("bank", 0), "equity_account": body["equity_account"], "lines": lines,
+                                           "gst_opening": expected["gst_opening"]})
         report = reconciliation.opening_report(db, _verification_figures(body))
         if not report["ok"]:
             raise ServiceError(500, {"message": "Import rolled back: the posted opening entry does not tie to the workbook.",

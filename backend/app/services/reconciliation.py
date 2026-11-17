@@ -12,13 +12,17 @@ What is compared (spec section 16):
 
 A difference is reported, never corrected: V4 posts no adjustment to force a tie.
 """
-from app.services import customer_receipts, stock
+from app.services import customer_receipts, opening, stock
 
 SOURCE = "opening"
 CATEGORIES = (("1000", "Cash"), ("1010", "Bank/UPI"), ("1100", "Inventory"),
-              ("1200", "Customer Receivables"), ("2000", "Supplier Payables"))
+              ("1200", "Customer Receivables"), ("2000", "Supplier Payables"),
+              ("1201", "Input CGST"), ("1202", "Input SGST"), ("1203", "Input IGST"),
+              ("2100", "Output CGST"), ("2101", "Output SGST"), ("2102", "Output IGST"),
+              ("2200", "GST Payable"))
 EQUITY = {"3000": "Owner Capital", "9990": "Opening Balance Suspense"}
 NAMES = {**dict(CATEGORIES), **EQUITY}
+GST_CODES = {"1201", "1202", "1203", "2100", "2101", "2102", "2200"}
 
 HINTS = {
     "1000": "Correct the Opening_Balances cash row. V4 loads cash from the debit column only; a credit cash balance is not supported.",
@@ -29,9 +33,16 @@ HINTS = {
             "(positive = customer owes us, negative = customer advance).",
     "2000": "Correct the Suppliers sheet Opening Balance column or the Opening_Balances payables row "
             "(positive = we owe the supplier, negative = we overpaid).",
+    "1201": "Correct the Opening_Balances Input CGST debit row; opening GST credits are loaded only in the debit column.",
+    "1202": "Correct the Opening_Balances Input SGST debit row; opening GST credits are loaded only in the debit column.",
+    "1203": "Correct the Opening_Balances Input IGST debit row; opening GST credits are loaded only in the debit column.",
+    "2100": "Correct the Opening_Balances Output CGST credit row; opening output tax is loaded only in the credit column.",
+    "2101": "Correct the Opening_Balances Output SGST credit row; opening output tax is loaded only in the credit column.",
+    "2102": "Correct the Opening_Balances Output IGST credit row; opening output tax is loaded only in the credit column.",
+    "2200": "Correct the Opening_Balances GST Payable credit row; the combined account does not preserve a payable split by tax head.",
     "equity": "Correct the Opening_Balances figures so that the selected equity account equals assets minus liabilities "
               "(it is the balancing figure; the account is the one chosen for the import, not read from the workbook).",
-    "other": "V4's opening entry posts only cash, bank, inventory, customer receivables, supplier payables and the selected "
+    "other": "V4's opening entry posts only cash, bank, inventory, customer receivables, supplier payables, GST accounts and the selected "
              "equity account. Remove this figure from Opening_Balances or record it as a normal transaction after the opening.",
 }
 NOTE_CURRENT = ("Current ledger balances after every posting so far, shown for information only. They are not compared "
@@ -55,15 +66,16 @@ def workbook_figures(accounts) -> tuple[dict, list[str]]:
     return out, problems
 
 
-def compare_accounts(v4: dict, workbook: dict) -> list[dict]:
+def compare_accounts(v4: dict, workbook: dict, *, exclude_codes=()) -> list[dict]:
     """Pure comparison of {code: (debit, credit)} that V4 holds (or is about to post) with the workbook figures.
 
     `workbook` = {"equity_account": "3000"|"9990", "accounts": [{"code", "debit", "credit"}]}.
     """
     sheet, _ = workbook_figures(workbook.get("accounts"))
     equity = workbook["equity_account"]
-    codes = [c for c, _ in CATEGORIES] + [equity]
-    codes += sorted(c for c, (d, cr) in sheet.items() if c not in codes and (d or cr))
+    excluded = set(exclude_codes)
+    codes = [c for c, _ in CATEGORIES if c not in excluded] + [equity]
+    codes += sorted(c for c, (d, cr) in sheet.items() if c not in codes and c not in excluded and (d or cr))
     rows = []
     for code in codes:
         wd, wc = sheet.get(code, (0, 0))
@@ -95,7 +107,7 @@ def _opening_accounts(db, entry_id: int) -> dict:
 
 def _current_position(db) -> dict:
     rows = db.all("SELECT code, name, debit, credit, net FROM trial_balance WHERE code IN "
-                  "('1000','1010','1100','1200','2000','3000','9990') ORDER BY code")
+                  "('1000','1010','1100','1200','2000','1201','1202','1203','2100','2101','2102','2200','3000','9990') ORDER BY code")
     return {"note": NOTE_CURRENT, "accounts": [{"account": r["code"], "name": r["name"], "debit": r["debit"],
                                                 "credit": r["credit"], "net": r["net"]} for r in rows]}
 
@@ -217,29 +229,50 @@ def _integrity(db, entry_id, party_problems, moved) -> tuple[dict, list[str]]:
 def opening_report(db, workbook: dict | None = None) -> dict:
     """The C7 report. `workbook` (optional) = {"equity_account", "accounts", "customers"?, "suppliers"?, "items"?}."""
     entry = _entry(db)
-    report = {"opening": {"posted": entry is not None}, "compared": workbook is not None, "accounts": [],
+    report = {"opening": {"posted": entry is not None}, "compared": workbook is not None, "complete": True, "accounts": [],
               "parties": {"customers": [], "suppliers": []}, "items": [], "current_position": _current_position(db),
-              "integrity": None, "problems": []}
+              "integrity": None, "problems": [], "warnings": []}
     if entry is None:
         report["problems"].append("The opening entry has not been posted, so there is nothing to reconcile yet.")
         report["ok"] = False
         return report
     report["opening"].update({"journal_entry_id": entry["id"], "as_of": entry["entry_date"]})
+    gst = opening._gst_opening_record(db, entry["id"])
+    gst["compared"] = gst["status"] == "verified" and workbook is not None
+    report["gst_opening"] = gst
+    if gst["status"] != "verified":
+        report["complete"] = False
+        report["warnings"].append(
+            "GST opening position is unresolved and was not compared; the displayed GST position is not zero.")
     v4 = _opening_accounts(db, entry["id"])
     problems = report["problems"]
 
     if workbook is not None:
         _, dup = workbook_figures(workbook.get("accounts"))
         problems += dup
-        report["accounts"] = compare_accounts(v4, workbook)
-        problems += [r["explain"] for r in report["accounts"] if not r["ok"]]
+        report["accounts"] = compare_accounts(v4, workbook, exclude_codes=GST_CODES if gst["status"] != "verified" else ())
+        if gst["status"] != "verified":
+            sheet, _ = workbook_figures(workbook.get("accounts"))
+            for code in sorted(GST_CODES):
+                wd, wc = sheet.get(code, (0, 0))
+                report["accounts"].append({"account": code, "name": NAMES[code], "workbook_debit": wd,
+                                           "workbook_credit": wc, "v4_debit": None, "v4_credit": None,
+                                           "difference_debit": None, "difference_credit": None, "ok": None,
+                                           "explain": None})
+        problems += [r["explain"] for r in report["accounts"] if r["ok"] is False]
     else:
-        names = [c for c, _ in CATEGORIES] + [c for c in EQUITY if c in v4]
+        names = [c for c, _ in CATEGORIES if c not in GST_CODES] + [c for c in EQUITY if c in v4]
         for code in names:
             vd, vc = v4.get(code, (0, 0))
             report["accounts"].append({"account": code, "name": NAMES[code], "workbook_debit": None, "workbook_credit": None,
                                        "v4_debit": vd, "v4_credit": vc, "difference_debit": None, "difference_credit": None,
                                        "ok": None, "explain": None})
+        for code in sorted(GST_CODES):
+            vd, vc = v4.get(code, (0, 0)) if gst["status"] == "verified" else (None, None)
+            report["accounts"].append({"account": code, "name": NAMES[code], "workbook_debit": None,
+                                       "workbook_credit": None, "v4_debit": vd, "v4_credit": vc,
+                                       "difference_debit": None, "difference_credit": None, "ok": None,
+                                       "explain": None})
 
     lines = db.all("SELECT party_type, party_id, SUM(debit) AS dr, SUM(credit) AS cr FROM journal_lines "
                    "WHERE entry_id = :e AND party_type IS NOT NULL GROUP BY party_type, party_id", {"e": entry["id"]})

@@ -130,6 +130,120 @@ def test_opening_posts_stock_cash_bank_and_party_balances(client):
     assert status["posted"] is True and {l["account"] for l in status["lines"]} == {"1000", "1010", "1100", "1200", "2000", "3000"}
 
 
+def test_opening_posts_explicit_gst_balances_and_records_verification(client):
+    make_owner(client)
+    r = client.post("/api/opening", json={
+        "as_of": "2026-11-01", "cash": 1, "gst_opening": {
+            "status": "verified", "input_cgst": 1234, "input_sgst": 2345, "input_igst": 3456,
+            "output_cgst": 4567, "output_sgst": 5678, "output_igst": 6789, "gst_payable": 7890,
+        },
+    })
+    assert r.status_code == 201, r.text
+    body = r.json()
+    assert body["gst_opening"]["status"] == "verified"
+    status = client.get("/api/opening").json()
+    assert status["gst_opening"]["status"] == "verified"
+    assert {row["account"]: (row["debit"], row["credit"]) for row in status["lines"]} == {
+        "1000": (1, 0), "1201": (1234, 0), "1202": (2345, 0), "1203": (3456, 0),
+        "2100": (0, 4567), "2101": (0, 5678), "2102": (0, 6789), "2200": (0, 7890), "3000": (17888, 0),
+    }
+
+
+@pytest.mark.parametrize("role", ("cashier", "viewer"))
+def test_non_manager_cannot_post_an_opening_entry(client, role):
+    make_owner(client)
+    user = client.seed_user(role.title(), role)
+    with client.acting_as(user):
+        response = client.post("/api/opening", json={"as_of": "2026-11-01", "cash": 100})
+    assert response.status_code == 403
+    assert client.get("/api/opening").json()["posted"] is False
+
+
+def test_active_manager_can_post_an_opening_entry(client):
+    make_owner(client)
+    manager = client.seed_user("Manager", "manager")
+    with client.acting_as(manager):
+        response = client.post("/api/opening", json={"as_of": "2026-11-01", "cash": 100})
+    assert response.status_code == 201, response.text
+
+
+def test_opening_without_gst_confirmation_is_explicitly_unresolved_not_zero(client):
+    make_owner(client)
+    r = client.post("/api/opening", json={"as_of": "2026-11-01", "cash": 100})
+    assert r.status_code == 201, r.text
+    status = client.get("/api/opening").json()
+    assert status["gst_opening"]["status"] == "unresolved"
+    assert status["gst_opening"]["balances"] is None
+    assert all(row["account"] not in {"1201", "1202", "1203", "2100", "2101", "2102", "2200"}
+               for row in status["lines"])
+
+
+def test_verified_opening_gst_requires_every_head_and_refuses_float_amounts(client):
+    make_owner(client)
+    base = {"as_of": "2026-11-01", "cash": 100, "gst_opening": {
+        "status": "verified", "input_cgst": 0, "input_sgst": 0, "input_igst": 0,
+        "output_cgst": 0, "output_sgst": 0, "output_igst": 0, "gst_payable": 0,
+    }}
+    missing = {**base, "gst_opening": {**base["gst_opening"]}}
+    del missing["gst_opening"]["input_igst"]
+    assert client.post("/api/opening", json=missing).status_code == 422
+    floating = {**base, "gst_opening": {**base["gst_opening"], "input_cgst": 1.5}}
+    assert client.post("/api/opening", json=floating).status_code == 422
+    for invalid in (-1, True, "1"):
+        malformed = {**base, "gst_opening": {**base["gst_opening"], "input_cgst": invalid}}
+        assert client.post("/api/opening", json=malformed).status_code == 422
+    for field in base["gst_opening"]:
+        if field == "status":
+            continue
+        oversized = {**base, "gst_opening": {**base["gst_opening"], field: 100_000_000_001}}
+        assert client.post("/api/opening", json=oversized).status_code == 422
+    unknown = {**base, "gst_opening": {**base["gst_opening"], "gst_other": 1}}
+    assert client.post("/api/opening", json=unknown).status_code == 422
+    unresolved_with_amount = {**base, "gst_opening": {"status": "unresolved", "input_cgst": 0}}
+    assert client.post("/api/opening", json=unresolved_with_amount).status_code == 422
+    assert client.get("/api/opening").json()["posted"] is False
+
+
+def test_every_gst_opening_head_accepts_the_exact_c6_limit(client):
+    make_owner(client)
+    opening_values = {"status": "verified", "input_cgst": 100_000_000_000, "input_sgst": 100_000_000_000,
+                      "input_igst": 100_000_000_000, "output_cgst": 100_000_000_000,
+                      "output_sgst": 100_000_000_000, "output_igst": 100_000_000_000,
+                      "gst_payable": 100_000_000_000}
+    response = client.post("/api/opening", json={"as_of": "2026-11-01", "cash": 1, "gst_opening": opening_values})
+    assert response.status_code == 201, response.text
+    lines = {row["account"]: (row["debit"], row["credit"]) for row in client.get("/api/opening").json()["lines"]}
+    assert lines["1201"] == (100_000_000_000, 0)
+    assert lines["2100"] == (0, 100_000_000_000)
+    assert lines["2200"] == (0, 100_000_000_000)
+
+
+def test_inactive_manager_cannot_post_an_opening_entry(client, env):
+    _client, path = env
+    make_owner(client)
+    inactive = client.seed_user("Inactive Manager", "manager", active=0)
+    before = sqlite3.connect(path).execute("SELECT COUNT(*) FROM journal_entries").fetchone()[0]
+    with client.acting_as(inactive):
+        response = client.post("/api/opening", json={"as_of": "2026-11-01", "cash": 100})
+    assert response.status_code == 401
+    after = sqlite3.connect(path).execute("SELECT COUNT(*) FROM journal_entries").fetchone()[0]
+    assert after == before
+
+
+def test_opening_status_fails_closed_if_settings_attestation_is_missing_or_forged(client, env):
+    _client, db_path = env
+    make_owner(client)
+    body = {"as_of": "2026-11-01", "cash": 100, "gst_opening": {"status": "unresolved"}}
+    assert client.post("/api/opening", json=body).status_code == 201
+    with sqlite3.connect(db_path) as con:
+        con.execute("UPDATE settings SET value='verified' WHERE key='gst_opening_status'")
+    status = client.get("/api/opening").json()
+    assert status["gst_opening"]["status"] == "unresolved"
+    with sqlite3.connect(db_path) as con:
+        con.execute("DELETE FROM settings WHERE key='gst_opening_status'")
+    assert client.get("/api/opening").json()["gst_opening"]["status"] == "unresolved"
+
+
 def test_opening_can_only_be_posted_once(client):
     owner = make_owner(client)
     body = {"as_of": "2026-11-01", "user_id": owner, "cash": 100}
@@ -222,6 +336,82 @@ def test_import_reads_the_v3_test_pack_and_matches_its_opening_sheet():
     assert pack["_base_sku"] == "EGG-PC" and pack["base_units_milli"] == 15000 and pack["allow_fraction"] == 0
     ml = next(i for i in parsed.items if i["sku"] == "FLOOR-CLEAN-ML")
     assert ml["cost_price"] == 10 and ml["allow_fraction"] == 1          # Rs 0.10 per ml
+
+
+def _workbook_with_gst_opening_rows(tmp_path, rows, equity_delta_rupees=0):
+    import openpyxl
+
+    wb = openpyxl.load_workbook(PACK)
+    ws = wb["Opening_Balances"]
+    headers = [cell.value for cell in ws[1]]
+    code_col, debit_col, credit_col = (headers.index(name) + 1 for name in ("Account Code", "Opening Debit", "Opening Credit"))
+    gst_codes = set(importer.GST_IMPORT_CODES)
+    for row_no in range(ws.max_row, 1, -1):
+        if str(ws.cell(row_no, code_col).value).strip() in gst_codes:
+            ws.delete_rows(row_no)
+    equity_row = next(row_no for row_no in range(2, ws.max_row + 1) if str(ws.cell(row_no, code_col).value).strip() == "3000")
+    ws.cell(equity_row, credit_col).value -= equity_delta_rupees
+    for code, (debit, credit) in rows.items():
+        ws.append([code, importer.SUPPORTED_ACCOUNTS[code], debit, credit, "test GST opening"])
+    path = tmp_path / "gst-opening.xlsx"
+    wb.save(path)
+    return path
+
+
+def test_v3_importer_accepts_complete_gst_opening_schedule(tmp_path):
+    rows = {"1201": (10, 0), "1202": (0, 0), "1203": (0, 0), "2100": (0, 20),
+            "2101": (0, 0), "2102": (0, 0), "2200": (0, 10)}
+    path = _workbook_with_gst_opening_rows(tmp_path, rows, equity_delta_rupees=20)
+    parsed = importer.read_workbook(str(path))
+    assert parsed.errors == []
+    assert importer.GST_IMPORT_CODES.issubset(parsed.sheet_accounts)
+    assert all("OK" in line for line in parsed.checks if any(code in line for code in importer.GST_IMPORT_CODES))
+
+
+def test_v3_importer_rejects_partial_nonzero_gst_opening_schedule(tmp_path):
+    path = _workbook_with_gst_opening_rows(tmp_path, {"1201": (10, 0)})
+    parsed = importer.read_workbook(str(path))
+    assert any("GST opening position is incomplete" in error for error in parsed.errors)
+
+
+def test_v3_importer_accepts_complete_explicit_zero_gst_schedule(tmp_path):
+    rows = {code: (0, 0) for code in importer.GST_IMPORT_CODES}
+    path = _workbook_with_gst_opening_rows(tmp_path, rows)
+    parsed = importer.read_workbook(str(path))
+    assert parsed.errors == []
+    assert not any("GST opening position is unresolved" in warning for warning in parsed.warnings)
+
+
+def test_v3_importer_warns_for_incomplete_zero_gst_schedule(tmp_path):
+    path = _workbook_with_gst_opening_rows(tmp_path, {"1201": (0, 0)})
+    parsed = importer.read_workbook(str(path))
+    assert parsed.errors == []
+    assert any("GST opening position is unresolved" in warning for warning in parsed.warnings)
+
+
+@pytest.mark.parametrize("blank_column", ("Opening Debit", "Opening Credit"))
+@pytest.mark.parametrize("blank_value", (None, "", "   "))
+def test_v3_importer_rejects_blank_gst_opening_amount_cells(tmp_path, blank_column, blank_value):
+    import openpyxl
+
+    rows = {code: (0, 0) for code in importer.GST_IMPORT_CODES}
+    path = _workbook_with_gst_opening_rows(tmp_path, rows)
+    wb = openpyxl.load_workbook(path)
+    ws = wb["Opening_Balances"]
+    headers = [cell.value for cell in ws[1]]
+    code_col, debit_col, credit_col = (headers.index(name) + 1 for name in ("Account Code", "Opening Debit", "Opening Credit"))
+    row_no = next(r for r in range(2, ws.max_row + 1) if str(ws.cell(r, code_col).value).strip() == "1201")
+    blank_col = debit_col if blank_column == "Opening Debit" else credit_col
+    ws.cell(row_no, blank_col).value = blank_value
+    wb.save(path)
+    parsed = importer.read_workbook(str(path))
+    assert any("1201" in error and "blank" in error.lower() for error in parsed.errors)
+
+
+def test_v3_importer_rejects_gst_opening_amount_above_c6_limit(tmp_path):
+    path = _workbook_with_gst_opening_rows(tmp_path, {"1201": (1_000_000_001, 0)})
+    parsed = importer.read_workbook(str(path))
+    assert any("1201" in error and "limit" in error.lower() for error in parsed.errors)
 
 
 def test_import_runs_end_to_end_and_reproduces_the_v3_opening_figures(env):

@@ -20,7 +20,8 @@ ROOT = BACKEND.parent
 sys.path.insert(0, str(BACKEND))
 sys.path.insert(0, str(ROOT / "tools"))
 
-from app.services import migration_import, opening, reconciliation  # noqa: E402
+import import_v3_workbook as importer  # noqa: E402
+from app.services import gst, migration_import, opening, reconciliation  # noqa: E402
 from app.services.errors import ServiceError  # noqa: E402
 from app.services.ledger import atomic, post_journal  # noqa: E402
 
@@ -136,14 +137,22 @@ def test_import_ties_cash_bank_inventory_receivables_payables_and_equity(db_env)
     db, path = db_env
     result = migration_import.run(db, payload())
     assert result["opening"]["inventory"] == 1289501
+    assert result["opening"]["gst_opening"]["status"] == "unresolved"
     assert result["opening"]["receivables"] == 30000 and result["opening"]["payables"] == 290000   # net of advances / overpayments
     assert result["opening"]["equity_credit"] == 3529501 and result["opening"]["equity_account"] == "3000"
     report = result["report"]
     assert report["ok"] is True and report["compared"] is True and report["problems"] == []
+    assert report["gst_opening"]["status"] == "unresolved"
+    assert report["gst_opening"]["compared"] is False
     expected = {"1000": (500000, 0), "1010": (2000000, 0), "1100": (1289501, 0), "1200": (50000, 20000),
-                "2000": (10000, 300000), "3000": (0, 3529501)}
+                "2000": (10000, 300000), "1201": (None, None), "1202": (None, None), "1203": (None, None),
+                "2100": (None, None), "2101": (None, None), "2102": (None, None), "2200": (None, None),
+                "3000": (0, 3529501)}
     assert {r["account"]: (r["v4_debit"], r["v4_credit"]) for r in report["accounts"]} == expected
-    assert all(r["ok"] and r["difference_debit"] == 0 and r["difference_credit"] == 0 for r in report["accounts"])
+    assert all((r["ok"] and r["difference_debit"] == 0 and r["difference_credit"] == 0)
+               for r in report["accounts"] if r["account"] not in reconciliation.GST_CODES)
+    assert all(r["ok"] is None for r in report["accounts"] if r["account"] in reconciliation.GST_CODES)
+    assert report["complete"] is False and report["gst_opening"]["compared"] is False
     assert result["counts"] == {"suppliers": 2, "customers": 3, "items": 6, "stock_lines": 5, "barcodes": 1}
     # the ledger really holds it
     assert count(path, "SELECT COUNT(*) FROM journal_entries WHERE source_type='opening'") == 1
@@ -224,9 +233,119 @@ def test_account_on_the_sheet_that_v4_opening_does_not_post_is_a_mismatch(db_env
     db, path = db_env
     before = snapshot(path)
     body = payload()
-    body["workbook"]["accounts"].append(acct("1201", 5000, 0))                 # Input CGST is not part of the opening entry
+    body["workbook"]["accounts"].append(acct("8888", 5000, 0))                 # unsupported ledger account
     detail = rejected(db, body)
-    assert any("1201" in p for p in detail["problems"])
+    assert any("8888" in p for p in detail["problems"])
+    assert snapshot(path) == before
+
+
+def test_v3_import_posts_explicit_gst_opening_heads_and_reconciles(db_env):
+    db, path = db_env
+    body = payload()
+    gst_rows = [acct("1201", 5000, 0), acct("1202", 0, 0), acct("1203", 1000, 0),
+                acct("2100", 0, 2500), acct("2101", 0, 1500), acct("2102", 0, 0), acct("2200", 0, 3000)]
+    body["workbook"]["accounts"].extend(gst_rows)
+    body["workbook"]["accounts"] = [
+        acct(row["code"], row["debit"], row["credit"] - 1000 if row["code"] == "3000" else row["credit"])
+        for row in body["workbook"]["accounts"]
+    ]
+    result = migration_import.run(db, body)
+    assert result["opening"]["gst_opening"]["status"] == "verified"
+    assert result["report"]["ok"] is True
+    gst_accounts = {"1201", "1202", "1203", "2100", "2101", "2102", "2200"}
+    posted_gst = {row["account"]: (row["debit"], row["credit"]) for row in opening.status(db)["lines"] if row["account"] in gst_accounts}
+    assert posted_gst == {
+        "1201": (5000, 0), "1203": (1000, 0), "2100": (0, 2500),
+        "2101": (0, 1500), "2200": (0, 3000),
+    }
+    # Journal lines cannot be zero-value rows, so verified zero GST heads are omitted.
+    assert "1202" not in posted_gst and "2102" not in posted_gst
+    assert count(path, "SELECT COUNT(*) FROM journal_entries WHERE source_type='opening'") == 1
+    assert count(path, "SELECT COUNT(*) FROM unbalanced_entries") == 0
+
+
+def test_nonzero_gst_import_requires_a_complete_explicit_gst_position(db_env):
+    db, path = db_env
+    before = snapshot(path)
+    body = payload()
+    body["workbook"]["accounts"].append(acct("1201", 5000, 0))
+    detail = rejected(db, body)
+    assert any("GST" in problem and "complete" in problem.lower() for problem in detail["problems"])
+    assert snapshot(path) == before
+
+
+@pytest.mark.parametrize(("code", "debit", "credit"), [
+    ("1201", 0, 25), ("1201", 25, 25), ("2100", 25, 0), ("2200", 25, 0),
+])
+def test_gst_import_wrong_sides_are_refused_without_writes(db_env, code, debit, credit):
+    db, path = db_env
+    body = payload()
+    rows = {"1201": (0, 0), "1202": (0, 0), "1203": (0, 0),
+            "2100": (0, 0), "2101": (0, 0), "2102": (0, 0), "2200": (0, 0)}
+    rows[code] = (debit, credit)
+    body["workbook"]["accounts"].extend(acct(c, *amounts) for c, amounts in rows.items())
+    before = snapshot(path)
+    detail = rejected(db, body)
+    assert detail["problems"]
+    assert snapshot(path) == before
+
+
+def test_complete_explicit_zero_gst_schedule_is_verified(db_env):
+    db, _path = db_env
+    body = payload()
+    body["workbook"]["accounts"].extend(acct(code, 0, 0) for code in
+                                         ("1201", "1202", "1203", "2100", "2101", "2102", "2200"))
+    result = migration_import.run(db, body)
+    assert result["opening"]["gst_opening"] == {
+        "status": "verified", "balances": {
+            "input_cgst": 0, "input_sgst": 0, "input_igst": 0,
+            "output_cgst": 0, "output_sgst": 0, "output_igst": 0, "gst_payable": 0,
+        },
+    }
+    report = reconciliation.opening_report(db)
+    assert report["gst_opening"]["status"] == "verified" and report["complete"] is True
+    gst_rows = {row["account"]: row for row in report["accounts"] if row["account"] in reconciliation.GST_CODES}
+    assert len(gst_rows) == 7
+    assert all((row["v4_debit"], row["v4_credit"]) == (0, 0) for row in gst_rows.values())
+    without_workbook_schedule = reconciliation.opening_report(db, compare_body(payload()))
+    assert without_workbook_schedule["ok"] is True
+    assert without_workbook_schedule["gst_opening"]["status"] == "verified"
+
+
+def test_unresolved_gst_opening_is_not_reported_as_zero_or_all_figures_tied(db_env):
+    db, _path = db_env
+    migration_import.run(db, payload())
+    report = reconciliation.opening_report(db, compare_body(payload()))
+    assert report["gst_opening"]["status"] == "unresolved"
+    assert report["gst_opening"]["compared"] is False
+    gst_rows = {row["account"]: row for row in report["accounts"] if row["account"] in
+                {"1201", "1202", "1203", "2100", "2101", "2102", "2200"}}
+    assert len(gst_rows) == 7
+    assert all(row["ok"] is None and row["v4_debit"] is None and row["v4_credit"] is None for row in gst_rows.values())
+    lines = importer.format_report(report)
+    assert any("GST opening position: UNRESOLVED" in line for line in lines)
+    assert any("not compared" in line for line in lines if "GST opening position" in line)
+    assert any("figures tie" in line and "not all" in line.lower() for line in lines)
+    assert importer.reconciliation_exit_code(report) == 4
+    assert importer.reconciliation_exit_code({"ok": True, "complete": True}) == 0
+    assert importer.reconciliation_exit_code({"ok": False, "complete": False}) == 3
+    no_workbook = reconciliation.opening_report(db)
+    assert no_workbook["gst_opening"]["status"] == "unresolved"
+    assert no_workbook["complete"] is False
+
+
+def test_c6_setoff_correction_is_blocked_for_unresolved_opening(db_env):
+    db, path = db_env
+    migration_import.run(db, payload())
+    before = snapshot(path)
+    figures = {
+        "user_id": 1, "reason": "Test correction", "igst_credit_used": 0,
+        "cgst_credit_used": 0, "sgst_credit_used": 0,
+        "payable_igst": 0, "payable_cgst": 0, "payable_sgst": 0,
+    }
+    with pytest.raises(ServiceError, match="opening GST position") as exc:
+        gst.correct_setoff(db, "2026-10-31", figures, "unresolved-opening-correction")
+    assert exc.value.status_code == 409
     assert snapshot(path) == before
 
 
@@ -429,6 +548,7 @@ def test_report_without_workbook_figures_checks_the_ledger_and_says_nothing_was_
     migration_import.run(db, payload())
     report = reconciliation.opening_report(db)
     assert report["compared"] is False and report["ok"] is True
+    assert report["complete"] is False and report["gst_opening"]["status"] == "unresolved"
     assert all(r["workbook_debit"] is None and r["ok"] is None for r in report["accounts"])
     assert report["integrity"]["inventory"]["ok"] is True
     assert report["integrity"]["receivables"]["ok"] is True and report["integrity"]["payables"]["ok"] is True

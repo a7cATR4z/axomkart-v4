@@ -134,6 +134,7 @@ def create_setoff(db, body: dict, idempotency_key: str | None) -> tuple[dict, bo
         if prior is not None:
             return prior, True
         support.require_role(db, body["user_id"], ROLES, "Posting user")
+        support.require_opening_gst_resolved(db)
         _check_period_end(db, period_end)
         if db.one("SELECT 1 AS x FROM gst_setoffs WHERE period_end = :p", {"p": period_end}):
             raise ServiceError(409, f"A set-off for {period_end} is already recorded; use a correction to change it")
@@ -178,6 +179,7 @@ def correct_setoff(db, period_end: str, body: dict, idempotency_key: str | None)
         if prior is not None:
             return prior, True
         support.require_role(db, body["user_id"], ROLES, "Posting user")
+        support.require_opening_gst_resolved(db)
         row = db.one(f"SELECT {SETOFF_COLUMNS} FROM gst_setoffs WHERE period_end = :p", {"p": period_end})
         if row is None:
             raise ServiceError(404, "GST set-off not found for that period")
@@ -245,6 +247,7 @@ def create_payment(db, body: dict, idempotency_key: str | None) -> tuple[dict, b
         if prior is not None:
             return prior, True
         support.require_role(db, body["user_id"], ROLES, "Posting user")
+        support.require_opening_gst_resolved(db)
         today = support.today_ist()
         support.require_open_period(db, today)
         payable = -support.ledger_net(db, "2200", upto=today)

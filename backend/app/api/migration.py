@@ -2,11 +2,14 @@ from datetime import date
 from typing import Literal
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, model_validator
 
 from app.db.deps import get_db
 from app.api.security import Principal, require_user
 from app.services import migration_import
+from app.services.opening import MAX_GST_OPENING_PAISE
+
+GST_IMPORT_CODES = {"1201", "1202", "1203", "2100", "2101", "2102", "2200"}
 
 router = APIRouter(prefix="/api/migration", tags=["migration"])
 
@@ -19,6 +22,12 @@ class AccountFigure(Strict):
     code: str = Field(min_length=1, max_length=10)
     debit: StrictInt = Field(ge=0)      # paise
     credit: StrictInt = Field(ge=0)     # paise
+
+    @model_validator(mode="after")
+    def bound_gst_opening_amounts(self):
+        if self.code in GST_IMPORT_CODES and max(self.debit, self.credit) > MAX_GST_OPENING_PAISE:
+            raise ValueError(f"GST opening amounts cannot exceed {MAX_GST_OPENING_PAISE} paise per account")
+        return self
 
 
 class WorkbookIn(Strict):

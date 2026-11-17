@@ -67,6 +67,26 @@ def require_open_period(db, entry_date: str) -> None:
         raise ServiceError(400, f"The accounting period is locked through {locked}")
 
 
+def require_opening_gst_resolved(db) -> None:
+    """Do not settle GST against an opening journal whose pre-launch position was not verified."""
+    opening = db.one("SELECT id FROM journal_entries WHERE source_type = 'opening' AND reverses_entry_id IS NULL")
+    if opening is None:
+        return  # owner decision: a fresh database may operate without a brought-forward opening position
+    if opening_gst_status(db, opening["id"]) != "verified":
+        raise ServiceError(409, "The opening GST position is unresolved; restore a pre-opening backup and post/import a verified GST position "
+                                "before GST set-off or payment")
+
+
+def opening_gst_status(db, entry_id: int) -> str:
+    """Require the setting and immutable opening-journal memo to agree before trusting the attestation."""
+    row = db.one("SELECT value FROM settings WHERE key = 'gst_opening_status'")
+    entry = db.one("SELECT memo FROM journal_entries WHERE id = :id", {"id": entry_id})
+    if row is None or entry is None or row["value"] not in ("verified", "unresolved"):
+        return "unresolved"
+    marker = f"GST position {row['value']}"
+    return row["value"] if marker in (entry["memo"] or "") else "unresolved"
+
+
 def ledger_net(db, code: str, *, upto: str | None = None, before: str | None = None) -> int:
     """Debit minus credit of posted journal lines for one account, optionally through a date or before a date."""
     sql = ("SELECT COALESCE(SUM(l.debit), 0) - COALESCE(SUM(l.credit), 0) AS n FROM journal_lines l "

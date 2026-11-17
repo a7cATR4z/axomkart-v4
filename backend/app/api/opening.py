@@ -2,7 +2,7 @@ from datetime import date
 from typing import Literal
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, ConfigDict, Field, StrictInt
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
 from app.db.deps import get_db
 from app.api.security import Principal, require_user
@@ -20,6 +20,28 @@ class OpeningLineIn(BaseModel):
     expiry_date: date | None = None
 
 
+class GSTOpeningIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    status: Literal["verified", "unresolved"]
+    input_cgst: StrictInt | None = Field(default=None, ge=0, le=opening.MAX_GST_OPENING_PAISE)
+    input_sgst: StrictInt | None = Field(default=None, ge=0, le=opening.MAX_GST_OPENING_PAISE)
+    input_igst: StrictInt | None = Field(default=None, ge=0, le=opening.MAX_GST_OPENING_PAISE)
+    output_cgst: StrictInt | None = Field(default=None, ge=0, le=opening.MAX_GST_OPENING_PAISE)
+    output_sgst: StrictInt | None = Field(default=None, ge=0, le=opening.MAX_GST_OPENING_PAISE)
+    output_igst: StrictInt | None = Field(default=None, ge=0, le=opening.MAX_GST_OPENING_PAISE)
+    gst_payable: StrictInt | None = Field(default=None, ge=0, le=opening.MAX_GST_OPENING_PAISE)
+
+    @model_validator(mode="after")
+    def validate_status_and_balances(self):
+        values = (self.input_cgst, self.input_sgst, self.input_igst, self.output_cgst,
+                  self.output_sgst, self.output_igst, self.gst_payable)
+        if self.status == "verified" and any(value is None for value in values):
+            raise ValueError("A verified GST opening position requires every GST head, including explicit zeros")
+        if self.status == "unresolved" and any(value is not None for value in values):
+            raise ValueError("An unresolved GST opening position cannot include balance amounts")
+        return self
+
+
 class OpeningIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     as_of: date
@@ -27,6 +49,7 @@ class OpeningIn(BaseModel):
     bank: StrictInt = Field(default=0, ge=0)                  # paise
     equity_account: Literal["3000", "9990"] = "3000"          # Owner Capital (default) or Opening Balance Suspense
     lines: list[OpeningLineIn] = []
+    gst_opening: GSTOpeningIn | None = None                    # omitted legacy requests are recorded as unresolved, never zero
 
 
 @router.get("")

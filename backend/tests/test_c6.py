@@ -144,6 +144,18 @@ def snapshot(db_path):
             tuple(q(db_path, "SELECT * FROM gst_setoffs ORDER BY id")))
 
 
+def full_snapshot(db_path):
+    """Hash every user table, including settings, master data, stock and authentication state."""
+    con = sqlite3.connect(db_path)
+    try:
+        tables = [row[0] for row in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")]
+        return {table: hashlib.sha256(repr(con.execute(f'SELECT * FROM "{table}" ORDER BY rowid').fetchall()).encode()).hexdigest()
+                for table in tables}
+    finally:
+        con.close()
+
+
 def audit(db_path, action):
     import json
     return [(u, ref, json.loads(d), amt) for u, ref, d, amt in
@@ -1044,6 +1056,77 @@ def test_the_same_key_cannot_be_reused_across_endpoints(env, clock):
     clock("2026-12-05")
     assert setoff(client, k="shared").status_code == 201
     assert correct(client, k="shared", **NEW).status_code == 409
+
+
+@pytest.mark.parametrize("operation", ("setoff", "correction", "payment"))
+@pytest.mark.parametrize("attestation", ("unresolved", "missing", "forged", "garbage", "verified_memo_mismatch"))
+def test_c6_gst_writes_fail_closed_without_changing_any_table(env, clock, operation, attestation):
+    client, db = env
+    verified = attestation == "verified_memo_mismatch"
+    opening_body = {"as_of": "2026-10-01", "cash": 100}
+    if verified:
+        opening_body["gst_opening"] = {"status": "verified", "input_cgst": 0, "input_sgst": 0, "input_igst": 0,
+                                        "output_cgst": 0, "output_sgst": 0, "output_igst": 0, "gst_payable": 0}
+    opening = client.post("/api/opening", json=opening_body)
+    assert opening.status_code == 201, opening.text
+    if attestation in ("forged", "garbage"):
+        value = "verified" if attestation == "forged" else "garbage"
+        run(db, "UPDATE settings SET value=? WHERE key='gst_opening_status'", (value,))
+    elif attestation == "missing":
+        run(db, "DELETE FROM settings WHERE key='gst_opening_status'")
+    elif attestation == "verified_memo_mismatch":
+        run(db, "UPDATE settings SET value='unresolved' WHERE key='gst_opening_status'")
+    clock("2026-12-05")
+    before = full_snapshot(db)
+    if operation == "setoff":
+        result = setoff(client)
+    elif operation == "correction":
+        result = correct(client, period_end="2026-10-31")
+    else:
+        result = gst_pay(client, 1000)
+    assert result.status_code == 409 and "opening GST position" in result.json()["detail"]
+    assert full_snapshot(db) == before
+
+
+def test_verified_opening_itc_is_available_to_c6_setoff(env, clock):
+    client, db = env
+    opening = client.post("/api/opening", json={
+        "as_of": "2026-10-01", "cash": 1, "gst_opening": {
+            "status": "verified", "input_cgst": 5000, "input_sgst": 0, "input_igst": 0,
+            "output_cgst": 0, "output_sgst": 0, "output_igst": 0, "gst_payable": 0,
+        },
+    })
+    assert opening.status_code == 201, opening.text
+    seed_october(db)
+    clock("2026-12-05")
+    result = setoff(client, cgst_credit_used=8000, payable_cgst=0, payable_sgst=3000)
+    assert result.status_code == 201, result.text
+    assert result.json()["cgst_credit_used"] == 8000
+
+
+def test_verified_opening_output_and_payable_flow_through_setoff_and_payment(env, clock):
+    client, db = env
+    opening = client.post("/api/opening", json={
+        "as_of": "2026-10-01", "cash": 1, "gst_opening": {
+            "status": "verified", "input_cgst": 5000, "input_sgst": 0, "input_igst": 0,
+            "output_cgst": 1000, "output_sgst": 0, "output_igst": 0, "gst_payable": 2000,
+        },
+    })
+    assert opening.status_code == 201, opening.text
+    assert journal_of(db, "opening", "opening")["2100"] == (0, 1000)
+    seed_october(db)
+    clock("2026-12-05")
+    settled = setoff(client, cgst_credit_used=8000, payable_cgst=1000, payable_sgst=2000, payable_igst=1000)
+    assert settled.status_code == 201, settled.text
+    assert net(db, "2100", upto="2026-10-31") == 0
+    assert net(db, "2200") == -6000
+    paid = gst_pay(client, 6000, "bank")
+    assert paid.status_code == 201, paid.text
+    assert net(db, "2200") == 0
+    before = snapshot(db)
+    overpayment = gst_pay(client, 1, "bank")
+    assert overpayment.status_code == 409
+    assert snapshot(db) == before
 
 
 # =====================================================================

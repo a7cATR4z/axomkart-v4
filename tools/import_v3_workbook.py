@@ -26,7 +26,13 @@ import openpyxl
 FRACTION_UNITS = {"kg", "g", "l", "ml", "dozen"}
 
 SUPPORTED_ACCOUNTS = {"1000": "Cash", "1010": "Bank/UPI", "1100": "Inventory", "1200": "Customer Receivables",
-                      "2000": "Supplier Payables", "3000": "Owner Capital", "9990": "Opening Balance Suspense"}
+                      "2000": "Supplier Payables", "1201": "Input CGST", "1202": "Input SGST", "1203": "Input IGST",
+                      "2100": "Output CGST", "2101": "Output SGST", "2102": "Output IGST", "2200": "GST Payable",
+                      "3000": "Owner Capital", "9990": "Opening Balance Suspense"}
+GST_INPUT_CODES = {"1201", "1202", "1203"}
+GST_CREDIT_CODES = {"2100", "2101", "2102", "2200"}
+GST_IMPORT_CODES = GST_INPUT_CODES | GST_CREDIT_CODES
+MAX_GST_OPENING_PAISE = 100_000_000_000
 MAX_ABS = Decimal("1e12")           # larger than any shop figure; stops 1e999999 style cells
 
 PRODUCT_HEADERS = ["SKU", "Product Name", "Unit", "Purchase Price", "Selling Price"]
@@ -298,7 +304,12 @@ def read_opening_balances(workbook, parsed: Parsed) -> None:
     for r in read_sheet(workbook, "Opening_Balances", ["Account Code", "Opening Debit", "Opening Credit"], parsed):
         code = text(r["Account Code"])
         where = f"Opening_Balances row {r['_row']} ({code})"
+        if code in GST_IMPORT_CODES and (r["Opening Debit"] is None or str(r["Opening Debit"]).strip() == "" or
+                                        r["Opening Credit"] is None or str(r["Opening Credit"]).strip() == ""):
+            parsed.errors.append(f"{where}: GST debit and credit cells cannot be blank; both must contain an explicit number (use 0 for zero).")
         figures = (to_paise(r["Opening Debit"], where, parsed), to_paise(r["Opening Credit"], where, parsed))
+        if code in GST_IMPORT_CODES and max(figures) > MAX_GST_OPENING_PAISE:
+            parsed.errors.append(f"{where}: GST opening amount exceeds the {MAX_GST_OPENING_PAISE} paise per-account limit.")
         if code in sheet:
             parsed.errors.append(f"{where}: account {code} appears twice; keep one row per account")
             continue
@@ -315,8 +326,31 @@ def read_opening_balances(workbook, parsed: Parsed) -> None:
         "1200": (sum(max(b, 0) for b in rec), sum(max(-b, 0) for b in rec)),
         "2000": (sum(max(-b, 0) for b in pay), sum(max(b, 0) for b in pay)),
     }
+    gst_present = GST_IMPORT_CODES & set(sheet)
+    gst_nonzero = any(sheet.get(code, (0, 0)) != (0, 0) for code in GST_IMPORT_CODES)
+    gst_complete = gst_present == GST_IMPORT_CODES
+    if gst_nonzero and not gst_complete:
+        missing = ", ".join(sorted(GST_IMPORT_CODES - gst_present))
+        parsed.errors.append("GST opening position is incomplete; add every GST account row, including explicit zero balances, "
+                             f"before importing nonzero GST balances. Missing: {missing}.")
+    elif not gst_complete:
+        parsed.warnings.append("GST opening position is unresolved: the workbook does not list every GST account, including explicit zero rows. "
+                               "V4 will not treat the missing rows as verified zero, and GST settlement will remain blocked.")
     balancing = parsed.cash + parsed.bank + inventory + worked["1200"][0] + worked["2000"][0] - worked["1200"][1] - worked["2000"][1]
     loaded = {"1000": (parsed.cash, 0), "1010": (parsed.bank, 0), equity: (max(-balancing, 0), max(balancing, 0))}
+
+    if gst_complete:
+        gst_net = 0
+        for code in sorted(GST_INPUT_CODES):
+            figures = (sheet[code][0], 0)
+            loaded[code] = figures
+            gst_net += figures[0]
+        for code in sorted(GST_CREDIT_CODES):
+            figures = (0, sheet[code][1])
+            loaded[code] = figures
+            gst_net -= figures[1]
+        balancing += gst_net
+        loaded[equity] = (max(-balancing, 0), max(balancing, 0))
 
     def check(code, expected, target, correction):
         name, got = SUPPORTED_ACCOUNTS[code], sheet.get(code, (0, 0))
@@ -329,14 +363,17 @@ def read_opening_balances(workbook, parsed: Parsed) -> None:
 
     for code in ("1100", "1200", "2000"):
         check(code, worked[code], parsed.checks, ("worked out", "the Opening_Balances row or the other sheets"))
+    if gst_complete:
+        for code in sorted(GST_IMPORT_CODES):
+            check(code, loaded[code], parsed.checks, ("V4 loads", "the corresponding Opening_Balances GST account row"))
     check("1000", loaded["1000"], parsed.extra_checks, ("V4 loads", "the Opening_Balances cash row (debit column only; no credit cash)"))
     check("1010", loaded["1010"], parsed.extra_checks, ("V4 loads", "the Opening_Balances bank row (debit column only; no credit bank)"))
     check(equity, loaded[equity], parsed.extra_checks,
           ("balancing figure", f"the Opening_Balances row for {equity} (it must equal assets minus liabilities)"))
     for code, (debit, credit) in sheet.items():
-        if code not in loaded and code not in worked and (debit or credit):
+        if code not in loaded and code not in worked and code not in GST_IMPORT_CODES and (debit or credit):
             parsed.errors.append(f"Opening_Balances: account {code} has Dr {debit / 100:.2f} Cr {credit / 100:.2f} but V4's opening entry "
-                                 f"posts only cash, bank, inventory, receivables, payables and equity account {equity}. "
+                                 f"posts only cash, bank, inventory, receivables, payables, GST accounts and equity account {equity}. "
                                  "Remove it from the sheet or record it as a normal transaction after the opening.")
 
 
@@ -417,18 +454,38 @@ def format_report(report: dict) -> list[str]:
     def rs(paise):
         return "-" if paise is None else f"{paise / 100:,.2f}"
     lines = []
+    gst = report.get("gst_opening")
+    if gst:
+        state = "UNRESOLVED" if gst.get("status") != "verified" else "VERIFIED"
+        comparison = "not compared" if not gst.get("compared") else "compared"
+        lines.append(f"  GST opening position: {state} ({comparison})")
     for r in report.get("accounts", []):
         state = "not compared" if r["ok"] is None else ("OK" if r["ok"] else "DIFFERENT")
         lines.append(f"  {r['account']:<5}{r['name']:<26} workbook Dr {rs(r['workbook_debit'])} Cr {rs(r['workbook_credit'])} | "
                      f"V4 opening Dr {rs(r['v4_debit'])} Cr {rs(r['v4_credit'])} | {state}")
     for p in report.get("problems", []):
         lines.append(f"  PROBLEM: {p}")
+    for warning in report.get("warnings", []):
+        lines.append(f"  WARNING: {warning}")
     current = (report.get("current_position") or {}).get("accounts", [])
     if current:
         lines.append("  Current ledger balances (information only, not compared with opening): " +
                      ", ".join(f"{a['account']} {rs(a['net'])}" for a in current))
-    lines.append("  Result: " + ("every figure ties" if report.get("ok") else "DIFFERENCES FOUND"))
+    if report.get("ok"):
+        result = "all compared figures tie" if report.get("complete", True) else "compared figures tie; GST opening unresolved, so not all figures were compared"
+    else:
+        result = "DIFFERENCES FOUND"
+    lines.append("  Result: " + result)
     return lines
+
+
+def reconciliation_exit_code(report: dict) -> int:
+    """0 means complete and matching, 3 means a mismatch, 4 means some figures were not compared."""
+    if not report.get("ok"):
+        return 3
+    if not report.get("complete", True):
+        return 4
+    return 0
 
 
 def summary(parsed: Parsed) -> str:
@@ -496,7 +553,7 @@ def main(argv=None, pin_reader=None) -> int:
                 print("STOPPED:", exc)
                 return 2
             print("\n".join(format_report(report)))
-            return 0 if report["ok"] else 3
+            return reconciliation_exit_code(report)
         try:
             run_import(client, parsed, args.as_of, args.equity_account)
         except ImportProblem as exc:

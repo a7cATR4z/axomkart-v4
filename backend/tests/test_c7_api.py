@@ -104,6 +104,26 @@ def test_import_endpoint_refuses_a_second_import(env):
     assert snapshot(path) == before
 
 
+def test_migration_import_requires_owner_or_manager(env):
+    client, path = env
+    owner = make_owner(client)
+    cashier = client.seed_user("Cashier", "cashier")
+    before = snapshot(path)
+    with client.acting_as(cashier):
+        response = client.post("/api/migration/import", json=pack_payload(owner))
+    assert response.status_code == 403
+    assert snapshot(path) == before
+
+
+def test_active_manager_can_run_migration_import(env):
+    client, _path = env
+    make_owner(client)
+    manager = client.seed_user("Manager", "manager")
+    with client.acting_as(manager):
+        response = client.post("/api/migration/import", json=pack_payload(manager))
+    assert response.status_code == 201, response.text
+
+
 @pytest.mark.parametrize("change", [
     lambda b: b.update(cash=-1), lambda b: b.update(cash=1.5), lambda b: b.update(equity_account="3100"),
     lambda b: b.update(as_of="not-a-date"), lambda b: b.update(surprise=1),
@@ -112,6 +132,7 @@ def test_import_endpoint_refuses_a_second_import(env):
     lambda b: b["workbook"]["accounts"].append({"code": "1000", "debit": -1, "credit": 0}),
     lambda b: b["items"][0].update(cost_price=-5), lambda b: b["items"][0].update(gst_rate_bp=10001),
     lambda b: b["customers"][0].update(opening_balance="12"),
+    lambda b: b["workbook"]["accounts"].append({"code": "1201", "debit": 100_000_000_001, "credit": 0}),
 ])
 def test_malformed_import_body_is_422_and_writes_nothing(env, change):
     client, path = env
@@ -174,6 +195,14 @@ def test_post_report_compares_workbook_figures_after_the_import(env):
 def test_malformed_report_body_is_422(env, figures):
     client, _ = env
     assert client.post("/api/reconciliation/opening", json=figures).status_code == 422
+
+
+def test_reconciliation_api_rejects_gst_amount_above_c6_cap(env):
+    client, _path = env
+    body = {"equity_account": "3000", "accounts": [
+        {"code": "1201", "debit": 100_000_000_001, "credit": 0},
+    ]}
+    assert client.post("/api/reconciliation/opening", json=body).status_code == 422
 
 
 def test_report_and_import_routes_expose_only_the_intended_methods():
