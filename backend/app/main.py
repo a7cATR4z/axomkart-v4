@@ -18,6 +18,7 @@ from app.api.purchases import router as purchases_router
 from app.api.returns import router as returns_router
 from app.api.receivables import router as receivables_router
 from app.api.reconciliation import router as reconciliation_router
+from app.api.reports import router as reports_router
 from app.api.security import install_security, require_user
 from app.api.stock import router as stock_router
 from app.api.stock_adjustments import router as stock_adjustments_router
@@ -69,6 +70,7 @@ app.include_router(customer_receipts_router, dependencies=PROTECTED)
 app.include_router(receivables_router, dependencies=PROTECTED)
 app.include_router(migration_router, dependencies=PROTECTED)
 app.include_router(reconciliation_router, dependencies=PROTECTED)
+app.include_router(reports_router, dependencies=PROTECTED)
 
 frontend_dir = Path(__file__).resolve().parents[2] / "frontend"
 if frontend_dir.is_dir():
