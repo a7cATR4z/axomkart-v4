@@ -1,11 +1,14 @@
 from typing import Literal
 
 from fastapi import APIRouter, Depends
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from app.db.deps import get_db
 from app.api.security import Principal, require_user
-from app.services import purchase_returns
+from app.services import purchase_returns, purchasing
+from app.services.errors import ServiceError
+from app.services.return_note_render import render_return_note
 
 router = APIRouter(prefix="/api/purchase-returns", tags=["purchase-returns"])
 
@@ -39,3 +42,25 @@ def list_purchase_returns(purchase_id: int | None = None, supplier_id: int | Non
 @router.get("/{return_id}")
 def get_purchase_return(return_id: int, db=Depends(get_db)):
     return purchase_returns.get_return(db, return_id)
+
+
+@router.get("/{return_id}/debit-note", response_class=HTMLResponse)
+def print_debit_note(return_id: int, db=Depends(get_db)):
+    returned = purchase_returns.get_return(db, return_id)
+    if returned["status"] != "posted":
+        raise ServiceError(409, "Only a posted purchase return can be printed as a debit note")
+    original = purchasing.get_purchase(db, returned["purchase_id"])
+    supplier = db.one("SELECT code, name, phone, address FROM suppliers WHERE id = :id", {"id": returned["supplier_id"]})
+    purchase_lines = {int(line["id"]): line for line in original["lines"]}
+    lines = []
+    for line in returned["lines"]:
+        source = purchase_lines.get(int(line["purchase_line_id"]), {})
+        item = db.one("SELECT sku, name, unit FROM items WHERE id = :id", {"id": line["item_id"]})
+        product = (item["sku"] + " · " + item["name"]) if item else "Item"
+        lines.append({**line, "product": product, "hsn": source.get("hsn"), "unit": item.get("unit") if item else None})
+    return HTMLResponse(render_return_note(
+        note_type="debit", number=returned["return_no"], note_date=returned["return_at"], party_label="Supplier",
+        party_name=supplier["name"] if supplier else "Supplier",
+        party_details=[supplier.get("code"), supplier.get("phone"), supplier.get("address")] if supplier else [],
+        source_label="Original supplier bill", source_number=original["bill_no"], source_date=original["bill_date"],
+        settlement=returned["settlement_mode"], reason=returned["reason"], lines=lines, total=returned["total"]))

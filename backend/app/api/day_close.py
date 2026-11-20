@@ -35,6 +35,12 @@ def list_closes(business_date: str | None = Query(default=None, pattern=r"^\d{4}
     return day_close.list_closes(db, business_date, limit)
 
 
+@router.get("/preview")
+def preview_close(business_date: str = Query(pattern=r"^\d{4}-\d{2}-\d{2}$"),
+                  counted_cash: int | None = Query(default=None, ge=0, le=100_000_000_000), db=Depends(get_db)):
+    return day_close.preview_close(db, business_date, counted_cash)
+
+
 @router.get("/{close_id}")
 def get_close(close_id: int, db=Depends(get_db)):
     return day_close.get_close(db, close_id)

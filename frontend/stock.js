@@ -1,5 +1,77 @@
 /* Stock & expiry screen (C5). Uses the helpers and state defined in app.js: S, $, api, esc, money, qtext, parseQty, notice. */
 const ST = { expiry: [], key: null, busy: false };
+const STOCK_VIEWS = { pane: "onhand", stock: [], suppliers: [], customers: [], ready: false };
+
+function ensureStockViewers() {
+  if (STOCK_VIEWS.ready) return;
+  const view = $("#stock-view"), operations = view.querySelector(".master-layout");
+  if (!operations) return;
+  const tabs = document.createElement("div"); tabs.className = "master-tabs stock-view-tabs"; tabs.setAttribute("role", "tablist");
+  tabs.innerHTML = '<button type="button" class="master-tab" data-stock-pane="onhand" role="tab">Stock on hand</button><button type="button" class="master-tab" data-stock-pane="suppliers" role="tab">Supplier balances</button><button type="button" class="master-tab" data-stock-pane="customers" role="tab">Customer balances</button><button type="button" class="master-tab" data-stock-pane="expiry" role="tab">Expiry and adjustments</button>';
+  const panels = document.createElement("div"); panels.id = "stock-viewers";
+  panels.innerHTML = '<section class="stock-view-panel" data-stock-content="onhand"><div class="stats"><article><span>Inventory value</span><b id="stock-value-total">₹0.00</b><small>Current stock valuation</small></article><article><span>Items in stock</span><b id="stock-items-count">0</b><small>Products with positive quantity</small></article><article><span>At or below reorder level</span><b id="stock-reorder-count">0</b><small>Active products to replenish</small></article></div><section class="panel"><div class="panel-head"><div><h2>Stock on hand</h2><p>Read-only quantities and values from posted stock movements.</p></div><span id="stock-row-count" class="pill">0 records</span></div><label class="search">⌕ <input id="stock-search" placeholder="Search product or SKU"></label><div class="table-wrap"><table class="master-table"><thead><tr><th>PRODUCT / SKU</th><th>STATUS</th><th>UNIT</th><th class="amount">ON HAND</th><th class="amount">REORDER AT</th><th class="amount">AVG COST / UNIT</th><th class="amount">STOCK VALUE</th></tr></thead><tbody id="stock-onhand-rows"></tbody></table></div></section></section>' +
+    '<section class="stock-view-panel" data-stock-content="suppliers" hidden><div class="stats"><article><span>Payable to suppliers</span><b id="supplier-owed-total">₹0.00</b><small>Positive supplier balances</small></article><article><span>Supplier advances</span><b id="supplier-advance-total">₹0.00</b><small>Negative supplier balances</small></article></div><section class="panel"><div class="panel-head"><div><h2>Supplier balances</h2><p>Positive means the store owes the supplier; negative means an advance.</p></div><span id="supplier-row-count" class="pill">0 records</span></div><label class="search">⌕ <input id="supplier-balance-search" placeholder="Search supplier or code"></label><div class="table-wrap"><table class="master-table"><thead><tr><th>SUPPLIER</th><th class="amount">BALANCE</th><th>MEANING</th></tr></thead><tbody id="supplier-balance-rows"></tbody></table></div></section></section>' +
+    '<section class="stock-view-panel" data-stock-content="customers" hidden><div class="stats"><article><span>Customer receivables</span><b id="customer-receivable-total">₹0.00</b><small>Positive customer balances</small></article><article><span>On-account receipts</span><b id="customer-onaccount-total">₹0.00</b><small>Receipts not allocated to a bill</small></article><article><span>Reconciliation differences</span><b id="customer-difference-count">0</b><small>Rows needing review</small></article></div><section class="panel"><div class="panel-head"><div><h2>Customer balances</h2><p>Read-only balances, on-account receipts and ledger check.</p></div><span id="customer-row-count" class="pill">0 records</span></div><label class="search">⌕ <input id="customer-balance-search" placeholder="Search customer or code"></label><div class="table-wrap"><table class="master-table"><thead><tr><th>CUSTOMER</th><th class="amount">BALANCE DUE</th><th class="amount">ON ACCOUNT</th><th>LEDGER CHECK</th></tr></thead><tbody id="customer-balance-rows"></tbody></table></div></section></section>';
+  view.insertBefore(tabs, operations); view.insertBefore(panels, operations);
+  STOCK_VIEWS.ready = true; setStockPane("onhand");
+}
+
+function setStockPane(pane) {
+  STOCK_VIEWS.pane = pane;
+  document.querySelectorAll("[data-stock-pane]").forEach(b => { const active = b.dataset.stockPane === pane; b.classList.toggle("active", active); b.setAttribute("aria-selected", active ? "true" : "false"); });
+  document.querySelectorAll("[data-stock-content]").forEach(p => { p.hidden = p.dataset.stockContent !== pane; });
+  const operations = Array.from($("#stock-view").children).filter(p => p.classList.contains("master-layout") || p.classList.contains("recent"));
+  operations.forEach(p => { const hide = pane !== "expiry"; p.hidden = hide; p.classList.toggle("stock-operations-hidden", hide); });
+}
+
+function renderStockOnhand() {
+  const q = $("#stock-search").value.trim().toLowerCase();
+  const rows = STOCK_VIEWS.stock.filter(x => (x.name + " " + x.sku).toLowerCase().includes(q));
+  const positive = STOCK_VIEWS.stock.filter(x => Number(x.qty_milli) > 0);
+  const reorder = STOCK_VIEWS.stock.filter(x => Number(x.active) && Number(x.reorder_level_milli) > 0 && Number(x.qty_milli) <= Number(x.reorder_level_milli));
+  $("#stock-value-total").textContent = money(STOCK_VIEWS.stock.reduce((n, x) => n + Number(x.value_paise || 0), 0));
+  $("#stock-items-count").textContent = String(positive.length); $("#stock-reorder-count").textContent = String(reorder.length);
+  $("#stock-row-count").textContent = rows.length + " records";
+  $("#stock-onhand-rows").innerHTML = rows.length ? rows.map(x => {
+    const low = Number(x.active) && Number(x.reorder_level_milli) > 0 && Number(x.qty_milli) <= Number(x.reorder_level_milli);
+    return "<tr><td>" + esc(x.name) + '<div class="mini">' + esc(x.sku) + "</div></td><td><span class=\"badge" + (x.active ? "" : " bad") + "\">" + (x.active ? "Active" : "Inactive") +
+      "</span></td><td>" + esc(x.unit) + '</td><td class="amount">' + qtext(x.qty_milli) + (low ? ' <span class="badge soon">Reorder</span>' : "") + '</td><td class="amount">' + (Number(x.reorder_level_milli) ? qtext(x.reorder_level_milli) : "—") +
+      '</td><td class="amount">' + (x.avg_cost_paise_per_unit == null ? "—" : money(x.avg_cost_paise_per_unit)) + '</td><td class="amount">' + money(x.value_paise) + "</td></tr>";
+  }).join("") : '<tr><td colspan="7" class="empty">No stock records match that search.</td></tr>';
+}
+
+function renderSupplierBalances() {
+  const q = $("#supplier-balance-search").value.trim().toLowerCase();
+  const rows = STOCK_VIEWS.suppliers.filter(x => (x.name + " " + x.code).toLowerCase().includes(q));
+  const owed = STOCK_VIEWS.suppliers.reduce((n, x) => n + Math.max(Number(x.balance || 0), 0), 0);
+  const advances = STOCK_VIEWS.suppliers.reduce((n, x) => n + Math.max(-Number(x.balance || 0), 0), 0);
+  $("#supplier-owed-total").textContent = money(owed); $("#supplier-advance-total").textContent = money(advances); $("#supplier-row-count").textContent = rows.length + " records";
+  $("#supplier-balance-rows").innerHTML = rows.length ? rows.map(x => '<tr><td>' + esc(x.name) + '<div class="mini">' + esc(x.code) + '</div></td><td class="amount">' + money(x.balance) +
+    '</td><td>' + (Number(x.balance) > 0 ? "We owe supplier" : Number(x.balance) < 0 ? "Supplier advance" : "Settled") + "</td></tr>").join("") : '<tr><td colspan="3" class="empty">No supplier balances match that search.</td></tr>';
+}
+
+function renderCustomerBalances() {
+  const q = $("#customer-balance-search").value.trim().toLowerCase();
+  const rows = STOCK_VIEWS.customers.filter(x => (x.name + " " + x.code).toLowerCase().includes(q));
+  const receivable = STOCK_VIEWS.customers.reduce((n, x) => n + Math.max(Number(x.balance || 0), 0), 0);
+  const onAccount = STOCK_VIEWS.customers.reduce((n, x) => n + Number(x.on_account || 0), 0);
+  const differences = STOCK_VIEWS.customers.filter(x => !x.ok || Number(x.difference || 0) !== 0).length;
+  $("#customer-receivable-total").textContent = money(receivable); $("#customer-onaccount-total").textContent = money(onAccount);
+  $("#customer-difference-count").textContent = String(differences); $("#customer-row-count").textContent = rows.length + " records";
+  $("#customer-balance-rows").innerHTML = rows.length ? rows.map(x =>
+    '<tr><td>' + esc(x.name) + '<div class="mini">' + esc(x.code) + '</div></td><td class="amount">' + money(x.balance) +
+    '</td><td class="amount">' + money(x.on_account) + '</td><td>' + (x.ok && Number(x.difference || 0) === 0 ? '<span class="badge">OK</span>' : '<span class="badge bad">Review · ' + money(x.difference) + '</span>') + "</td></tr>"
+  ).join("") : '<tr><td colspan="4" class="empty">No customer balances match that search.</td></tr>';
+}
+
+async function loadStockBalances() {
+  ensureStockViewers();
+  try {
+    const d = await Promise.all([api("/api/stock"), api("/api/payables/balances"), api("/api/receivables/balances")]);
+    STOCK_VIEWS.stock = d[0]; STOCK_VIEWS.suppliers = d[1]; STOCK_VIEWS.customers = d[2];
+    renderStockOnhand(); renderSupplierBalances(); renderCustomerBalances();
+  } catch (e) { notice("Could not load stock and balance viewers: " + e.message); }
+}
 
 function newKey() {
   if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
@@ -54,13 +126,14 @@ async function loadAdjustBatches(itemId, chosen) {
 }
 
 async function loadStockView() {
+  ensureStockViewers();
   fillAdjustForm();
-  try {
-    const d = await Promise.all([api("/api/batches/expiry?days=" + $("#expiry-days").value), api("/api/stock-adjustments?limit=10")]);
-    ST.expiry = d[0];
-    renderExpiry();
-    renderRecent(d[1]);
-  } catch (e) { notice("Could not load stock and expiry: " + e.message); }
+  await Promise.all([loadStockBalances(), (async function () {
+    try {
+      const d = await Promise.all([api("/api/batches/expiry?days=" + $("#expiry-days").value), api("/api/stock-adjustments?limit=10")]);
+      ST.expiry = d[0]; renderExpiry(); renderRecent(d[1]);
+    } catch (e) { notice("Could not load stock and expiry: " + e.message); }
+  })()]);
 }
 window.loadStockView = loadStockView;
 
@@ -114,6 +187,8 @@ document.addEventListener("change", e => {
 document.addEventListener("input", e => { if (e.target.closest && e.target.closest("#adjust-form")) ST.key = null; });
 
 document.addEventListener("click", async e => {
+  const pane = e.target.closest("[data-stock-pane]");
+  if (pane) { setStockPane(pane.dataset.stockPane); return; }
   const w = e.target.closest("[data-writeoff]");
   if (!w) return;
   const r = ST.expiry[Number(w.dataset.writeoff)];
@@ -131,3 +206,8 @@ document.addEventListener("click", async e => {
 });
 
 document.addEventListener("submit", e => { if (e.target.id === "adjust-form") postAdjustment(e); });
+document.addEventListener("input", e => {
+  if (e.target.id === "stock-search") renderStockOnhand();
+  if (e.target.id === "supplier-balance-search") renderSupplierBalances();
+  if (e.target.id === "customer-balance-search") renderCustomerBalances();
+});

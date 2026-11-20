@@ -624,14 +624,18 @@ def test_posted_return_cannot_be_updated_or_deleted_through_the_api(env):
     assert snapshot(db) == before
 
 
-def test_only_create_and_read_routes_exist_for_purchase_returns(env):
+def test_create_read_and_print_routes_exist_for_purchase_returns(env):
     from app.main import app
     methods = {}
     for route in app.routes:
         path = getattr(route, "path", "")
         if path.startswith("/api/purchase-returns"):
             methods.setdefault(path, set()).update(set(route.methods) - {"HEAD"})    # one path can have several routes
-    assert methods == {"/api/purchase-returns": {"GET", "POST"}, "/api/purchase-returns/{return_id}": {"GET"}}
+    assert methods == {
+        "/api/purchase-returns": {"GET", "POST"},
+        "/api/purchase-returns/{return_id}": {"GET"},
+        "/api/purchase-returns/{return_id}/debit-note": {"GET"},
+    }
 
 
 def test_route_validation_for_ids_and_filters(env):

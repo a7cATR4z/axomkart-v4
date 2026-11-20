@@ -1,11 +1,13 @@
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Query
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
 from app.db.deps import get_db
 from app.api.security import Principal, check_approver, require_user
-from app.services import billing
+from app.services import billing, receipt_render
+from app.services.errors import ServiceError
 
 router = APIRouter(prefix="/api/bills", tags=["bills"])
 
@@ -62,3 +64,14 @@ def list_bills(customer_id: int | None = None, limit: int = Query(50, ge=1, le=5
 @router.get("/{bill_id}")
 def get_bill(bill_id: int, db=Depends(get_db)):
     return billing.get_bill(db, bill_id)
+
+
+@router.get("/{bill_id}/print", response_class=HTMLResponse)
+def print_bill(bill_id: int, format: Literal["80mm", "a5"] = "80mm", db=Depends(get_db)):
+    try:
+        bill = billing.get_bill(db, bill_id)
+        return HTMLResponse(receipt_render.render_posted_bill(bill, format))
+    except ServiceError as exc:
+        if exc.status_code in (404, 409):
+            return HTMLResponse(receipt_render.render_print_error(exc.detail), status_code=exc.status_code)
+        raise

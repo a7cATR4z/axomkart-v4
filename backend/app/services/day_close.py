@@ -52,6 +52,25 @@ def list_closes(db, business_date: str | None, limit: int) -> list[dict]:
     return [_document(db, r) for r in db.all(sql + " ORDER BY id DESC LIMIT :limit", params)]
 
 
+def preview_close(db, business_date: str, counted_cash: int | None) -> dict:
+    """Read-only values used by the close screen; the POST recalculates everything under its write lock."""
+    support.real_date(business_date, "business_date")
+    if business_date > support.today_ist():
+        raise ServiceError(400, "A day cannot be closed before it has started")
+    support.require_open_period(db, business_date)
+    if db.one("SELECT 1 AS x FROM day_close WHERE business_date > :d LIMIT 1", {"d": business_date}):
+        raise ServiceError(409, "A later date is already closed; an earlier date cannot be closed after it")
+    opening = support.ledger_net(db, "1000", before=business_date)
+    expected = support.ledger_net(db, "1000", upto=business_date)
+    close_no = db.one("SELECT COALESCE(MAX(close_no), 0) + 1 AS n FROM day_close WHERE business_date = :d",
+                      {"d": business_date})["n"]
+    threshold = _threshold(db)
+    variance = counted_cash - expected if counted_cash is not None else None
+    return {"business_date": business_date, "close_no": close_no, "opening_cash": opening, "expected_cash": expected,
+            "counted_cash": counted_cash, "variance": variance, "approval_threshold": threshold,
+            "approval_required": close_no > 1 or (variance is not None and abs(variance) > threshold)}
+
+
 def close_day(db, body: dict, idempotency_key: str | None) -> tuple[dict, bool]:
     """Returns (document, replayed)."""
     key = support.require_key(idempotency_key)

@@ -7,6 +7,8 @@ customer receipts and allocation. The database contract remains the frozen `sche
 - Python 3.13 (3.15 has no PyYAML wheel on Windows yet)
 - Windows PowerShell (commands below) or a compatible shell
 
+For a separate synthetic-data test installation, see [`TEST_BUILD_INSTALL.md`](TEST_BUILD_INSTALL.md). This is a source setup guide, not an MSI/EXE installer.
+
 ## Setup (Windows PowerShell)
 ```powershell
 cd axomkartv4
@@ -34,6 +36,12 @@ The default database file is `backend/data/axomkart.db`. To override it in Power
 python -m pytest -q backend/tests -s
 ```
 The frozen schema contract test runs the supplied `test_schema.py` against a fresh temporary SQLite database and requires the exact result `173 passed, 0 failed`. A separate migration test compares all non-Alembic SQLite schema objects produced by the baseline migration against direct application of the frozen `schema.sql`. The standalone `test_schema.py` is deliberately excluded from pytest collection because it is run by the contract test as a script.
+
+## Read-only reports (prompt-pack M4)
+- `GET /api/stock` exposes item quantity and weighted-average value from the stock valuation view.
+- `GET /api/receivables/balances` and `GET /api/payables/balances` expose customer and supplier balances from their schema views.
+- `GET /api/reports/trial-balance` exposes every account's posted debit, credit and net from the `trial_balance` view, ordered by account code.
+- All four routes require a logged-in user and do not write business records. The trial-balance route is read-only SQL over the frozen view; it adds no accounting calculations. These are operational reports, not GST filing reports.
 
 ## Verify installed versions (new_pc audit)
 ```powershell
@@ -158,6 +166,8 @@ Status: implemented; full suite passed (213 passed, 0 failed) and schema guard p
 Start the API with the command above and open http://127.0.0.1:8000/. The browser screen supports product search, bill preview and confirmation, cash/UPI/card/credit/other payments, customer receipts, optional allocation to one open bill, and customer balance readouts. Since M3 the screen opens with a login (pick your name, type your 6-digit PIN), shows who is logged in, has a Log out button, and records every sale, receipt and stock adjustment against the logged-in user; the cashier is no longer chosen on the screen. Use it only on the shop computer, on 127.0.0.1.
 The Data setup screen adds and deactivates products, customers and suppliers. Pack items require a base item and pack quantity; changing a pack size uses a new SKU.
 
+**Sales receipts and return notes (prompt-pack M6):** after a sale is saved, the screen offers an 80 mm print slip and an A5 print copy. Receipts use saved bill values; the browser does no tax or total calculation. A voided bill is refused. Full and partial returns are labelled distinctly. Credit and debit notes render from saved return records. All are operational copies, not GST tax invoices. The sales-receipt endpoint received an independent PASS re-audit; the independent audit note does not confirm coverage of the later credit/debit note routes. Owner-provided samples showed the note layouts. Till-PC checks on 2026-11-19 confirmed A5 printing on a Canon MF3010, partial-return reprint, and readable void-print refusal. The 80 mm printer remains untested. See the candidate manifest for audit status and the current verification gate.
+
 The setup forms now match the everyday Product_Master, Customers and Suppliers fields. Customer IDs are generated as C001-style codes and supplier IDs as SUP001-style codes when left blank; caller-supplied codes remain supported for workbook imports. Product SKUs are suggested from the product name, checked against existing SKUs, and remain editable. Opening stock and opening receivable/payable balances belong to the initial opening/import workflow. The UI supports deactivation but not reactivation yet.
 
 
@@ -166,6 +176,8 @@ The setup forms now match the everyday Product_Master, Customers and Suppliers f
 - Module 8: cashier and receipts UI, introduced at commit 8e8f5d4; it has no release tag.
 - Module 9: workbook-aligned item, customer and supplier setup UI/API, tagged `module-9` at 602f56f after independent review.
 - Module 9.1: draft purchase discard, post/discard race protection, and stronger concurrency coverage; follow-up release tag.
+- Prompt-pack M4 operational reports: an authenticated trial-balance endpoint over the frozen view; Claude audit PASS, with its hard-coded expected-balance assertion added and focused tests rerun.
+- Combined test candidate (2026-11-20): includes sales receipts and return notes, company profile, day-close screen, appearance controls, and stock/purchases UI. The owner-reported Windows suite is 956 passed, 1 skipped, 1 warning (228.91s) on the working folder; it has not yet been reproduced from a clean clone of the candidate commit. No tag is approved until the planned independent audits and clean-clone verification pass. See `docs/TEST_CANDIDATE_MANIFEST_2026-11-20.md`.
 - Purchase returns (prompt-pack C3): backend only, no UI; accounting rules accepted by the owner 2026-11-10; 213 tests and 173 schema checks passed; tagged `c3-purchase-returns`.
 - C5 stock adjustments, wastage, batches and expiry: backend and Stock & expiry UI; 269 tests and 173 schema checks passed; tagged `c5-stock-adjustments`.
 - C6 daily close, period lock, GST set-off/payment, year close and cash movements: backend only; 353 tests and 173 schema checks passed; tagged `c6-accounting-close`.

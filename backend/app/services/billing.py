@@ -29,15 +29,17 @@ def get_bill(db, bill_id: int) -> dict:
     header = db.one(f"SELECT {HEADER_COLUMNS} FROM bills WHERE id = :id", {"id": bill_id})
     if header is None:
         raise ServiceError(404, "Bill not found")
+    header["voided"] = db.one("SELECT 1 AS found FROM bill_voids WHERE bill_id = :id", {"id": bill_id}) is not None
     returned_qty = (
         "COALESCE((SELECT SUM(srl.qty_milli) FROM sales_return_lines srl "
         "JOIN sales_returns sr ON sr.id=srl.return_id AND sr.status='posted' "
         "WHERE srl.bill_line_id=bl.id),0)"
     )
+    qualified_line_columns = ", ".join(f"bl.{column.strip()}" for column in LINE_COLUMNS.split(","))
     header["lines"] = db.all(
-        f"SELECT {LINE_COLUMNS}, {returned_qty} AS returned_qty_milli, "
+        f"SELECT {qualified_line_columns}, i.unit AS unit, {returned_qty} AS returned_qty_milli, "
         f"bl.qty_milli - {returned_qty} AS returnable_qty_milli "
-        "FROM bill_lines bl WHERE bl.bill_id = :id ORDER BY bl.line_no",
+        "FROM bill_lines bl LEFT JOIN items i ON i.id = bl.item_id WHERE bl.bill_id = :id ORDER BY bl.line_no",
         {"id": bill_id},
     )
     header["payments"] = db.all(
@@ -49,7 +51,12 @@ def get_bill(db, bill_id: int) -> dict:
 
 
 def list_bills(db, customer_id: int | None, limit: int) -> list[dict]:
-    sql, params = f"SELECT {HEADER_COLUMNS} FROM bills", {"limit": limit}
+    sql, params = (f"SELECT {HEADER_COLUMNS}, EXISTS(SELECT 1 FROM bill_voids v WHERE v.bill_id = bills.id) AS voided "
+                   ", COALESCE((SELECT SUM(srl.qty_milli) FROM sales_return_lines srl "
+                   "JOIN sales_returns sr ON sr.id = srl.return_id AND sr.status = 'posted' "
+                   "JOIN bill_lines bl ON bl.id = srl.bill_line_id WHERE bl.bill_id = bills.id), 0) AS returned_qty_milli "
+                   ", COALESCE((SELECT SUM(bl.qty_milli) FROM bill_lines bl WHERE bl.bill_id = bills.id), 0) AS sold_qty_milli "
+                   "FROM bills"), {"limit": limit}
     if customer_id is not None:
         sql += " WHERE customer_id = :c"
         params["c"] = customer_id
