@@ -221,6 +221,19 @@ def test_refund_modes_and_credit_adjust(env):
     assert_books_ok(client, db)
 
 
+def test_credit_adjust_on_cash_paid_customer_bill_is_reported_as_customer_advance(env):
+    client, db = env
+    buy(client, 3, 2000, 18900, "STORE-CREDIT")
+    bill = sale(client, [{"item_id": 3, "qty_milli": 2000}],
+                [{"mode": "cash", "amount": 44000}], customer_id=1).json()
+    assert q(db, "SELECT balance FROM customer_balance WHERE customer_id=1") == [(0,)]
+    returned = ret(client, bill, {1: 1000}, mode="credit_adjust")
+    assert returned.status_code == 201, returned.text
+    balance = client.get("/api/receivables/balances/1").json()
+    assert (balance["balance"], balance["ledger_balance"], balance["difference"], balance["ok"]) == (-22000, -22000, 0, True)
+    assert_books_ok(client, db)
+
+
 # ---------- approvals and people ----------
 def test_approval_and_staff_rules(env):
     client, db = env

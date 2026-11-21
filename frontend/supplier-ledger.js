@@ -18,10 +18,7 @@
     n.className = "master-notice" + (ok ? " success" : ""); n.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
   function parseMoney(value) {
-    const s = String(value || "").trim().replace(/[₹,\s]/g, "");
-    if (!/^\d+(?:\.\d{0,2})?$/.test(s)) return null;
-    const a = s.split("."), n = Number(a[0]) * 100 + Number(((a[1] || "") + "00").slice(0, 2));
-    return Number.isSafeInteger(n) ? n : null;
+    return window.AxomKartMoney.parse(value);
   }
   function parseQty(value) {
     const s = String(value || "").trim(); if (!/^\d+(?:\.\d{0,3})?$/.test(s)) return null;

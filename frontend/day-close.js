@@ -6,12 +6,7 @@
   const esc = (v) => String(v == null ? "" : v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
   const money = (n) => new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" }).format((Number(n) || 0) / 100);
   const today = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
-  function parseMoney(v) {
-    const s = String(v || "").trim().replace(/[₹,\s]/g, "");
-    if (!/^\d+(?:\.\d{0,2})?$/.test(s)) return null;
-    const a = s.split("."), n = Number(a[0]) * 100 + Number(((a[1] || "") + "00").slice(0, 2));
-    return Number.isSafeInteger(n) && n <= 100_000_000_000 ? n : null;
-  }
+  const parseMoney = (v) => window.AxomKartMoney.parse(v);
   async function api(path, options) {
     const init = Object.assign({}, options || {}); init.headers = Object.assign({ "Content-Type": "application/json" }, init.headers || {});
     const r = await window.fetch(path, init);

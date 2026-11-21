@@ -14,6 +14,7 @@ This is one combined candidate baseline so the test result applies to the comple
 | --- | --- |
 | Sales receipts | Independently re-audited **PASS**. Owner confirmed A5 print, partial-return reprint, and void-print refusal. The 80 mm printer remains untested. |
 | Credit/debit note routes | Owner supplied operational note samples. The receipt audit note does not establish that the later note endpoints/renderers were included in its audit scope; that coverage remains to be confirmed. These are operational copies, not GST tax documents. |
+| Sales-return settlement and supplier-payment retry limits | Store credit on a cash-paid customer bill is allowed and creates a customer advance. Supplier payment creation and allocations have no idempotency key; duplicate-posting risk is documented and awaits the owner's decision. |
 | Company profile | Independent **PASS after FIX** cycle. The owner-reported 956-test Windows run includes the two regression tests; exact-commit verification is pending. |
 | Day close | Included and covered by the owner-reported suite and manual screen use; **independent audit pending**. |
 | Stock and purchases UI | Included and covered by the owner-reported suite and owner walkthroughs; **independent audit pending**. |

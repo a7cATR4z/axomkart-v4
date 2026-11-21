@@ -29,7 +29,7 @@ def env(tmp_path):
     con.executescript((ROOT / "schema.sql").read_text(encoding="utf-8"))
     con.executescript(
         """
-        INSERT INTO users(id,name,role) VALUES (1,'Owner','owner'),(2,'Cashier','cashier');
+        INSERT INTO users(id,name,role) VALUES (1,'Owner','owner'),(2,'Cashier','cashier'),(4,'Viewer','viewer');
         INSERT INTO users(id,name,role,active) VALUES (3,'Gone','cashier',0);
         INSERT INTO suppliers(id,code,name,state_code,credit_days) VALUES (1,'SUP001','Distributor','18',15);
         INSERT INTO suppliers(id,code,name,active) VALUES (2,'SUP002','Old Supplier',0);
@@ -76,6 +76,10 @@ def post_purchase(client, **over):
     posted = client.post(f"/api/purchases/{pid}/post", json={"user_id": 1})
     assert posted.status_code == 200, posted.text
     return posted.json()
+
+
+def supplier_payment(client, body):
+    return client.post("/api/supplier-payments", json=body)
 
 
 # ---------- money maths ----------
@@ -332,7 +336,7 @@ def test_stock_list_and_not_found(client):
 # ---------- supplier payments ----------
 def test_payment_with_allocation_and_balances(client):
     posted = post_purchase(client)
-    r = client.post("/api/supplier-payments", json={
+    r = supplier_payment(client, {
         "supplier_id": 1, "amount": 100000, "mode": "upi", "cashier_id": 2, "paid_at": "2026-11-10T10:00:00",
         "allocations": [{"purchase_id": posted["id"], "amount": 60000}]})
     assert r.status_code == 201, r.text
@@ -347,11 +351,47 @@ def test_payment_with_allocation_and_balances(client):
 
 
 def test_payment_numbers_increase(client):
-    a = client.post("/api/supplier-payments", json={"supplier_id": 1, "amount": 100, "mode": "cash", "cashier_id": 2}).json()
-    b = client.post("/api/supplier-payments", json={"supplier_id": 1, "amount": 100, "mode": "cash", "cashier_id": 2}).json()
+    a = supplier_payment(client, {"supplier_id": 1, "amount": 100, "mode": "upi"}).json()
+    b = supplier_payment(client, {"supplier_id": 1, "amount": 100, "mode": "upi"}).json()
     assert (a["payment_no"], b["payment_no"]) == ("SP-1", "SP-2")
     assert client.get("/api/payables/balances/1").json()["balance"] == -200  # paid on account
     assert len(client.get("/api/supplier-payments?supplier_id=1").json()) == 2
+
+
+def test_viewers_cannot_create_supplier_payments_or_allocations(client):
+    viewer = 4
+    paid_purchase = post_purchase(client)
+    payment = supplier_payment(client, {"supplier_id": 1, "amount": 1000, "mode": "upi"}).json()
+    with client.acting_as(viewer):
+        create = supplier_payment(client, {"supplier_id": 1, "amount": 100, "mode": "upi"})
+        allocation = client.post(f"/api/supplier-payments/{payment['id']}/allocations",
+                                 json={"purchase_id": paid_purchase["id"], "amount": 100})
+    assert create.status_code == 403
+    assert allocation.status_code == 403
+    assert len(client.get("/api/supplier-payments?supplier_id=1").json()) == 1
+
+
+def test_cash_supplier_payment_cannot_overdraw_ledger_and_success_uses_opening_cash(client):
+    body = {"supplier_id": 1, "amount": 10001, "mode": "cash"}
+    refused = supplier_payment(client, body)
+    assert refused.status_code == 400 and "Not enough cash" in refused.json()["detail"]
+    assert client.get("/api/supplier-payments?supplier_id=1").json() == []
+    opening = client.post("/api/opening", json={"as_of": "2026-11-01", "cash": 10000})
+    assert opening.status_code == 201, opening.text
+    accepted = supplier_payment(client, {**body, "amount": 10000})
+    assert accepted.status_code == 201, accepted.text
+    assert accepted.json()["payment_no"] == "SP-1"
+    cash = next(row for row in client.get("/api/reports/trial-balance").json() if row["code"] == "1000")
+    assert cash["net"] == 0
+
+
+def test_supplier_payment_rejects_a_future_paid_at_without_consuming_a_number(client):
+    response = supplier_payment(client, {"supplier_id": 1, "amount": 100, "mode": "upi",
+                                         "paid_at": "2099-01-01T00:00:00"})
+    assert response.status_code == 400 and "future" in response.json()["detail"].lower()
+    assert client.get("/api/supplier-payments?supplier_id=1").json() == []
+    accepted = supplier_payment(client, {"supplier_id": 1, "amount": 100, "mode": "upi"})
+    assert accepted.status_code == 201 and accepted.json()["payment_no"] == "SP-1"
 
 
 def test_allocate_later_and_allocation_rules(client):
@@ -359,8 +399,8 @@ def test_allocate_later_and_allocation_rules(client):
     second = post_purchase(client, bill_no="B2", bill_date="2026-11-02")
     cash = post_purchase(client, bill_no="B3", payment_mode="cash")
     draft_id = client.post("/api/purchases", json=purchase(bill_no="B4")).json()["id"]
-    pay = client.post("/api/supplier-payments", json={
-        "supplier_id": 1, "amount": 100000, "mode": "cash", "cashier_id": 2,
+    pay = supplier_payment(client, {
+        "supplier_id": 1, "amount": 100000, "mode": "upi",
         "allocations": [{"purchase_id": first["id"], "amount": 60000}]}).json()
     url = f"/api/supplier-payments/{pay['id']}/allocations"
 
@@ -374,7 +414,7 @@ def test_allocate_later_and_allocation_rules(client):
     done = alloc(second["id"], 40000)
     assert done.status_code == 201 and done.json()["unallocated"] == 0
     assert alloc(second["id"], 1).status_code == 400              # the payment is now fully allocated
-    over = client.post("/api/supplier-payments", json={"supplier_id": 1, "amount": 999999, "mode": "cash", "cashier_id": 2}).json()
+    over = supplier_payment(client, {"supplier_id": 1, "amount": 999999, "mode": "upi"}).json()
     r = client.post(f"/api/supplier-payments/{over['id']}/allocations",
                     json={"purchase_id": first["id"], "amount": 45001, "user_id": 2})
     assert r.status_code == 400 and "still owed" in r.json()["detail"]
@@ -385,8 +425,8 @@ def test_payment_validation_and_not_found(client):
     assert client.post("/api/supplier-payments", json={**base, "amount": 0}).status_code == 422
     assert client.post("/api/supplier-payments", json={**base, "amount": 1.5}).status_code == 422
     assert client.post("/api/supplier-payments", json={**base, "mode": "credit"}).status_code == 422
-    assert client.post("/api/supplier-payments", json={**base, "supplier_id": 99}).status_code == 400
-    assert client.post("/api/supplier-payments", json={**base, "cashier_id": 3}).status_code == 401   # inactive: cannot log in
+    assert supplier_payment(client, {**base, "supplier_id": 99}).status_code == 400
+    assert supplier_payment(client, {**base, "cashier_id": 3}).status_code == 401   # inactive: cannot log in
     assert client.get("/api/supplier-payments/99").status_code == 404
     assert client.post("/api/supplier-payments/99/allocations",
                        json={"purchase_id": 1, "amount": 1, "user_id": 2}).status_code == 404
@@ -398,9 +438,7 @@ def test_inactive_supplier_with_opening_payable_can_still_be_paid(client):
     assert changed.status_code == 200, changed.text
     opening = client.post("/api/opening", json={"as_of":"2026-11-01","user_id":1,"cash":1})
     assert opening.status_code == 201, opening.text
-    payment = client.post("/api/supplier-payments", json={
-        "supplier_id":2,"amount":1000,"mode":"cash","cashier_id":2
-    })
+    payment = supplier_payment(client, {"supplier_id": 2, "amount": 1000, "mode": "upi"})
     assert payment.status_code == 201, payment.text
     assert client.get("/api/payables/balances/2").json()["balance"] == 9000
 

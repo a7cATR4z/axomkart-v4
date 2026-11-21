@@ -1,4 +1,7 @@
 """Supplier payments: one payment, one journal entry, optional allocation to credit purchases."""
+from datetime import datetime
+
+from app.services import c6_support as support
 from app.services.errors import ServiceError
 from app.services.ledger import MODE_ACCOUNT, atomic, next_document_no, now_ist, post_journal, require_active_user
 
@@ -37,13 +40,31 @@ def _insert_allocation(db, payment_id: int, purchase_id: int, amount: int, user_
     )
 
 
+def _check_payment_user(db, user_id: int) -> None:
+    require_active_user(db, user_id, "Cashier")
+    role = db.one("SELECT role FROM users WHERE id = :id", {"id": user_id})["role"]
+    if role == "viewer":
+        raise ServiceError(403, "A viewer cannot record supplier payments")
+
+
 def create_payment(db, body: dict) -> dict:
     supplier = db.one("SELECT id FROM suppliers WHERE id = :id", {"id": body["supplier_id"]})
     if supplier is None:
         raise ServiceError(400, "Supplier not found")
-    require_active_user(db, body["cashier_id"], "Cashier")
     paid_at = body.get("paid_at") or now_ist()
-    with atomic(db):
+    try:
+        payment_datetime = datetime.fromisoformat(paid_at)
+        current_datetime = datetime.strptime(now_ist(), "%Y-%m-%d %H:%M:%S")
+    except (TypeError, ValueError):
+        raise ServiceError(422, "Payment date must be a valid local date and time") from None
+    if payment_datetime.tzinfo is not None:
+        raise ServiceError(422, "Payment date must use the shop's local time")
+    if payment_datetime > current_datetime:
+        raise ServiceError(400, "A supplier payment cannot be dated in the future")
+    with atomic(db, immediate=True):
+        _check_payment_user(db, body["cashier_id"])
+        if body["mode"] == "cash":
+            support.require_cash(db, body["amount"], paid_at[:10])
         payment_no = next_document_no(db, "SP", "SP-")
         payment_id = db.execute(
             "INSERT INTO supplier_payments(payment_no, paid_at, supplier_id, amount, mode, notes, cashier_id) "
@@ -72,7 +93,7 @@ def create_payment(db, body: dict) -> dict:
 
 def allocate(db, payment_id: int, purchase_id: int, amount: int, user_id: int) -> dict:
     get_payment(db, payment_id)  # 404 if missing
-    require_active_user(db, user_id, "User")
-    with atomic(db):
+    with atomic(db, immediate=True):
+        _check_payment_user(db, user_id)
         _insert_allocation(db, payment_id, purchase_id, amount, user_id, now_ist())
     return get_payment(db, payment_id)

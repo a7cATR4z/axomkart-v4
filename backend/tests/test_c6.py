@@ -345,6 +345,33 @@ def test_closing_the_same_date_again_needs_approval_and_starts_from_the_posted_r
     assert d["approval_status"] == "verified_by_login_or_pin"
 
 
+def test_sale_after_day_close_is_included_in_approved_repeat_close(env, clock, monkeypatch):
+    client, db = env
+    day = "2026-11-20"
+    clock(day, "11:00:00")
+    import app.services.billing as billing_service
+    monkeypatch.setattr(billing_service, "now_ist", lambda: f"{day} 11:30:00")
+    opened = client.post("/api/opening", json={
+        "as_of": "2026-11-19", "cash": 117000,
+        "lines": [{"item_id": 4, "qty_milli": 1000, "unit_cost": 2000}],
+    })
+    assert opened.status_code == 201, opened.text
+
+    first = close(client, 117000, day)
+    assert first.status_code == 201, first.text
+    sale = client.post("/api/bills", json={
+        "cashier_id": 2, "lines": [{"item_id": 4, "qty_milli": 1000}],
+        "payments": [{"mode": "cash", "amount": 2500}],
+    })
+    assert sale.status_code == 201, sale.text
+    assert q(db, "SELECT expected_cash, counted_cash FROM day_close WHERE business_date=? AND close_no=1", (day,)) == [
+        (117000, 117000)]
+
+    repeated = close(client, 119500, day, approver=4)
+    assert repeated.status_code == 201, repeated.text
+    assert (repeated.json()["close_no"], repeated.json()["expected_cash"], repeated.json()["variance"]) == (2, 119500, 0)
+
+
 def test_an_earlier_date_cannot_be_closed_after_a_later_one(env):
     client, db = env
     assert close(client, 0, ymd(-1)).status_code == 201

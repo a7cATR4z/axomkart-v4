@@ -80,6 +80,7 @@ V3.5.27 and V3.5.28 take one payment mode and one Amount Paid per bill; a Credit
 
 1. A sales return cannot exceed the quantity sold less earlier returns. Enforced by the database. The final partial return absorbs rounding remainder so returns reconcile to the original line. [doc]
 2. A return uses the original line's saved price and tax, never the current product master. [doc]
+2a. A return on a customer bill originally paid in cash may use `credit_adjust`; the resulting negative customer balance is a customer advance and must reconcile to the 1200 ledger. [owner decision, 2026-11-21]
 3. **A void is a posted return** that brings the bill's returned quantity back to its sold quantity, plus a row in `bill_voids` with who, approver, reason and amount. This matches V3.5.27, which posts `VD-<invoice>-n` returns and a Void_Log row. [code]
    - The database refuses a void whose return is open, belongs to another bill, has the wrong amount, has no reason, or does not cover the full bill.
    - [assumption] Voiding a bill that already had partial returns is allowed, as long as total returned equals total sold.

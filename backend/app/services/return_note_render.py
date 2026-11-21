@@ -1,4 +1,5 @@
 """Printable operational notes for returns that have already been posted."""
+import re
 
 from html import escape
 
@@ -68,6 +69,4 @@ footer{margin-top:18px;padding-top:9px;border-top:1px solid #bdc7d2;font-size:10
         "TAXABLE": _money(totals["taxable"]), "CGST": _money(totals["cgst"]),
         "SGST": _money(totals["sgst"]), "IGST": _money(totals["igst"]), "TOTAL": _money(total),
     }
-    for key, value in values.items():
-        template = template.replace("##" + key + "##", value)
-    return template
+    return re.sub(r"##([A-Z_]+)##", lambda match: values.get(match.group(1), match.group(0)), template)

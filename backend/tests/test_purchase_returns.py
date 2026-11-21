@@ -339,7 +339,7 @@ def test_credit_adjust_on_a_non_credit_purchase_is_refused_even_for_a_free_line(
 
 
 def _pay_in_full(client, purchase):
-    pay = client.post("/api/supplier-payments", json={"supplier_id": purchase["supplier_id"], "amount": purchase["total"], "mode": "cash",
+    pay = client.post("/api/supplier-payments", json={"supplier_id": purchase["supplier_id"], "amount": purchase["total"], "mode": "upi",
                                                       "cashier_id": 2, "allocations": [{"purchase_id": purchase["id"], "amount": purchase["total"]}]})
     assert pay.status_code == 201, pay.text
 
@@ -375,7 +375,7 @@ def test_cash_refund_on_a_partly_unpaid_credit_purchase_leaves_the_outstanding_u
     """Owner decision 2 permits this. The refund does not reduce what is owed; use credit_adjust for the unpaid part."""
     client, db = env
     p = buy(client, [dal(10000, 10000)], mode="credit")                     # Rs 1,000.00 owed
-    assert client.post("/api/supplier-payments", json={"supplier_id": 1, "amount": 60000, "mode": "cash", "cashier_id": 2,
+    assert client.post("/api/supplier-payments", json={"supplier_id": 1, "amount": 60000, "mode": "upi", "cashier_id": 2,
                                                        "allocations": [{"purchase_id": p["id"], "amount": 60000}]}).status_code == 201
     assert pret(client, p, {1: 2000}, "cash").status_code == 201
     row = [x for x in client.get("/api/payables/outstanding?supplier_id=1").json() if x["purchase_id"] == p["id"]][0]
@@ -387,7 +387,7 @@ def test_cash_refund_on_a_partly_unpaid_credit_purchase_leaves_the_outstanding_u
 def test_credit_adjust_cannot_exceed_what_is_still_owed_on_the_purchase(env):
     client, db = env
     p = buy(client, [dal(10000, 10000)], mode="credit")                 # Rs 1,000.00 owed
-    pay = client.post("/api/supplier-payments", json={"supplier_id": 1, "amount": 60000, "mode": "cash", "cashier_id": 2,
+    pay = client.post("/api/supplier-payments", json={"supplier_id": 1, "amount": 60000, "mode": "upi", "cashier_id": 2,
                                                       "allocations": [{"purchase_id": p["id"], "amount": 60000}]})
     assert pay.status_code == 201, pay.text                              # Rs 400.00 still owed
     before = snapshot(db)
@@ -405,7 +405,7 @@ def test_later_payment_allocation_respects_an_earlier_credit_adjust_return(env):
     client, db = env
     p = buy(client, [tea(2000, 50000)], mode="credit")                  # Rs 1,050.00
     assert pret(client, p, {1: 1000}, "credit_adjust").status_code == 201   # Rs 525.00 credited
-    pay = {"supplier_id": 1, "amount": 105000, "mode": "cash", "cashier_id": 2}
+    pay = {"supplier_id": 1, "amount": 105000, "mode": "upi", "cashier_id": 2}
     assert client.post("/api/supplier-payments", json={**pay, "allocations": [{"purchase_id": p["id"], "amount": 52501}]}).status_code == 400
     assert client.post("/api/supplier-payments", json={**pay, "allocations": [{"purchase_id": p["id"], "amount": 52500}]}).status_code == 201
 
@@ -636,6 +636,32 @@ def test_create_read_and_print_routes_exist_for_purchase_returns(env):
         "/api/purchase-returns/{return_id}": {"GET"},
         "/api/purchase-returns/{return_id}/debit-note": {"GET"},
     }
+
+
+def test_debit_note_renders_saved_return_as_escaped_read_only_operational_copy(env):
+    client, db = env
+    purchase = buy(client, [tea(2000, 50000), dal(2000, 10000)], mode="credit", bill_no="NOTE-TEST-1")
+    posted = pret(client, purchase, {1: 1000, 2: 1000}, "cash", reason="<script>return()</script> ##TOTAL##")
+    assert posted.status_code == 201, posted.text
+    document = posted.json()
+    before = snapshot(db)
+    response = client.get(f"/api/purchase-returns/{document['id']}/debit-note")
+    assert response.status_code == 200, response.text
+    html = response.text
+    assert "OPERATIONAL DEBIT NOTE" in html
+    assert document["return_no"] in html and purchase["bill_no"] in html
+    assert f"₹{document['total'] // 100}.{document['total'] % 100:02d}" in html
+    assert len(document["lines"]) == 2
+    assert sum(line["taxable"] + line["cgst"] + line["sgst"] + line["igst"] for line in document["lines"]) == document["total"]
+    assert "&lt;script&gt;return()&lt;/script&gt;" in html and "<script>return()</script>" not in html
+    assert "##TOTAL##" in html
+    assert "TEA" in html and "Tea Gold" in html
+    assert "It is not a GST tax document" in html
+    assert "@page{size:A5 landscape;margin:10mm}" in html
+    assert snapshot(db) == before
+    assert client.get(f"/api/purchase-returns/{document['id'] + 999}/debit-note").status_code == 404
+    with client.anonymous():
+        assert client.get(f"/api/purchase-returns/{document['id']}/debit-note").status_code == 401
 
 
 def test_route_validation_for_ids_and_filters(env):

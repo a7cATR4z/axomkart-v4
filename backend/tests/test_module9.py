@@ -218,7 +218,7 @@ def test_inactive_supplier_with_payable_balance_can_be_paid(client):
     supplier = client.post("/api/suppliers", json={"code":"OLD-SUP","name":"Old supplier","opening_balance":10000}).json()["id"]
     assert client.post("/api/opening", json={"as_of":"2026-11-01","user_id":1,"cash":1}).status_code == 201
     assert client.post(f"/api/suppliers/{supplier}/deactivate").status_code == 200
-    payment = client.post("/api/supplier-payments", json={"supplier_id":supplier,"amount":1000,"mode":"cash","cashier_id":2})
+    payment = client.post("/api/supplier-payments", json={"supplier_id":supplier,"amount":1000,"mode":"upi","cashier_id":2})
     assert payment.status_code == 201, payment.text
     assert client.get(f"/api/payables/balances/{supplier}").json()["balance"] == 9000
 

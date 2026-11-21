@@ -247,6 +247,37 @@ def test_partial_return_is_disclosed_and_default_print_format_is_80mm(sale_clien
     assert "Returned 0.500 kg" not in tea_line
 
 
+def test_credit_note_renders_saved_return_as_escaped_read_only_operational_copy(sale_client):
+    client, db_path, saved = sale_client
+    returned = client.post("/api/returns", json={
+        "bill_id": saved["id"], "refund_mode": "cash", "approved_by": saved["cashier_id"],
+        "reason": "<script>return()</script> ##TOTAL##",
+        "lines": [
+            {"bill_line_id": saved["lines"][0]["id"], "qty_milli": 500},
+            {"bill_line_id": saved["lines"][1]["id"], "qty_milli": 250},
+        ],
+    })
+    assert returned.status_code == 201, returned.text
+    document = returned.json()
+    before = _snapshot(db_path)
+    response = client.get(f"/api/returns/{document['id']}/credit-note")
+    assert response.status_code == 200, response.text
+    html = response.text
+    assert "OPERATIONAL CREDIT NOTE" in html
+    assert document["return_no"] in html and saved["invoice_no"] in html
+    assert _money(document["refund_amount"]) in html
+    assert sum(line["taxable"] + line["cgst"] + line["sgst"] + line["igst"] for line in document["lines"]) == document["refund_amount"]
+    assert "&lt;script&gt;return()&lt;/script&gt;" in html and "<script>return()</script>" not in html
+    assert "##TOTAL##" in html
+    assert "Rice &amp; Wheat &lt;test&gt;" in html
+    assert "It is not a GST tax document" in html
+    assert "@page{size:A5 landscape;margin:10mm}" in html
+    assert _snapshot(db_path) == before
+    assert client.get(f"/api/returns/{document['id'] + 999}/credit-note").status_code == 404
+    with client.anonymous():
+        assert client.get(f"/api/returns/{document['id']}/credit-note").status_code == 401
+
+
 def test_fully_returned_bill_is_clearly_labelled(sale_client):
     client, _, saved = sale_client
     returned = client.post("/api/returns", json={
