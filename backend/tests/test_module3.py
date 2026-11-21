@@ -17,7 +17,9 @@ from fastapi.testclient import TestClient  # noqa: E402
 from app.db.deps import get_conn  # noqa: E402
 from app.db.engine import build_engine  # noqa: E402
 from app.main import app  # noqa: E402
-from app.services import purchasing  # noqa: E402
+from app.services import payments, purchasing  # noqa: E402
+from app.services.db import Db  # noqa: E402
+from app.services.errors import ServiceError  # noqa: E402
 from app.services.money import div_half_up, purchase_line_amounts  # noqa: E402
 
 
@@ -385,6 +387,39 @@ def test_cash_supplier_payment_cannot_overdraw_ledger_and_success_uses_opening_c
     assert cash["net"] == 0
 
 
+def test_concurrent_cash_supplier_payments_cannot_overdraw_ledger(env):
+    client, db_path = env
+    opening = client.post("/api/opening", json={"as_of": "2026-11-01", "cash": 10000})
+    assert opening.status_code == 201, opening.text
+    engine = build_engine(f"sqlite:///{db_path.as_posix()}")
+    gate = threading.Barrier(2)
+
+    def pay():
+        with engine.connect() as connection:
+            gate.wait(timeout=5)
+            try:
+                result = payments.create_payment(Db(connection), {
+                    "supplier_id": 1, "amount": 7000, "mode": "cash", "cashier_id": 2,
+                })
+                return ("posted", result["payment_no"])
+            except ServiceError as exc:
+                return ("refused", exc.status_code, exc.detail)
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda _: pay(), range(2)))
+    finally:
+        engine.dispose()
+
+    assert sum(result[0] == "posted" for result in results) == 1, results
+    rejected = next(result for result in results if result[0] == "refused")
+    assert rejected[1] == 400 and "Not enough cash" in rejected[2], results
+    payments_list = client.get("/api/supplier-payments?supplier_id=1").json()
+    assert len(payments_list) == 1 and payments_list[0]["payment_no"] == "SP-1"
+    cash = next(row for row in client.get("/api/reports/trial-balance").json() if row["code"] == "1000")
+    assert cash["net"] == 3000
+
+
 def test_supplier_payment_rejects_a_future_paid_at_without_consuming_a_number(client):
     response = supplier_payment(client, {"supplier_id": 1, "amount": 100, "mode": "upi",
                                          "paid_at": "2099-01-01T00:00:00"})
@@ -392,6 +427,15 @@ def test_supplier_payment_rejects_a_future_paid_at_without_consuming_a_number(cl
     assert client.get("/api/supplier-payments?supplier_id=1").json() == []
     accepted = supplier_payment(client, {"supplier_id": 1, "amount": 100, "mode": "upi"})
     assert accepted.status_code == 201 and accepted.json()["payment_no"] == "SP-1"
+
+
+def test_supplier_payment_rejects_timezone_aware_paid_at_at_the_api_boundary(client):
+    response = supplier_payment(client, {
+        "supplier_id": 1, "amount": 100, "mode": "upi", "paid_at": "2026-11-20T12:00:00+05:30",
+    })
+    assert response.status_code == 422
+    assert "timezone offset" in response.json()["detail"]
+    assert client.get("/api/supplier-payments?supplier_id=1").json() == []
 
 
 def test_allocate_later_and_allocation_rules(client):
