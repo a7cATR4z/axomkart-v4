@@ -1,10 +1,10 @@
-# AxomKart V4 test build setup
+# AxomKart V4 tagged test build setup
 
-This is a source setup guide for the combined AxomKart V4 test candidate, not a Windows MSI/EXE installer. It is not approved for live GST sales or GST return filing. The owner-reported Windows full suite is 956 passed, 1 skipped, 1 warning in 228.91s on the working folder; this result has not yet been reproduced from a clean clone of the candidate commit. The candidate remains untagged pending independent audits and clean-clone verification. A5 printing was checked on one Canon MF3010; the 80 mm printer has not been tested.
+This is a source setup guide for the verified test candidate tagged `expenses-pnl-2026-11-21`, not a Windows MSI/EXE installer. The annotated tag points to docs-only manifest commit `dfcba1c948099eb1fb3c08bd78a2871a83f17102`; its tested code parent is `e04531645c95afcbbff8217ebd127e8523e025ed`. Use a fresh checkout or source extraction of that tag in an isolated folder. This candidate is not approved for live GST sales or GST return filing. A5 printing was checked on one Canon MF3010; the 80 mm printer has not been tested.
 
 ## Safe test installation
 
-1. Extract this ZIP to a new folder, for example `C:\AxomKartV4-Test`. Do not point it at an existing shop database or copy a shop database/authentication key into it.
+1. Check out or extract the tagged source into a new folder, for example `C:\AxomKartV4-Test`. Do not point it at an existing shop database or copy a shop database/authentication key into it.
 2. Open PowerShell in the extracted folder and run:
 
 ```powershell
@@ -31,6 +31,8 @@ py -3.13 -m venv .venv
 The database and authentication key are created under the extracted test folder in `backend\data`. Back them up together if you need to preserve test data. Never expose this plain-HTTP app beyond the local computer.
 
 ## Verification
+
+The tagged code was verified from a fresh clone on Python 3.13.17: backend suite **1,001 passed, 1 skipped**; standalone Node tests **7 passed**; standalone frozen-schema guard **173 passed**. The frozen schema SHA-256 remains `35e06272409417af5c5edfbb6179da4d148874a937b8a7f0c6911b399d57b4c1`. The Expenses & P&L browser smoke test passed on disposable data. The tag target differs from the verified code commit only in the manifest documentation.
 
 From the extracted folder, run:
 

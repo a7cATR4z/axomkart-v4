@@ -1,4 +1,4 @@
-# AxomKart V4 — Modules 1 to 9
+# AxomKart V4 — Retail and Accounts
 
 FastAPI and SQLite implementation for master data, purchases, stock, opening balances, billing, sales returns and voids,
 customer receipts and allocation. The database contract remains the frozen `schema.sql` candidate 6 baseline.
@@ -171,18 +171,20 @@ Status: implemented; full suite passed (213 passed, 0 failed) and schema guard p
 Start the API with the command above and open http://127.0.0.1:8000/. The browser screen supports product search, bill preview and confirmation, cash/UPI/card/credit/other payments, customer receipts, optional allocation to one open bill, and customer balance readouts. Since M3 the screen opens with a login (pick your name, type your 6-digit PIN), shows who is logged in, has a Log out button, and records every sale, receipt and stock adjustment against the logged-in user; the cashier is no longer chosen on the screen. Use it only on the shop computer, on 127.0.0.1.
 The Data setup screen adds and deactivates products, customers and suppliers. Pack items require a base item and pack quantity; changing a pack size uses a new SKU.
 
-**Sales receipts and return notes (prompt-pack M6):** after a sale is saved, the screen offers an 80 mm print slip and an A5 print copy. Receipts use saved bill values; the browser does no tax or total calculation. A voided bill is refused. Full and partial returns are labelled distinctly. Credit and debit notes render from saved return records. All are operational copies, not GST tax invoices. The sales-receipt endpoint received an independent PASS re-audit; the independent audit note does not confirm coverage of the later credit/debit note routes. Owner-provided samples showed the note layouts. Till-PC checks on 2026-11-19 confirmed A5 printing on a Canon MF3010, partial-return reprint, and readable void-print refusal. The 80 mm printer remains untested. See the candidate manifest for audit status and the current verification gate.
+**Sales receipts and return notes (prompt-pack M6):** after a sale is saved, the screen offers an 80 mm print slip and an A5 print copy. Receipts use saved bill values; the browser does no tax or total calculation. A voided bill is refused. Full and partial returns are labelled distinctly. Credit and debit notes render from saved return records. All are operational copies, not GST tax invoices. The receipt endpoint passed independent re-audit; credit/debit note routes were independently reviewed, fixes and rendering/content regression tests were applied, and verification is recorded in the candidate manifest. Owner-confirmed Till-PC checks include A5 printing on a Canon MF3010, partial-return reprint, and readable void-print refusal. The 80 mm printer remains untested.
 
 The setup forms now match the everyday Product_Master, Customers and Suppliers fields. Customer IDs are generated as C001-style codes and supplier IDs as SUP001-style codes when left blank; caller-supplied codes remain supported for workbook imports. Product SKUs are suggested from the product name, checked against existing SKUs, and remain editable. Opening stock and opening receivable/payable balances belong to the initial opening/import workflow. The UI supports deactivation but not reactivation yet.
 
 
 ## Module status
 
-- Module 8: cashier and receipts UI, introduced at commit 8e8f5d4; it has no release tag.
-- Module 9: workbook-aligned item, customer and supplier setup UI/API, tagged `module-9` at 602f56f after independent review.
-- Module 9.1: draft purchase discard, post/discard race protection, and stronger concurrency coverage; follow-up release tag.
-- Prompt-pack M4 operational reports: an authenticated trial-balance endpoint over the frozen view; Claude audit PASS, with its hard-coded expected-balance assertion added and focused tests rerun.
-- Combined test candidate (2026-11-20): includes sales receipts and return notes, company profile, day-close screen, appearance controls, and stock/purchases UI. The owner-reported Windows suite is 956 passed, 1 skipped, 1 warning (228.91s) on the working folder; it has not yet been reproduced from a clean clone of the candidate commit. No tag is approved until the planned independent audits and clean-clone verification pass. See `docs/TEST_CANDIDATE_MANIFEST_2026-11-20.md`.
+- Module 8: cashier and receipts UI; included in the combined candidate tag `combined-test-candidate-2026-11-21`.
+- Module 9: workbook-aligned item, customer and supplier setup UI/API, tagged `module-9` at `602f56f` after independent review.
+- Module 9.1: draft purchase discard and post/discard race protection; see the later combined candidate history for the current version.
+- Prompt-pack M4 operational reports: authenticated trial-balance endpoint over the frozen view; independently audited PASS.
+- Combined candidate (`combined-test-candidate-2026-11-21`): receipts and return notes, company profile, day-close UI, appearance/theme, and stock/purchases UI. Day close independently passed; stock/purchases and credit/debit note routes were audited with fixes applied; appearance/theme is not independently audited.
+- Latest tagged candidate: `expenses-pnl-2026-11-21`, with tested code at `e04531645c95afcbbff8217ebd127e8523e025ed`. Fresh-clone results: **1,001 passed, 1 skipped**, 7 standalone Node tests passed, and 173 schema-guard checks passed. Browser smoke testing passed on disposable data. See `docs/TEST_CANDIDATE_MANIFEST_2026-11-20.md`.
+- Expenses & P&L uses the immutable journal as its source of truth; the legacy `expenses` table remains unused. Supplier-payment creation and allocation still lack idempotency protection; this is a documented limitation awaiting the owner's decision.
 - Purchase returns (prompt-pack C3): backend only, no UI; accounting rules accepted by the owner 2026-11-10; 213 tests and 173 schema checks passed; tagged `c3-purchase-returns`.
 - C5 stock adjustments, wastage, batches and expiry: backend and Stock & expiry UI; 269 tests and 173 schema checks passed; tagged `c5-stock-adjustments`.
 - C6 daily close, period lock, GST set-off/payment, year close and cash movements: backend only; 353 tests and 173 schema checks passed; tagged `c6-accounting-close`.
