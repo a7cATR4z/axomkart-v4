@@ -2,6 +2,7 @@
 (function () {
   "use strict";
   var loaded = false, busy = false;
+  var pendingExpenseKeys = new Map();
   var $ = function (selector) { return document.querySelector(selector); };
   var esc = function (value) { return String(value == null ? "" : value).replace(/[&<>"']/g, function (ch) {
     return ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch];
@@ -9,6 +10,11 @@
   var money = function (paise) { return new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" }).format((Number(paise) || 0) / 100); };
   var todayIst = function () { return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date()); };
   var freshKey = function () { return window.crypto && crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + "-" + Math.random().toString(36).slice(2); };
+  function keyForExpense(payload) {
+    var signature = JSON.stringify(payload), key = pendingExpenseKeys.get(signature);
+    if (!key) { key = freshKey(); pendingExpenseKeys.set(signature, key); }
+    return { signature: signature, key: key };
+  }
 
   async function api(path, options) {
     var config = Object.assign({}, options || {});
@@ -84,9 +90,12 @@
     var button = $("#expense-submit");
     busy = true; button.disabled = true;
     try {
-      var result = await api("/api/expenses", { method: "POST", headers: { "Idempotency-Key": freshKey() }, body: JSON.stringify({
+      var payload = {
         category_code: data.get("category_code"), amount: amount, mode: data.get("mode"), description: String(data.get("description") || "").trim()
-      }) });
+      };
+      var pending = keyForExpense(payload);
+      var result = await api("/api/expenses", { method: "POST", headers: { "Idempotency-Key": pending.key }, body: pending.signature });
+      pendingExpenseKeys.delete(pending.signature);
       form.reset();
       notice("Expense " + result.expense_no + " posted · " + money(result.amount), true);
       await loadExpenses();

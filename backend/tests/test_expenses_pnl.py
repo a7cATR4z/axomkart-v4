@@ -128,6 +128,21 @@ def test_create_expense_posts_balanced_journal_for_every_allowed_mode(expense_en
     assert query(db, "SELECT COUNT(*) FROM audit_log WHERE action='manual_expense'")[0][0] == 16
 
 
+def test_expense_memo_round_trips_description_and_payment_mode(expense_env):
+    client, db = expense_env
+    cash_opening(db)
+    description = "[manual-expense:bank] Owner's note ##TOTAL##"
+    posted = post_expense(client, key="memo-round-trip", mode="upi", description=description)
+    assert posted.status_code == 201, posted.text
+    expense_id = posted.json()["expense_id"]
+    persisted_memo = query(db, "SELECT memo FROM journal_entries WHERE id=?", (expense_id,))[0][0]
+    assert persisted_memo == f"[manual-expense:upi] {description}"
+    listed = request_as(client, USERS["owner"], "GET", "/api/expenses")
+    assert listed.status_code == 200
+    row = next(item for item in listed.json() if item["expense_id"] == expense_id)
+    assert row["mode"] == "upi" and row["description"] == description
+
+
 @pytest.mark.parametrize("body", [
     {"category_code": "5000", "amount": 100, "mode": "cash", "description": "Rent"},
     {"category_code": "5600", "amount": 100, "mode": "cash", "description": "Rent"},
@@ -368,6 +383,68 @@ def test_pnl_signed_accounts_range_and_opening_and_year_close_exclusions(expense
             report["operating_expenses"], report["net_profit"]) == (8000, 3000, 5000, -500, 3750, 750)
     assert request_as(client, USERS["owner"], "GET", "/api/reports/profit-and-loss",
                       params={"start_date": "2026-11-10", "end_date": "2026-11-05"}).status_code == 422
+
+
+def test_pnl_excludes_draft_entries(expense_env):
+    client, db = expense_env
+    con = sqlite3.connect(db)
+    try:
+        draft_id = con.execute(
+            "INSERT INTO journal_entries(journal_no,entry_date,source_type,source_ref,memo) VALUES(?,?,?,?,?)",
+            ("DRAFT-PNL", TODAY, "test_draft", "draft-pnl", "Unposted test data"),
+        ).lastrowid
+        con.execute("INSERT INTO journal_lines(entry_id,account_id,debit,credit) VALUES(?,(SELECT id FROM accounts WHERE code='5100'),50000,0)", (draft_id,))
+        con.execute("INSERT INTO journal_lines(entry_id,account_id,debit,credit) VALUES(?,(SELECT id FROM accounts WHERE code='1000'),0,50000)", (draft_id,))
+        con.commit()
+    finally:
+        con.close()
+    response = request_as(client, USERS["owner"], "GET", "/api/reports/profit-and-loss",
+                          params={"start_date": TODAY, "end_date": TODAY})
+    assert response.status_code == 200, response.text
+    report = response.json()
+    assert report["operating_expenses"] == 0 and report["net_profit"] == 0
+    assert next(row for row in report["accounts"] if row["code"] == "5100")["debit"] == 0
+
+
+def test_pnl_empty_range_returns_zero_headlines_and_account_detail(expense_env):
+    client, _db = expense_env
+    response = request_as(client, USERS["manager"], "GET", "/api/reports/profit-and-loss",
+                          params={"start_date": "2026-11-01", "end_date": "2026-11-01"})
+    assert response.status_code == 200, response.text
+    report = response.json()
+    assert all(report[key] == 0 for key in
+               ("net_sales", "cogs", "gross_profit", "other_income", "operating_expenses", "net_profit"))
+    assert all(row["debit"] == row["credit"] == row["net"] == 0 for row in report["accounts"])
+
+
+def test_pnl_headlines_reconcile_to_account_detail(expense_env):
+    client, db = expense_env
+    seed_journal(db, TODAY, [("4000", 0, 10000), ("1000", 10000, 0)], ref="headline-sale")
+    seed_journal(db, TODAY, [("4100", 1500, 0), ("1000", 0, 1500)], ref="headline-sales-return")
+    seed_journal(db, TODAY, [("5000", 3000, 0), ("1100", 0, 3000)], ref="headline-cogs")
+    seed_journal(db, TODAY, [("4900", 0, 200), ("1000", 200, 0)], ref="headline-rounding-credit")
+    seed_journal(db, TODAY, [("5100", 4000, 0), ("1000", 0, 4000)], ref="headline-expense")
+    seed_journal(db, TODAY, [("5200", 0, 250), ("1000", 250, 0)], ref="headline-expense-credit")
+    response = request_as(client, USERS["owner"], "GET", "/api/reports/profit-and-loss",
+                          params={"start_date": TODAY, "end_date": TODAY})
+    assert response.status_code == 200, response.text
+    report = response.json()
+    detail = {row["code"]: row for row in report["accounts"]}
+    detail_sales = -(detail["4000"]["net"] + detail["4100"]["net"])
+    detail_cogs = detail["5000"]["net"]
+    detail_other_income = -sum(row["net"] for row in report["accounts"]
+                               if row["type"] == "Income" and row["code"] not in ("4000", "4100"))
+    detail_operating_expenses = sum(row["net"] for row in report["accounts"]
+                                    if row["type"] == "Expense" and row["code"] != "5000")
+    detail_net_profit = -sum(row["net"] for row in report["accounts"] if row["type"] == "Income") \
+        - sum(row["net"] for row in report["accounts"] if row["type"] == "Expense")
+    assert report["net_sales"] == detail_sales
+    assert report["cogs"] == detail_cogs
+    assert report["gross_profit"] == detail_sales - detail_cogs
+    assert report["other_income"] == detail_other_income
+    assert report["operating_expenses"] == detail_operating_expenses
+    assert report["net_profit"] == detail_net_profit
+    assert report["net_profit"] == report["gross_profit"] + report["other_income"] - report["operating_expenses"]
 
 
 def test_pnl_is_inclusive_and_expense_list_is_stable_newest_first(expense_env):

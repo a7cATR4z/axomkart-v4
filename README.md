@@ -46,6 +46,7 @@ The frozen schema contract test runs the supplied `test_schema.py` against a fre
 ## Expenses and Profit & Loss
 - `POST/GET /api/expenses`, `POST /api/expenses/{expense_id}/reversal`, and `GET /api/reports/profit-and-loss` provide journal-backed operating expenses and an inclusive date-range P&L. Owner and manager roles can post expenses and read the expense list/P&L; only the owner can reverse a full expense.
 - The immutable journal is the sole source of expense records. The legacy `expenses` table remains unused; do not write to it. P&L is derived from posted journals and excludes `opening` and `fy_close` entries. It is an operational ledger report, not a tax statement.
+- An unchanged expense request reuses its pending idempotency key after an uncertain response; confirmed success clears it so a new expense receives a fresh key.
 
 ## Verify installed versions (new_pc audit)
 ```powershell
