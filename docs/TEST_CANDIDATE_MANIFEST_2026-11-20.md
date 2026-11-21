@@ -7,7 +7,8 @@ This is one combined candidate baseline so the test result applies to the comple
 - Fresh-clone verification at code commit `ffd0c51caef18362a2cbf8bb545f323ebcb3fb65`, Python 3.13.17: pinned requirements installed successfully; Alembic upgrade reached `0001_schema_baseline`; backend suite **966 passed, 1 skipped, 2 warnings in 315.63s**; standalone Node money-parser suite **5 passed**; standalone frozen-schema guard **173 passed, 0 failed**.
 - Warnings: existing Starlette/AnyIO `BlockingPortal` deprecation and pytest cache permission warning outside the clone. The fresh clone was clean after removing its temporary Alembic database.
 - The frozen `schema.sql` hash is `35e06272409417af5c5edfbb6179da4d148874a937b8a7f0c6911b399d57b4c1`.
-- Release tag: `combined-test-candidate-2026-11-21` (to point to the docs-only manifest commit after this verification).
+- Earlier candidate tag: `combined-test-candidate-2026-11-21`.
+- Expenses & P&L fresh-clone verification at code commit `e04531645c95afcbbff8217ebd127e8523e025ed`: backend suite **1,001 passed, 1 skipped**; standalone Node tests **7 passed**; frozen-schema guard **173 passed**; schema hash unchanged at `35e06272409417af5c5edfbb6179da4d148874a937b8a7f0c6911b399d57b4c1`. The owner confirmed the browser smoke test passed on disposable data. The annotated tag `expenses-pnl-2026-11-21` will identify the following docs-only manifest commit.
 
 ## Included pieces and review status
 
@@ -20,6 +21,7 @@ This is one combined candidate baseline so the test result applies to the comple
 | Day close | Independent audit **PASS**; the same-day sale followed by an approved repeat-close regression test is included and passed in the fresh-clone verification above. |
 | Stock and purchases UI | Independently audited **FIX**; viewer authorization, cash floor, future-date guard, parser validation and a competing cash-payment regression were applied in `08ab1bd`, `597a670` and `ffd0c51`, then passed in the fresh-clone verification above. |
 | Appearance/theme | Included and visually exercised; **not independently audited**. |
+| Expenses & P&L | Independently reviewed in two patch rounds with no remaining findings. Fresh-clone suite, Node tests, and schema guard passed as recorded above; browser smoke test passed on disposable data. No schema hash change. |
 
 ## Candidate boundaries
 
