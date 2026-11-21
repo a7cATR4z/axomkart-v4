@@ -2,7 +2,7 @@ const S={items:[],customers:[],receiptCustomers:[],users:[],cart:new Map(),batch
 const $=s=>document.querySelector(s);
 const esc=v=>String(v==null?"":v).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const money=n=>new Intl.NumberFormat("en-IN",{style:"currency",currency:"INR"}).format((Number(n)||0)/100);
-function parseMoney(v){const s=String(v||"").trim().replace(/[₹,\s]/g,"");if(!/^\d+(?:\.\d{0,2})?$/.test(s))return null;const a=s.split(".");return Number(a[0])*100+Number(((a[1]||"")+"00").slice(0,2))}
+function parseMoney(v){return window.AxomKartMoney.parse(v)}
 function parseQty(v){const s=String(v||"").trim();if(!/^\d+(?:\.\d{0,3})?$/.test(s))return null;const a=s.split(".");return Number(a[0])*1000+Number(((a[1]||"")+"000").slice(0,3))}
 function notice(msg,ok){const n=$("#notice");n.textContent=msg;n.hidden=false;n.className="notice"+(ok?" success":"");clearTimeout(notice.t);notice.t=setTimeout(()=>n.hidden=true,5000)}
 function apiErrorText(detail,fallback){if(Array.isArray(detail))return detail.map(x=>{const loc=Array.isArray(x.loc)?x.loc.filter(v=>v!=="body").join("."):"";return (loc?loc+": ":"")+(x.msg||"Invalid input")}).join("; ");return typeof detail==="string"&&detail?detail:fallback}

@@ -64,7 +64,7 @@ def create_payment(db, body: dict) -> dict:
     with atomic(db, immediate=True):
         _check_payment_user(db, body["cashier_id"])
         if body["mode"] == "cash":
-            support.require_cash(db, body["amount"], paid_at[:10])
+            support.require_cash(db, body["amount"], now_ist()[:10])
         payment_no = next_document_no(db, "SP", "SP-")
         payment_id = db.execute(
             "INSERT INTO supplier_payments(payment_no, paid_at, supplier_id, amount, mode, notes, cashier_id) "

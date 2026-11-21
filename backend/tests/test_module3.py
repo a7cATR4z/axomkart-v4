@@ -387,6 +387,24 @@ def test_cash_supplier_payment_cannot_overdraw_ledger_and_success_uses_opening_c
     assert cash["net"] == 0
 
 
+def test_backdated_cash_supplier_payment_cannot_bypass_todays_cash_floor(client, monkeypatch):
+    from app.services import payments as payment_service
+    monkeypatch.setattr(payment_service, "now_ist", lambda: "2026-11-21 12:00:00")
+    opening = client.post("/api/opening", json={"as_of": "2026-11-01", "cash": 10000})
+    assert opening.status_code == 201, opening.text
+    drawing = client.post("/api/cash-movements", json={"kind": "owner_drawing", "amount": 10000},
+                          headers={"Idempotency-Key": "backdated-cash-floor-drawing"})
+    assert drawing.status_code == 201, drawing.text
+
+    refused = supplier_payment(client, {
+        "supplier_id": 1, "amount": 10000, "mode": "cash", "paid_at": "2026-11-05T10:00:00",
+    })
+    assert refused.status_code == 400 and "Not enough cash" in refused.json()["detail"]
+    assert client.get("/api/supplier-payments?supplier_id=1").json() == []
+    cash = next(row for row in client.get("/api/reports/trial-balance").json() if row["code"] == "1000")
+    assert cash["net"] == 0
+
+
 def test_concurrent_cash_supplier_payments_cannot_overdraw_ledger(env):
     client, db_path = env
     opening = client.post("/api/opening", json={"as_of": "2026-11-01", "cash": 10000})

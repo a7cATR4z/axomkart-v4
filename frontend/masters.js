@@ -2,7 +2,7 @@ const M={tab:"products",rows:{products:[],customers:[],suppliers:[]},items:[],al
 const rootUrl={products:"/api/items",customers:"/api/customers",suppliers:"/api/suppliers"};
 const names={products:"Product",customers:"Customer",suppliers:"Supplier"};
 const m$=s=>document.querySelector(s);
-function masterMoney(v){const s=String(v||"").trim().replace(/[₹,\s]/g,"");if(!/^\d+(?:\.\d{0,2})?$/.test(s))return null;const a=s.split("."),n=Number(a[0])*100+Number(((a[1]||"")+"00").slice(0,2));return Number.isSafeInteger(n)?n:null}
+function masterMoney(v){return window.AxomKartMoney.parse(v)}
 function masterQty(v){const s=String(v||"").trim();if(!/^\d+(?:\.\d{0,3})?$/.test(s))return null;const a=s.split("."),n=Number(a[0])*1000+Number(((a[1]||"")+"000").slice(0,3));return Number.isSafeInteger(n)?n:null}
 function masterRateBp(v){const s=String(v==null?"":v).trim();if(!/^\d+(?:\.\d{0,2})?$/.test(s))return null;const a=s.split("."),n=Number(a[0])*100+Number(((a[1]||"")+"00").slice(0,2));return Number.isSafeInteger(n)&&n<=10000?n:null}
 function masterNotice(s,ok){const n=m$("#master-notice");n.textContent=s;n.hidden=false;n.className="master-notice"+(ok?" success":"");clearTimeout(masterNotice.t);masterNotice.t=setTimeout(()=>n.hidden=true,5000)}

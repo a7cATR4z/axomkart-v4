@@ -24,3 +24,18 @@ test("rejects malformed comma grouping instead of silently changing the amount",
 test("rejects paise values that cannot be represented safely", () => {
   assert.equal(parse("90071992547409.92"), null);
 });
+
+test("billing, product setup, purchases and supplier ledger use the shared parser", () => {
+  for (const file of ["app.js", "masters.js", "purchases.js", "supplier-ledger.js"]) {
+    const source = fs.readFileSync(path.join(__dirname, "..", file), "utf8");
+    assert.match(source, /(?:parseMoney|masterMoney)\([^)]*\)\s*\{\s*return window\.AxomKartMoney\.parse\(/, file);
+  }
+});
+
+test("shared parser loads before screens that use it", () => {
+  const html = fs.readFileSync(path.join(__dirname, "..", "index.html"), "utf8");
+  const shared = html.indexOf("/money-input.js");
+  for (const screen of ["/app.js", "/masters.js", "/purchases.js", "/supplier-ledger.js"]) {
+    assert.ok(shared >= 0 && html.indexOf(screen) > shared, screen);
+  }
+});
