@@ -28,6 +28,8 @@ from app.api.company_profile import router as company_profile_router
 from app.api.period_lock import router as period_lock_router
 from app.api.gst import router as gst_router
 from app.api.fy_close import router as fy_close_router
+from app.api.expenses import router as expenses_router
+from app.api.profit_and_loss import router as profit_and_loss_router
 from app.api.supplier_payments import router as supplier_payments_router
 from app.api.suppliers import router as suppliers_router
 from app.api.system import router as system_router
@@ -73,6 +75,8 @@ app.include_router(receivables_router, dependencies=PROTECTED)
 app.include_router(migration_router, dependencies=PROTECTED)
 app.include_router(reconciliation_router, dependencies=PROTECTED)
 app.include_router(reports_router, dependencies=PROTECTED)
+app.include_router(expenses_router, dependencies=PROTECTED)
+app.include_router(profit_and_loss_router, dependencies=PROTECTED)
 
 frontend_dir = Path(__file__).resolve().parents[2] / "frontend"
 if frontend_dir.is_dir():

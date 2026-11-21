@@ -43,6 +43,10 @@ The frozen schema contract test runs the supplied `test_schema.py` against a fre
 - `GET /api/reports/trial-balance` exposes every account's posted debit, credit and net from the `trial_balance` view, ordered by account code.
 - All four routes require a logged-in user and do not write business records. The trial-balance route is read-only SQL over the frozen view; it adds no accounting calculations. These are operational reports, not GST filing reports.
 
+## Expenses and Profit & Loss
+- `POST/GET /api/expenses`, `POST /api/expenses/{expense_id}/reversal`, and `GET /api/reports/profit-and-loss` provide journal-backed operating expenses and an inclusive date-range P&L. Owner and manager roles can post expenses and read the expense list/P&L; only the owner can reverse a full expense.
+- The immutable journal is the sole source of expense records. The legacy `expenses` table remains unused; do not write to it. P&L is derived from posted journals and excludes `opening` and `fy_close` entries. It is an operational ledger report, not a tax statement.
+
 ## Verify installed versions (new_pc audit)
 ```powershell
 python -m pip freeze
