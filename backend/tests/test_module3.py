@@ -5,6 +5,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 
@@ -81,7 +82,7 @@ def post_purchase(client, **over):
 
 
 def supplier_payment(client, body):
-    return client.post("/api/supplier-payments", json=body)
+    return client.post("/api/supplier-payments", json=body, headers={"Idempotency-Key": f"module3-{uuid4()}"})
 
 
 # ---------- money maths ----------
@@ -339,7 +340,7 @@ def test_stock_list_and_not_found(client):
 def test_payment_with_allocation_and_balances(client):
     posted = post_purchase(client)
     r = supplier_payment(client, {
-        "supplier_id": 1, "amount": 100000, "mode": "upi", "cashier_id": 2, "paid_at": "2026-11-10T10:00:00",
+        "supplier_id": 1, "amount": 100000, "mode": "upi", "paid_at": "2026-11-10T10:00:00",
         "allocations": [{"purchase_id": posted["id"], "amount": 60000}]})
     assert r.status_code == 201, r.text
     pay = r.json()
@@ -389,7 +390,7 @@ def test_cash_supplier_payment_cannot_overdraw_ledger_and_success_uses_opening_c
 
 def test_backdated_cash_supplier_payment_cannot_bypass_todays_cash_floor(client, monkeypatch):
     from app.services import payments as payment_service
-    monkeypatch.setattr(payment_service, "now_ist", lambda: "2026-11-21 12:00:00")
+    monkeypatch.setattr(payment_service, "now_ist", lambda: "2026-11-22 12:00:00")
     opening = client.post("/api/opening", json={"as_of": "2026-11-01", "cash": 10000})
     assert opening.status_code == 201, opening.text
     drawing = client.post("/api/cash-movements", json={"kind": "owner_drawing", "amount": 10000},
@@ -412,20 +413,20 @@ def test_concurrent_cash_supplier_payments_cannot_overdraw_ledger(env):
     engine = build_engine(f"sqlite:///{db_path.as_posix()}")
     gate = threading.Barrier(2)
 
-    def pay():
+    def pay(key):
         with engine.connect() as connection:
             gate.wait(timeout=5)
             try:
-                result = payments.create_payment(Db(connection), {
+                result, replayed = payments.create_payment(Db(connection), {
                     "supplier_id": 1, "amount": 7000, "mode": "cash", "cashier_id": 2,
-                })
-                return ("posted", result["payment_no"])
+                }, key)
+                return ("posted", result["payment_no"], replayed)
             except ServiceError as exc:
                 return ("refused", exc.status_code, exc.detail)
 
     try:
         with ThreadPoolExecutor(max_workers=2) as pool:
-            results = list(pool.map(lambda _: pay(), range(2)))
+            results = list(pool.map(lambda i: pay(f"competing-cash-payment-{i}"), range(2)))
     finally:
         engine.dispose()
 
@@ -483,7 +484,7 @@ def test_allocate_later_and_allocation_rules(client):
 
 
 def test_payment_validation_and_not_found(client):
-    base = {"supplier_id": 1, "amount": 100, "mode": "cash", "cashier_id": 2}
+    base = {"supplier_id": 1, "amount": 100, "mode": "cash"}
     assert client.post("/api/supplier-payments", json={**base, "amount": 0}).status_code == 422
     assert client.post("/api/supplier-payments", json={**base, "amount": 1.5}).status_code == 422
     assert client.post("/api/supplier-payments", json={**base, "mode": "credit"}).status_code == 422
@@ -504,6 +505,166 @@ def test_inactive_supplier_with_opening_payable_can_still_be_paid(client):
     assert payment.status_code == 201, payment.text
     assert client.get("/api/payables/balances/2").json()["balance"] == 9000
 
+
+def test_supplier_payment_idempotency_replays_complete_post_allocation_response(client, env):
+    posted = post_purchase(client)
+    key = "supplier-payment-replay"
+    body = {"supplier_id": 1, "amount": 100000, "mode": "upi", "paid_at": "2026-11-10T10:00:00",
+            "allocations": [{"purchase_id": posted["id"], "amount": 60000}]}
+    first = client.post("/api/supplier-payments", json=body, headers={"Idempotency-Key": key})
+    replay = client.post("/api/supplier-payments", json=body, headers={"Idempotency-Key": key})
+    assert first.status_code == 201, first.text
+    assert replay.status_code == 200, replay.text
+    assert replay.headers.get("Idempotent-Replay") == "true"
+    assert replay.json() == first.json()
+    assert first.json()["payment_no"] == "SP-1" and len(first.json()["allocations"]) == 1
+    with sqlite3.connect(env[1]) as con:
+        assert con.execute("SELECT COUNT(*) FROM supplier_payments").fetchone()[0] == 1
+        assert con.execute("SELECT COUNT(*) FROM supplier_payment_allocations").fetchone()[0] == 1
+        assert con.execute("SELECT COUNT(*) FROM journal_entries WHERE source_type='supplier_payment'").fetchone()[0] == 1
+
+
+def test_supplier_payment_idempotency_rejects_changed_body_without_second_post(client, env):
+    key = "supplier-payment-changed-body"
+    first = client.post("/api/supplier-payments", json={"supplier_id": 1, "amount": 100, "mode": "upi"},
+                        headers={"Idempotency-Key": key})
+    changed = client.post("/api/supplier-payments", json={"supplier_id": 1, "amount": 101, "mode": "upi"},
+                          headers={"Idempotency-Key": key})
+    assert first.status_code == 201, first.text
+    assert changed.status_code == 409, changed.text
+    with sqlite3.connect(env[1]) as con:
+        assert con.execute("SELECT COUNT(*) FROM supplier_payments").fetchone()[0] == 1
+        assert con.execute("SELECT COUNT(*) FROM journal_entries WHERE source_type='supplier_payment'").fetchone()[0] == 1
+
+
+def test_supplier_payment_different_key_same_body_creates_distinct_payments(client):
+    body = {"supplier_id": 1, "amount": 100, "mode": "upi"}
+    first = client.post("/api/supplier-payments", json=body, headers={"Idempotency-Key": "payment-intent-a"})
+    second = client.post("/api/supplier-payments", json=body, headers={"Idempotency-Key": "payment-intent-b"})
+    assert first.status_code == 201 and second.status_code == 201
+    assert (first.json()["payment_no"], second.json()["payment_no"]) == ("SP-1", "SP-2")
+
+
+def test_supplier_payment_requires_idempotency_key(client, env):
+    response = client.post("/api/supplier-payments", json={"supplier_id": 1, "amount": 100, "mode": "upi"})
+    assert response.status_code == 422
+    with sqlite3.connect(env[1]) as con:
+        assert con.execute("SELECT COUNT(*) FROM supplier_payments").fetchone()[0] == 0
+
+
+def test_supplier_payment_replay_skips_cash_floor_after_cash_is_spent(client, env):
+    opening = client.post("/api/opening", json={"as_of": "2026-11-01", "cash": 10000})
+    assert opening.status_code == 201, opening.text
+    body = {"supplier_id": 1, "amount": 10000, "mode": "cash"}
+    headers = {"Idempotency-Key": "cash-payment-replay-after-spend"}
+    first = client.post("/api/supplier-payments", json=body, headers=headers)
+    replay = client.post("/api/supplier-payments", json=body, headers=headers)
+    assert first.status_code == 201, first.text
+    assert replay.status_code == 200, replay.text
+    assert replay.json() == first.json()
+    cash = next(row for row in client.get("/api/reports/trial-balance").json() if row["code"] == "1000")
+    assert cash["net"] == 0
+    with sqlite3.connect(env[1]) as con:
+        assert con.execute("SELECT COUNT(*) FROM supplier_payments").fetchone()[0] == 1
+
+
+def test_supplier_payment_replay_passes_supplier_and_future_date_prechecks(client, monkeypatch):
+    from app.services import payments as payment_service
+    monkeypatch.setattr(payment_service, "now_ist", lambda: "2026-11-21 12:00:00")
+    body = {"supplier_id": 1, "amount": 100, "mode": "upi", "paid_at": "2026-11-21T11:00:00"}
+    headers = {"Idempotency-Key": "payment-replay-past-date"}
+    first = client.post("/api/supplier-payments", json=body, headers=headers)
+    assert first.status_code == 201, first.text
+    monkeypatch.setattr(payment_service, "now_ist", lambda: "2026-11-22 12:00:00")
+    replay = client.post("/api/supplier-payments", json=body, headers=headers)
+    assert replay.status_code == 200, replay.text
+    assert replay.json() == first.json()
+
+
+def test_supplier_payment_replay_after_period_lock_does_not_repost(client, env):
+    body = {"supplier_id": 1, "amount": 100, "mode": "upi"}
+    headers = {"Idempotency-Key": "payment-replay-after-lock"}
+    first = client.post("/api/supplier-payments", json=body, headers=headers)
+    assert first.status_code == 201, first.text
+    with sqlite3.connect(env[1]) as con:
+        con.execute("UPDATE settings SET value='9999-12-31' WHERE key='period_locked_through'")
+    replay = client.post("/api/supplier-payments", json=body, headers=headers)
+    assert replay.status_code == 200, replay.text
+    assert replay.json() == first.json()
+
+
+def test_supplier_payment_same_key_concurrent_requests_post_once(env):
+    _client, db_path = env
+    engine = build_engine(f"sqlite:///{db_path.as_posix()}")
+    gate = threading.Barrier(2)
+    body = {"supplier_id": 1, "amount": 100, "mode": "upi", "cashier_id": 2, "paid_at": None,
+            "notes": None, "allocations": []}
+
+    def pay():
+        with engine.connect() as connection:
+            gate.wait(timeout=5)
+            return payments.create_payment(Db(connection), body, "same-key-concurrent-payment")
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda _: pay(), range(2)))
+    finally:
+        engine.dispose()
+    assert sorted(replayed for _document, replayed in results) == [False, True]
+    assert results[0][0] == results[1][0]
+    with sqlite3.connect(db_path) as con:
+        assert con.execute("SELECT COUNT(*) FROM supplier_payments").fetchone()[0] == 1
+        assert con.execute("SELECT COUNT(*) FROM journal_entries WHERE source_type='supplier_payment'").fetchone()[0] == 1
+
+
+def test_supplier_payment_same_key_from_another_user_conflicts(client, env):
+    body = {"supplier_id": 1, "amount": 100, "mode": "upi"}
+    headers = {"Idempotency-Key": "payment-cross-user"}
+    first = client.post("/api/supplier-payments", json=body, headers=headers)
+    assert first.status_code == 201, first.text
+    with client.acting_as(2):
+        replay = client.post("/api/supplier-payments", json=body, headers=headers)
+    assert replay.status_code == 409, replay.text
+    with sqlite3.connect(env[1]) as con:
+        assert con.execute("SELECT COUNT(*) FROM supplier_payments").fetchone()[0] == 1
+
+
+def test_supplier_payment_omitted_paid_at_replays_same_payment(client):
+    body = {"supplier_id": 1, "amount": 100, "mode": "upi"}
+    headers = {"Idempotency-Key": "payment-omitted-date"}
+    first = client.post("/api/supplier-payments", json=body, headers=headers)
+    replay = client.post("/api/supplier-payments", json=body, headers=headers)
+    assert first.status_code == 201, first.text
+    assert replay.status_code == 200, replay.text
+    assert replay.json() == first.json()
+
+
+def test_supplier_payment_key_cannot_be_reused_on_another_endpoint(client, env):
+    key = "payment-cross-endpoint"
+    expense = client.post("/api/expenses", json={"category_code": "5100", "amount": 100, "mode": "bank",
+                                                  "description": "Cross-endpoint test"},
+                          headers={"Idempotency-Key": key})
+    assert expense.status_code == 201, expense.text
+    payment = client.post("/api/supplier-payments", json={"supplier_id": 1, "amount": 100, "mode": "upi"},
+                          headers={"Idempotency-Key": key})
+    assert payment.status_code == 409, payment.text
+    with sqlite3.connect(env[1]) as con:
+        assert con.execute("SELECT COUNT(*) FROM supplier_payments").fetchone()[0] == 0
+
+
+def test_supplier_payment_replay_does_not_reinsert_allocations(client, env):
+    purchase_row = post_purchase(client)
+    body = {"supplier_id": 1, "amount": 100000, "mode": "upi",
+            "allocations": [{"purchase_id": purchase_row["id"], "amount": 60000}]}
+    headers = {"Idempotency-Key": "payment-allocation-replay"}
+    first = client.post("/api/supplier-payments", json=body, headers=headers)
+    replay = client.post("/api/supplier-payments", json=body, headers=headers)
+    assert first.status_code == 201, first.text
+    assert replay.status_code == 200, replay.text
+    assert replay.json() == first.json()
+    assert len(replay.json()["allocations"]) == 1
+    with sqlite3.connect(env[1]) as con:
+        assert con.execute("SELECT COUNT(*) FROM supplier_payment_allocations").fetchone()[0] == 1
 
 
 def test_draft_purchase_blocks_item_and_supplier_deactivation_until_posted(client):

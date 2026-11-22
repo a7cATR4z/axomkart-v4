@@ -8,6 +8,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier, BrokenBarrierError
+from uuid import uuid4
 
 import pytest
 
@@ -338,9 +339,13 @@ def test_credit_adjust_on_a_non_credit_purchase_is_refused_even_for_a_free_line(
     assert snapshot(db) == before
 
 
+def supplier_payment(client, body):
+    return client.post("/api/supplier-payments", json=body, headers={"Idempotency-Key": f"purchase-return-{uuid4()}"})
+
+
 def _pay_in_full(client, purchase):
-    pay = client.post("/api/supplier-payments", json={"supplier_id": purchase["supplier_id"], "amount": purchase["total"], "mode": "upi",
-                                                      "cashier_id": 2, "allocations": [{"purchase_id": purchase["id"], "amount": purchase["total"]}]})
+    pay = supplier_payment(client, {"supplier_id": purchase["supplier_id"], "amount": purchase["total"], "mode": "upi",
+                                    "cashier_id": 2, "allocations": [{"purchase_id": purchase["id"], "amount": purchase["total"]}]})
     assert pay.status_code == 201, pay.text
 
 
@@ -375,8 +380,8 @@ def test_cash_refund_on_a_partly_unpaid_credit_purchase_leaves_the_outstanding_u
     """Owner decision 2 permits this. The refund does not reduce what is owed; use credit_adjust for the unpaid part."""
     client, db = env
     p = buy(client, [dal(10000, 10000)], mode="credit")                     # Rs 1,000.00 owed
-    assert client.post("/api/supplier-payments", json={"supplier_id": 1, "amount": 60000, "mode": "upi", "cashier_id": 2,
-                                                       "allocations": [{"purchase_id": p["id"], "amount": 60000}]}).status_code == 201
+    assert supplier_payment(client, {"supplier_id": 1, "amount": 60000, "mode": "upi", "cashier_id": 2,
+                                     "allocations": [{"purchase_id": p["id"], "amount": 60000}]}).status_code == 201
     assert pret(client, p, {1: 2000}, "cash").status_code == 201
     row = [x for x in client.get("/api/payables/outstanding?supplier_id=1").json() if x["purchase_id"] == p["id"]][0]
     assert row["outstanding"] == 40000 and row["credit_adjusted"] == 0
@@ -387,8 +392,8 @@ def test_cash_refund_on_a_partly_unpaid_credit_purchase_leaves_the_outstanding_u
 def test_credit_adjust_cannot_exceed_what_is_still_owed_on_the_purchase(env):
     client, db = env
     p = buy(client, [dal(10000, 10000)], mode="credit")                 # Rs 1,000.00 owed
-    pay = client.post("/api/supplier-payments", json={"supplier_id": 1, "amount": 60000, "mode": "upi", "cashier_id": 2,
-                                                      "allocations": [{"purchase_id": p["id"], "amount": 60000}]})
+    pay = supplier_payment(client, {"supplier_id": 1, "amount": 60000, "mode": "upi", "cashier_id": 2,
+                                    "allocations": [{"purchase_id": p["id"], "amount": 60000}]})
     assert pay.status_code == 201, pay.text                              # Rs 400.00 still owed
     before = snapshot(db)
     assert pret(client, p, {1: 5000}, "credit_adjust").status_code == 400   # would credit Rs 500.00
@@ -406,8 +411,8 @@ def test_later_payment_allocation_respects_an_earlier_credit_adjust_return(env):
     p = buy(client, [tea(2000, 50000)], mode="credit")                  # Rs 1,050.00
     assert pret(client, p, {1: 1000}, "credit_adjust").status_code == 201   # Rs 525.00 credited
     pay = {"supplier_id": 1, "amount": 105000, "mode": "upi", "cashier_id": 2}
-    assert client.post("/api/supplier-payments", json={**pay, "allocations": [{"purchase_id": p["id"], "amount": 52501}]}).status_code == 400
-    assert client.post("/api/supplier-payments", json={**pay, "allocations": [{"purchase_id": p["id"], "amount": 52500}]}).status_code == 201
+    assert supplier_payment(client, {**pay, "allocations": [{"purchase_id": p["id"], "amount": 52501}]}).status_code == 400
+    assert supplier_payment(client, {**pay, "allocations": [{"purchase_id": p["id"], "amount": 52500}]}).status_code == 201
 
 
 # ---------- rejections: each leaves nothing behind ----------

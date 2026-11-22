@@ -6,6 +6,7 @@ from app.services.errors import ServiceError
 from app.services.ledger import MODE_ACCOUNT, atomic, next_document_no, now_ist, post_journal, require_active_user
 
 PAYMENT_COLUMNS = "id, payment_no, paid_at, supplier_id, amount, mode, notes, cashier_id"
+CREATE_ENDPOINT = "POST /api/supplier-payments"
 
 
 def _allocations(db, payment_id: int) -> list[dict]:
@@ -47,7 +48,8 @@ def _check_payment_user(db, user_id: int) -> None:
         raise ServiceError(403, "A viewer cannot record supplier payments")
 
 
-def create_payment(db, body: dict) -> dict:
+def create_payment(db, body: dict, idempotency_key: str | None) -> tuple[dict, bool]:
+    key = support.require_key(idempotency_key)
     supplier = db.one("SELECT id FROM suppliers WHERE id = :id", {"id": body["supplier_id"]})
     if supplier is None:
         raise ServiceError(400, "Supplier not found")
@@ -61,8 +63,18 @@ def create_payment(db, body: dict) -> dict:
         raise ServiceError(422, "Payment date must use the shop's local time")
     if payment_datetime > current_datetime:
         raise ServiceError(400, "A supplier payment cannot be dated in the future")
+    request_body = {
+        "supplier_id": body["supplier_id"], "amount": body["amount"], "mode": body["mode"],
+        "paid_at": body.get("paid_at"), "notes": body.get("notes"),
+        "allocations": body.get("allocations") or [], "user_id": body["cashier_id"],
+    }
+    digest = support.request_hash(request_body)
     with atomic(db, immediate=True):
         _check_payment_user(db, body["cashier_id"])
+        prior = support.replay(db, key, CREATE_ENDPOINT, digest)
+        if prior is not None:
+            return prior, True
+        support.require_open_period(db, paid_at[:10])
         if body["mode"] == "cash":
             support.require_cash(db, body["amount"], now_ist()[:10])
         payment_no = next_document_no(db, "SP", "SP-")
@@ -88,7 +100,11 @@ def create_payment(db, body: dict) -> dict:
         )
         for allocation in body.get("allocations") or []:
             _insert_allocation(db, payment_id, allocation["purchase_id"], allocation["amount"], body["cashier_id"], paid_at)
-    return get_payment(db, payment_id)
+        document = get_payment(db, payment_id)
+        support.finish(db, key=key, endpoint=CREATE_ENDPOINT, digest=digest, user_id=body["cashier_id"],
+                       action="supplier_payment", reference=document["payment_no"], document=document,
+                       amount=document["amount"])
+        return document, False
 
 
 def allocate(db, payment_id: int, purchase_id: int, amount: int, user_id: int) -> dict:

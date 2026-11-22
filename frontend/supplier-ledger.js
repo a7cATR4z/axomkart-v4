@@ -2,13 +2,16 @@
 (function () {
   "use strict";
   const L = { pane: "bills", suppliers: [], balances: [], outstanding: [], unallocated: [], payments: [], purchases: [], items: [], returns: [], payment: null, selectedPurchase: null, busy: false };
+  const pendingPaymentKeys = new Map();
   const $ = (s) => document.querySelector(s);
   const esc = (v) => String(v == null ? "" : v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
   const money = (n) => new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" }).format((Number(n) || 0) / 100);
   const qtyText = (n) => (Number(n || 0) / 1000).toFixed(3).replace(/\.?0+$/, "") || "0";
   const errorText = (d, fallback) => Array.isArray(d) ? d.map((x) => (x.loc ? x.loc.slice(1).join(".") + ": " : "") + (x.msg || "Invalid input")).join("; ") : (typeof d === "string" && d ? d : fallback);
   async function api(path, options) {
-    const r = await window.fetch(path, Object.assign({ headers: { "Content-Type": "application/json" } }, options || {}));
+    const config = Object.assign({}, options || {});
+    config.headers = Object.assign({ "Content-Type": "application/json" }, config.headers || {});
+    const r = await window.fetch(path, config);
     let d = {}; try { d = await r.json(); } catch (_) { /* empty body */ }
     if (!r.ok) throw new Error(errorText(d.detail, "Request failed (" + r.status + ")"));
     return d;
@@ -19,6 +22,15 @@
   }
   function parseMoney(value) {
     return window.AxomKartMoney.parse(value);
+  }
+  function freshPaymentKey() {
+    return window.crypto && window.crypto.randomUUID ? window.crypto.randomUUID() : Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
+  }
+  function keyForPayment(payload) {
+    const signature = JSON.stringify(payload);
+    let key = pendingPaymentKeys.get(signature);
+    if (!key) { key = freshPaymentKey(); pendingPaymentKeys.set(signature, key); }
+    return { signature, key };
   }
   function parseQty(value) {
     const s = String(value || "").trim(); if (!/^\d+(?:\.\d{0,3})?$/.test(s)) return null;
@@ -151,7 +163,9 @@
     const s = supplier(supplierId); if (!window.confirm("Record " + money(amount) + " paid to " + (s ? s.name : "this supplier") + " by " + body.mode + "? This posts a permanent payment entry.")) return;
     L.busy = true;
     try {
-      const saved = await api("/api/supplier-payments", { method: "POST", body: JSON.stringify(body) });
+      const pending = keyForPayment(body);
+      const saved = await api("/api/supplier-payments", { method: "POST", headers: { "Idempotency-Key": pending.key }, body: pending.signature });
+      pendingPaymentKeys.delete(pending.signature);
       form.reset(); $("#sp-purchase").innerHTML = '<option value="">Leave unallocated</option>'; $("#sp-allocation-amount").disabled = true;
       await loadSupplierLedgerView(); await openPayment(saved.id); notify("Supplier payment " + saved.payment_no + " recorded · " + money(saved.amount), true);
     } catch (e) { notify("Payment not recorded: " + e.message, false); }

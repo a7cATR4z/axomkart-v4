@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from app.db.deps import get_db
@@ -32,13 +32,18 @@ class AllocateIn(AllocationIn):
 
 
 @router.post("", status_code=201)
-def create_payment(body: PaymentIn, user: Principal = Depends(require_user), db=Depends(get_db)):
+def create_payment(body: PaymentIn, response: Response, idempotency_key: str | None = Header(default=None),
+                   user: Principal = Depends(require_user), db=Depends(get_db)):
     if body.paid_at is not None and body.paid_at.utcoffset() is not None:
         raise HTTPException(status_code=422, detail="Payment date must use the shop's local time without a timezone offset")
     data = body.model_dump()
     data["cashier_id"] = user.id
     data["paid_at"] = body.paid_at.strftime("%Y-%m-%d %H:%M:%S") if body.paid_at else None
-    return payments.create_payment(db, data)
+    document, replayed = payments.create_payment(db, data, idempotency_key)
+    if replayed:
+        response.status_code = 200
+        response.headers["Idempotent-Replay"] = "true"
+    return document
 
 
 @router.get("")

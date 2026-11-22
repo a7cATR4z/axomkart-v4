@@ -622,7 +622,8 @@ def test_drawings_and_deposits_are_not_cash_variance_and_real_flows_feed_expecte
     sale = client.post("/api/bills", json={"cashier_id": 2, "lines": [{"item_id": 4, "qty_milli": 1000}],
                                            "payments": [{"mode": "cash", "amount": 2500}]})
     assert sale.status_code == 201, sale.text
-    pay = client.post("/api/supplier-payments", json={"supplier_id": 1, "amount": 4000, "mode": "cash", "cashier_id": 2})
+    pay = client.post("/api/supplier-payments", json={"supplier_id": 1, "amount": 4000, "mode": "cash", "cashier_id": 2},
+                      headers={"Idempotency-Key": "day-close-cash-supplier-payment"})
     assert pay.status_code == 201, pay.text
     assert move(client, "owner_drawing", 10000).status_code == 201
     assert move(client, "bank_deposit", 20000, user=4).status_code == 201
