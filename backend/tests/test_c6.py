@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from itertools import count
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 
@@ -362,7 +363,7 @@ def test_sale_after_day_close_is_included_in_approved_repeat_close(env, clock, m
     sale = client.post("/api/bills", json={
         "cashier_id": 2, "lines": [{"item_id": 4, "qty_milli": 1000}],
         "payments": [{"mode": "cash", "amount": 2500}],
-    })
+    }, headers={"Idempotency-Key": f"c6-day-close-sale-{uuid4()}"})
     assert sale.status_code == 201, sale.text
     assert q(db, "SELECT expected_cash, counted_cash FROM day_close WHERE business_date=? AND close_no=1", (day,)) == [
         (117000, 117000)]
@@ -620,7 +621,8 @@ def test_drawings_and_deposits_are_not_cash_variance_and_real_flows_feed_expecte
                                           "lines": [{"item_id": 4, "qty_milli": 5000, "unit_cost": 2000}]})
     assert r.status_code == 201, r.text
     sale = client.post("/api/bills", json={"cashier_id": 2, "lines": [{"item_id": 4, "qty_milli": 1000}],
-                                           "payments": [{"mode": "cash", "amount": 2500}]})
+                                           "payments": [{"mode": "cash", "amount": 2500}]},
+                       headers={"Idempotency-Key": f"c6-real-cash-sale-{uuid4()}"})
     assert sale.status_code == 201, sale.text
     pay = client.post("/api/supplier-payments", json={"supplier_id": 1, "amount": 4000, "mode": "cash", "cashier_id": 2},
                       headers={"Idempotency-Key": "day-close-cash-supplier-payment"})

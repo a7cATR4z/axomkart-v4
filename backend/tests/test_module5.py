@@ -5,6 +5,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 
@@ -86,7 +87,7 @@ def buy(client, item_id, qty_milli, unit_cost, bill_no, **line_extra):
 def sale(client, lines, payments, **over):
     body = {"cashier_id": 2, "lines": lines, "payments": payments}
     body.update(over)
-    return client.post("/api/bills", json=body)
+    return client.post("/api/bills", json=body, headers={"Idempotency-Key": f"sale-{uuid4()}"})
 
 
 def journal(db_path, bill_id):
@@ -219,7 +220,7 @@ def test_split_payment_with_change_on_the_cash_part(env):
     assert_books_ok(client, db)
 
 
-def test_credit_sale_goes_to_customer_balance_and_receivables(env):
+def test_mixed_credit_remainder_and_credit_sale_goes_to_customer_balance(env):
     client, db = env
     buy(client, 3, 10000, 18900, "T1")
     bill = sale(client, [{"item_id": 3, "qty_milli": 1000}], [{"mode": "credit", "amount": 22000}], customer_id=1).json()
@@ -251,6 +252,7 @@ def test_payment_rules(env):
     assert q(db, "SELECT COUNT(*) FROM bills") == [(0,)] and q(db, "SELECT COUNT(*) FROM journal_entries WHERE source_type='sale'") == [(0,)]
     ok = sale(client, one, [{"mode": "cash", "amount": 22000}])
     assert ok.status_code == 201 and ok.json()["invoice_no"] == "1001"     # failed attempts used no invoice number
+
 
 
 # ---------- round-off settings ----------
@@ -390,7 +392,7 @@ def test_inactive_customer_cannot_preview_or_post_a_new_sale(env):
         "payments":[{"mode":"cash","amount":65000}],
     }
     preview = client.post("/api/bills/preview", json=body)
-    posted = client.post("/api/bills", json=body)
+    posted = client.post("/api/bills", json=body, headers={"Idempotency-Key": "inactive-customer-bill"})
     assert preview.status_code == 400 and "not active" in preview.json()["detail"]
     assert posted.status_code == 400 and "not active" in posted.json()["detail"]
     assert q(db_path, "SELECT COUNT(*) FROM bills")[0][0] == 0
@@ -418,7 +420,8 @@ def test_bill_pricing_and_history_write_serialize_item_identity_change(env, monk
         "payments": [{"mode": "cash", "amount": 7000}],
     }
     with ThreadPoolExecutor(max_workers=2) as pool:
-        bill_future = pool.submit(client.post, "/api/bills", json=bill_body)
+        bill_future = pool.submit(client.post, "/api/bills", json=bill_body,
+                                  headers={"Idempotency-Key": "pack-identity-concurrency-sale"})
         assert entered_price.wait(5), "bill did not reach pricing gate"
         update_started = threading.Event()
         def update_pack():
@@ -473,3 +476,119 @@ def test_purchase_validation_and_draft_write_serialize_item_pack_change(env, mon
 
     assert purchase_response.status_code == 201, purchase_response.text
     assert update_response.status_code == 409, update_response.text
+
+
+# ---------- Till P0 duplicate-sale protection ----------
+def _sale_body(lines=None, payments=None):
+    return {
+        "lines": lines or [{"item_id": 1, "qty_milli": 1000}],
+        "payments": payments or [{"mode": "cash", "amount": 14000}],
+    }
+
+
+def _sale_counts(db):
+    return {
+        "bills": q(db, "SELECT COUNT(*) FROM bills WHERE status='posted'")[0][0],
+        "payments": q(db, "SELECT COUNT(*) FROM payments")[0][0],
+        "journals": q(db, "SELECT COUNT(*) FROM journal_entries WHERE source_type='sale'")[0][0],
+        "stock": q(db, "SELECT COUNT(*) FROM stock_movements WHERE reason='sale'")[0][0],
+        "idempotency_keys": q(db, "SELECT COUNT(*) FROM idempotency_keys WHERE endpoint='POST /api/bills'")[0][0],
+        "next_invoice_no": q(db, "SELECT value FROM settings WHERE key='next_invoice_no'")[0][0],
+    }
+
+
+def test_bill_creation_requires_idempotency_key_without_consuming_state(env):
+    client, db = env
+    buy(client, 1, 5000, 10000, "P-IDEM")
+    before = _sale_counts(db)
+    response = client.post("/api/bills", json=_sale_body())
+    assert response.status_code == 422, response.text
+    assert _sale_counts(db) == before
+
+
+def test_same_bill_key_replays_snapshot_and_different_key_posts_distinct_sale(env):
+    client, db = env
+    buy(client, 1, 5000, 10000, "P-IDEM-REPLAY")
+    body = _sale_body()
+    with client.acting_as(2):
+        first = client.post("/api/bills", json=body, headers={"Idempotency-Key": "sale-replay-one"})
+        replay = client.post("/api/bills", json=body, headers={"Idempotency-Key": "sale-replay-one"})
+        second_intent = client.post("/api/bills", json=body, headers={"Idempotency-Key": "sale-replay-two"})
+    assert first.status_code == 201, first.text
+    assert replay.status_code == 200, replay.text
+    assert replay.headers.get("Idempotent-Replay") == "true"
+    assert replay.json() == first.json()
+    assert second_intent.status_code == 201, second_intent.text
+    assert second_intent.json()["id"] != first.json()["id"]
+    assert (first.json()["invoice_no"], second_intent.json()["invoice_no"]) == ("1001", "1002")
+    assert _sale_counts(db) == {"bills": 2, "payments": 2, "journals": 2, "stock": 2,
+                                "idempotency_keys": 2, "next_invoice_no": "1003"}
+    assert q(db, "SELECT COUNT(*) FROM audit_log WHERE action='sale'") == [(2,)]
+
+
+def test_bill_idempotency_key_conflicts_on_changed_request_without_second_post(env):
+    client, db = env
+    buy(client, 1, 5000, 10000, "P-IDEM-CONFLICT")
+    key = {"Idempotency-Key": "sale-changed-body"}
+    with client.acting_as(2):
+        first = client.post("/api/bills", json=_sale_body(), headers=key)
+        changed = client.post("/api/bills", json=_sale_body(
+            [{"item_id": 1, "qty_milli": 2000}], [{"mode": "cash", "amount": 28000}]), headers=key)
+    assert first.status_code == 201, first.text
+    assert changed.status_code == 409, changed.text
+    assert _sale_counts(db) == {"bills": 1, "payments": 1, "journals": 1, "stock": 1,
+                                "idempotency_keys": 1, "next_invoice_no": "1002"}
+
+
+def test_bill_idempotency_key_reused_by_different_user_conflicts(env):
+    client, db = env
+    buy(client, 1, 5000, 10000, "P-IDEM-USER")
+    body = _sale_body()
+    headers = {"Idempotency-Key": "sale-cross-user"}
+    with client.acting_as(1):
+        first = client.post("/api/bills", json=body, headers=headers)
+    with client.acting_as(2):
+        other_user = client.post("/api/bills", json=body, headers=headers)
+    assert first.status_code == 201, first.text
+    assert other_user.status_code == 409, other_user.text
+    assert _sale_counts(db) == {"bills": 1, "payments": 1, "journals": 1, "stock": 1,
+                                "idempotency_keys": 1, "next_invoice_no": "1002"}
+
+
+def test_bill_idempotency_replay_skips_stock_recheck(env):
+    client, db = env
+    buy(client, 1, 1000, 10000, "P-IDEM-EMPTY-AFTER-SALE")
+    body = _sale_body()
+    headers = {"Idempotency-Key": "sale-replay-after-stock-empty"}
+    with client.acting_as(2):
+        first = client.post("/api/bills", json=body, headers=headers)
+        assert first.status_code == 201, first.text
+        assert q(db, "SELECT qty_milli FROM stock_valuation WHERE item_id=1") == [(0,)]
+        replay = client.post("/api/bills", json=body, headers=headers)
+    assert replay.status_code == 200, replay.text
+    assert replay.headers.get("Idempotent-Replay") == "true"
+    assert replay.json() == first.json()
+    assert _sale_counts(db) == {"bills": 1, "payments": 1, "journals": 1, "stock": 1,
+                                "idempotency_keys": 1, "next_invoice_no": "1002"}
+
+
+def test_concurrent_same_bill_key_posts_once(env):
+    client, db = env
+    buy(client, 1, 5000, 10000, "P-IDEM-RACE")
+    # Keep actor derivation stable even if the two test threads overlap their request contexts.
+    body = {**_sale_body(), "cashier_id": 2}
+    headers = {"Idempotency-Key": "sale-concurrent-same-key"}
+    barrier = threading.Barrier(2)
+
+    def post_same_intent():
+        barrier.wait(timeout=5)
+        with client.acting_as(2):
+            return client.post("/api/bills", json=body, headers=headers)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = [future.result(timeout=15) for future in [pool.submit(post_same_intent) for _ in range(2)]]
+    assert sorted(response.status_code for response in responses) == [200, 201]
+    assert responses[0].json() == responses[1].json()
+    assert responses[0].headers.get("Idempotent-Replay") == "true" or responses[1].headers.get("Idempotent-Replay") == "true"
+    assert _sale_counts(db) == {"bills": 1, "payments": 1, "journals": 1, "stock": 1,
+                                "idempotency_keys": 1, "next_invoice_no": "1002"}

@@ -2,6 +2,7 @@
 import sqlite3
 import sys
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 
@@ -71,7 +72,7 @@ def sale_client(tmp_path):
                     {"mode": "cash", "amount": cash_paid, "tendered": cash_paid + 500},
                     {"mode": "credit", "amount": paid - cash_paid},
                 ],
-            })
+            }, headers={"Idempotency-Key": f"m6-receipt-sale-{uuid4()}"})
             assert saved.status_code == 201, saved.text
             assert saved.json()["voided"] is False
             yield client, db_path, saved.json()

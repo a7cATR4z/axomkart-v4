@@ -100,6 +100,8 @@ Example (Rs 140.00 per kg Toor Dal, 1.104 kg, paid in cash; amounts are paise, q
  "payments": [{"mode": "cash", "amount": 15500, "tendered": 20000}]}
 ```
 Call the preview first to get the net total (here 15500). A bill needs payments that add up to exactly the net total.
+`POST /api/bills` requires an `Idempotency-Key`. Repeating the same sale payload with that key returns the original saved bill snapshot; a changed payload with the same key returns 409. The cashier screen keeps the key for retries until success, but a page reload loses it, so check Bill history before re-entering after an unclear response.
+Each first-post sale also writes one `audit_log` row (`action='sale'`) containing the saved response snapshot; an idempotent replay returns that snapshot without adding another audit row.
 Not in Module 5: offers, loyalty, returns, voids, inter-state (IGST) sales, customer receipts.
 
 

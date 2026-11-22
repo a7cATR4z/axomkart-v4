@@ -1,6 +1,6 @@
 from typing import Literal
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Header, Query, Response
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
@@ -49,11 +49,17 @@ def preview_bill(body: BillIn, user: Principal = Depends(require_user), db=Depen
 
 
 @router.post("", status_code=201)
-def create_bill(body: BillIn, user: Principal = Depends(require_user), db=Depends(get_db)):
+def create_bill(body: BillIn, response: Response, idempotency_key: str | None = Header(default=None),
+                user: Principal = Depends(require_user), db=Depends(get_db)):
     data = body.model_dump(mode="json")
-    check_approver(db, user, data["override_by"], data.pop("approver_pin"))
+    approver_pin = data.pop("approver_pin")
+    check_approver(db, user, data["override_by"], approver_pin)
     data["cashier_id"] = user.id
-    return billing.create_bill(db, data)
+    document, replayed = billing.create_bill(db, data, idempotency_key)
+    if replayed:
+        response.status_code = 200
+        response.headers["Idempotent-Replay"] = "true"
+    return document
 
 
 @router.get("")

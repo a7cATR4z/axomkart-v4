@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 from itertools import count
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 
@@ -157,7 +158,7 @@ def snapshot(db_path):
 def sale(client, lines, amount, **over):
     body = {"cashier_id": 2, "lines": lines, "payments": [{"mode": "cash", "amount": amount}]}
     body.update(over)
-    return client.post("/api/bills", json=body)
+    return client.post("/api/bills", json=body, headers={"Idempotency-Key": f"c5-sale-{uuid4()}"})
 
 
 def milk_batches(client, db):
@@ -992,6 +993,7 @@ def test_batch_fields_validation(env):
         assert client.post("/api/stock-adjustments", json=body, headers=hdr).status_code == 422, body
     for value in ("yes", 1, None):
         r = client.post("/api/bills", json={"cashier_id": 2, "lines": [{"item_id": 3, "qty_milli": 1000, "auto_batch": value}],
-                                            "payments": [{"mode": "cash", "amount": 2400}]})
+                                            "payments": [{"mode": "cash", "amount": 2400}]},
+                        headers={"Idempotency-Key": f"c5-bill-invalid-batch-{value}"})
         assert r.status_code == 422, value
     assert snapshot(db) == before

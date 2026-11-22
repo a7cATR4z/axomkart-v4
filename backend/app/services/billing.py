@@ -4,6 +4,7 @@ One call creates and posts a bill inside a single transaction. The database chec
 that the payments add up to the net total. Offers, loyalty, returns and voids are not part of this module.
 """
 from app.services.errors import ServiceError
+from app.services import c6_support as support
 from app.services.ledger import atomic, now_ist, post_journal, require_active_user
 from app.services.money import div_half_up
 from app.services.sales_math import bill_round_off, sale_line_amounts
@@ -308,9 +309,26 @@ def _check_batches(db, lines: list[dict], today: str) -> None:
             raise ServiceError(400, f"Line {number}: batch {batch['batch_no']} holds only {held}, {drawn[batch_id]} needed")
 
 
-def create_bill(db, body: dict) -> dict:
+CREATE_ENDPOINT = "POST /api/bills"
+
+
+def create_bill(db, body: dict, idempotency_key: str | None) -> tuple[dict, bool]:
+    key = support.require_key(idempotency_key)
+    digest_body = {k: v for k, v in body.items() if k != "approver_pin"}
+    digest = support.request_hash(digest_body)
     with atomic(db, immediate=True):
-        return _create_bill_locked(db, body)
+        require_active_user(db, body["cashier_id"], "Cashier")
+        role = db.one("SELECT role FROM users WHERE id = :id", {"id": body["cashier_id"]})["role"]
+        if role == "viewer":
+            raise ServiceError(400, "A viewer cannot create bills")
+        prior = support.replay(db, key, CREATE_ENDPOINT, digest)
+        if prior is not None:
+            return prior, True
+        document = _create_bill_locked(db, body)
+        support.finish(db, key=key, endpoint=CREATE_ENDPOINT, digest=digest, user_id=body["cashier_id"],
+                       action="sale", reference=document["invoice_no"], document=document,
+                       amount=document["net_total"])
+        return document, False
 
 
 def _create_bill_locked(db, body: dict) -> dict:

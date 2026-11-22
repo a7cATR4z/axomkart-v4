@@ -4,6 +4,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier, BrokenBarrierError
+from uuid import uuid4
 
 import pytest
 
@@ -84,7 +85,7 @@ def buy(client, item_id, qty_milli, unit_cost, bill_no, **line_extra):
 def sale(client, lines, payments, **over):
     body = {"cashier_id": 2, "lines": lines, "payments": payments}
     body.update(over)
-    return client.post("/api/bills", json=body)
+    return client.post("/api/bills", json=body, headers={"Idempotency-Key": f"m6-sale-{uuid4()}"})
 
 
 def journal(db_path, bill_id):

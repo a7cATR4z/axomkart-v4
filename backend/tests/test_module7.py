@@ -2,6 +2,7 @@
 import sqlite3
 import sys
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 
@@ -68,7 +69,7 @@ def make_bill(client, mode="credit", customer_id=1):
         "cashier_id": 2, "customer_id": customer_id,
         "lines": [{"item_id": 1, "qty_milli": 3000}],
         "payments": [{"mode": mode, "amount": 66000}],
-    })
+    }, headers={"Idempotency-Key": f"m7-bill-{uuid4()}"})
     assert response.status_code == 201, response.text
     return response.json()
 

@@ -312,7 +312,8 @@ def test_opening_is_recorded_against_the_logged_in_user(env):
 
 
 def test_the_viewer_role_rules_still_apply_to_the_logged_in_user(env):
-    r = call(env, VIEWER, "POST", "/api/bills", json={"lines": [{"item_id": 1, "qty_milli": 1000}]})
+    r = call(env, VIEWER, "POST", "/api/bills", json={"lines": [{"item_id": 1, "qty_milli": 1000}]},
+             headers={"Idempotency-Key": "viewer-bill-forbidden"})
     assert r.status_code == 400 and "viewer" in r.text.lower()                       # the old role rule, now about the real user
 
 
@@ -327,11 +328,12 @@ APPROVALS = [("/api/bills", BILL, "override_by"), ("/api/returns", RETURN, "appr
 
 @pytest.mark.parametrize(("url", "base", "field"), APPROVALS)
 def test_another_approver_needs_their_own_pin(env, url, base, field):
-    missing = call(env, CASHIER, "POST", url, json={**base, field: MANAGER})
+    bill_key = {"Idempotency-Key": f"bill-approval-{field}"} if url == "/api/bills" else {}
+    missing = call(env, CASHIER, "POST", url, json={**base, field: MANAGER}, headers=bill_key)
     assert missing.status_code == 403 and "pin" in missing.text.lower()
-    wrong = call(env, CASHIER, "POST", url, json={**base, field: MANAGER, "approver_pin": "482916"})
+    wrong = call(env, CASHIER, "POST", url, json={**base, field: MANAGER, "approver_pin": "482916"}, headers=bill_key)
     assert wrong.status_code == 403
-    someone_elses = call(env, CASHIER, "POST", url, json={**base, field: MANAGER, "approver_pin": pin(OWNER)})
+    someone_elses = call(env, CASHIER, "POST", url, json={**base, field: MANAGER, "approver_pin": pin(OWNER)}, headers=bill_key)
     assert someone_elses.status_code == 403
     right = call(env, CASHIER, "POST", url, json={**base, field: MANAGER, "approver_pin": pin(MANAGER)})
     assert right.status_code not in (401, 403) or "pin" not in right.text.lower()   # the PIN step passed; the business rules answer

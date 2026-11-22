@@ -6,6 +6,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 
@@ -178,7 +179,7 @@ def test_pack_sale_history_locks_pack_and_its_base(env):
     sale = client.post("/api/bills", json={
         "cashier_id":2,"lines":[{"item_id":pack,"qty_milli":1000}],
         "payments":[{"mode":"cash","amount":preview.json()["net_total"]}],
-    })
+    }, headers={"Idempotency-Key": f"m9-sale-{uuid4()}"})
     assert sale.status_code == 201, sale.text
     con = sqlite3.connect(db_path)
     assert con.execute("SELECT COUNT(*) FROM stock_movements WHERE item_id=?", (pack,)).fetchone()[0] == 0
@@ -209,7 +210,8 @@ def test_inactive_customer_is_rejected_for_new_bill_but_can_pay_receipt(env):
     line = {"item_id": make_item(client), "qty_milli":1000}
     bill = {"cashier_id":2,"customer_id":customer,"lines":[line],"payments":[{"mode":"cash","amount":65000}]}
     assert client.post("/api/bills/preview", json=bill).status_code == 400
-    assert client.post("/api/bills", json=bill).status_code == 400
+    assert client.post("/api/bills", json=bill,
+                       headers={"Idempotency-Key": f"m9-inactive-customer-{uuid4()}"}).status_code == 400
     receipt = client.post("/api/customer-receipts", json={"customer_id":customer,"amount":1000,"mode":"cash","cashier_id":2})
     assert receipt.status_code == 201, receipt.text
 
