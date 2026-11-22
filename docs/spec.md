@@ -191,6 +191,7 @@ Known limitations under the frozen schema (owner-accepted; no schema workaround 
 - A cash/UPI/bank refund on a credit purchase does not change its outstanding payable (Supplier Payables is not touched). That is correct for a
   fully paid purchase; for a partly unpaid one, use `credit_adjust` for the unpaid part.
 - **No idempotency key for purchase returns.** The shared idempotency mechanism is used by selected posting routes, including supplier-payment creation, but purchase returns do not use it. Retrying a partial return request can create a second return, bounded by the quantity still left on the purchase line.
+- **Supplier payment retry limits:** creation requires an idempotency key and replays the response snapshot saved at creation. If allocations are added later, a replay still returns that original snapshot; fetch the payment detail for current allocations. The browser keeps a pending key in memory only, so a page reload loses it. After an unclear response followed by a reload, check the supplier payment list before re-entering the payment; a new key cannot deduplicate against the earlier request.
 
 ## 14. Stock adjustments, wastage, batches and expiry (prompt-pack C5): owner decisions and limits (2026-11-12)
 Owner-approved 2026-11-12 after audit. Implemented and verified against the frozen schema; authentication was a go-live prerequisite and is addressed by M3 (section 17, awaiting audit).

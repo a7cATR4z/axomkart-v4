@@ -390,6 +390,7 @@ def test_cash_supplier_payment_cannot_overdraw_ledger_and_success_uses_opening_c
 
 def test_backdated_cash_supplier_payment_cannot_bypass_todays_cash_floor(client, monkeypatch):
     from app.services import payments as payment_service
+    # Pin today to Nov 22 so the Nov 5 payment remains backdated as the calendar advances.
     monkeypatch.setattr(payment_service, "now_ist", lambda: "2026-11-22 12:00:00")
     opening = client.post("/api/opening", json={"as_of": "2026-11-01", "cash": 10000})
     assert opening.status_code == 201, opening.text
@@ -404,6 +405,27 @@ def test_backdated_cash_supplier_payment_cannot_bypass_todays_cash_floor(client,
     assert client.get("/api/supplier-payments?supplier_id=1").json() == []
     cash = next(row for row in client.get("/api/reports/trial-balance").json() if row["code"] == "1000")
     assert cash["net"] == 0
+
+
+def test_supplier_payment_first_post_in_locked_period_is_refused_without_consuming_key_or_number(client, env, monkeypatch):
+    from app.services import payments as payment_service
+    monkeypatch.setattr(payment_service, "now_ist", lambda: "2026-11-22 12:00:00")
+    with sqlite3.connect(env[1]) as con:
+        con.execute("UPDATE settings SET value='2026-11-15' WHERE key='period_locked_through'")
+
+    body = {"supplier_id": 1, "amount": 100, "mode": "upi", "paid_at": "2026-11-10T10:00:00"}
+    headers = {"Idempotency-Key": "supplier-payment-locked-period"}
+    refused = client.post("/api/supplier-payments", json=body, headers=headers)
+    assert refused.status_code == 400 and "locked" in refused.json()["detail"].lower()
+    assert client.get("/api/supplier-payments?supplier_id=1").json() == []
+    with sqlite3.connect(env[1]) as con:
+        assert con.execute("SELECT COUNT(*) FROM journal_entries WHERE source_type='supplier_payment'").fetchone()[0] == 0
+
+        # The rejected transaction did not save the key; after unlock, the same intent posts once as SP-1.
+        con.execute("UPDATE settings SET value='' WHERE key='period_locked_through'")
+    accepted = client.post("/api/supplier-payments", json=body, headers=headers)
+    assert accepted.status_code == 201, accepted.text
+    assert accepted.json()["payment_no"] == "SP-1"
 
 
 def test_concurrent_cash_supplier_payments_cannot_overdraw_ledger(env):
