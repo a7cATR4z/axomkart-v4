@@ -10,7 +10,7 @@ function checkout() {
   const window = { crypto: { randomUUID: () => `sale-key-${++serial}` } };
   vm.runInNewContext(fs.readFileSync(path.join(frontend, "sale-checkout.js"), "utf8"), { window, JSON, Map, String, Number });
   const keys = window.AxomSaleCheckout.createPendingKeyStore();
-  return { keys, attempts: window.AxomSaleCheckout.createAttemptStore(keys) };
+  return { window, keys, attempts: window.AxomSaleCheckout.createAttemptStore(keys) };
 }
 
 test("sale key store reuses an unchanged intent, rotates on change, and clears after success", () => {
@@ -58,4 +58,53 @@ test("checkout helper loads before app.js with the same cache version", () => {
   assert.ok(appTag, "app.js script tag exists");
   assert.ok(html.indexOf(checkoutTag[0]) < html.indexOf(appTag[0]), "checkout helper precedes app.js");
   assert.equal(checkoutTag[1], appTag[1], "both scripts use the same cache version");
+});
+
+test("tender total sums the selected cash, non-cash, and credit remainder", () => {
+  const { window } = checkout();
+  assert.equal(window.AxomSaleCheckout.tenderTotal([
+    { mode: "cash", amount: 12000 }, { mode: "upi", amount: 7000 }, { mode: "credit", amount: 3000 },
+  ]), 22000);
+});
+
+test("tender validation accepts exact split and credit remainder, rejects invalid rows", () => {
+  const { window } = checkout();
+  const validate = window.AxomSaleCheckout.validateTenders;
+  assert.equal(validate([
+    { mode: "cash", amount: 12000, tendered: 13000 }, { mode: "upi", amount: 7000 }, { mode: "credit", amount: 3000 },
+  ], 22000, true), true);
+  assert.equal(validate([{ mode: "cash", amount: 10 }, { mode: "cash", amount: 10 }], 20, true), false);
+  assert.equal(validate([{ mode: "cash", amount: 19 }], 20, true), false);
+  assert.equal(validate([{ mode: "cash", amount: 20 }, { mode: "upi", amount: 0 }], 20, true), false);
+  assert.equal(validate([{ mode: "cash", amount: 20, tendered: 19 }], 20, true), false);
+  assert.equal(validate([{ mode: "credit", amount: 20 }], 20, false), false);
+});
+
+test("zero tender rows are dropped without changing the remaining tender order", () => {
+  const { window } = checkout();
+  const rows = [
+    { mode: "cash", amount: 4000 },
+    { mode: "upi", amount: 0 },
+    { mode: "credit", amount: 10000 },
+  ];
+  const normalized = window.AxomSaleCheckout.dropZeroTenderRows(rows);
+  assert.deepEqual(normalized, [rows[0], rows[2]]);
+  assert.deepEqual(rows.map((row) => row.mode), ["cash", "upi", "credit"], "input rows are not mutated");
+});
+
+test("sale review becomes stale when payable or material line data changes", () => {
+  const { window } = checkout();
+  const matches = window.AxomSaleCheckout.saleReviewMatches;
+  const reviewed = {
+    net_total: 21000,
+    customer_id: 1,
+    whole_bill_discount_paise: 1000,
+    lines: [{ item_id: 3, qty_milli: 1000, discount: 1000 }],
+  };
+  assert.equal(matches(reviewed, JSON.parse(JSON.stringify(reviewed))), true);
+  assert.equal(matches(reviewed, { ...reviewed, net_total: 20999 }), false);
+  assert.equal(matches(reviewed, { ...reviewed, lines: [{ ...reviewed.lines[0], qty_milli: 2000 }] }), false);
+  assert.equal(matches(reviewed, { ...reviewed, customer_id: 2 }), false);
+  assert.equal(matches(reviewed, { ...reviewed, lines: [{ ...reviewed.lines[0], discount: 999 }] }), false);
+  assert.equal(matches(reviewed, { ...reviewed, whole_bill_discount_paise: 999 }), false);
 });

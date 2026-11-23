@@ -1,4 +1,6 @@
 """Module 5: sales billing core. Every test uses a throwaway database built from schema.sql."""
+import json
+import re
 import sqlite3
 import sys
 import threading
@@ -209,7 +211,7 @@ def test_manual_line_discount_is_saved_and_reduces_tax_base(env):
 
 
 # ---------- payments: split and credit ----------
-def test_split_payment_with_change_on_the_cash_part(env):
+def test_mixed_split_payment_with_change_on_the_cash_part(env):
     client, db = env
     buy(client, 3, 10000, 18900, "T1")
     pays = [{"mode": "upi", "amount": 33000, "ref": "UPI123"}, {"mode": "cash", "amount": 33000, "tendered": 50000}]
@@ -232,6 +234,7 @@ def test_mixed_credit_remainder_and_credit_sale_goes_to_customer_balance(env):
     bill2 = sale(client, [{"item_id": 3, "qty_milli": 1000}],
                  [{"mode": "cash", "amount": 12000}, {"mode": "credit", "amount": 10000}], customer_id=1).json()
     assert bill2["credit_due"] == 10000
+    assert [(p["mode"], p["amount"]) for p in bill2["payments"]] == [("cash", 12000), ("credit", 10000)]
     assert q(db, "SELECT balance FROM customer_balance WHERE customer_id=1") == [(32000,)]
     assert_books_ok(client, db)
 
@@ -243,7 +246,7 @@ def test_payment_rules(env):
     assert sale(client, one, [{"mode": "credit", "amount": 22000}]).status_code == 400          # credit needs a customer
     assert sale(client, one, [{"mode": "cash", "amount": 21999}]).status_code == 400            # short
     assert sale(client, one, [{"mode": "cash", "amount": 22001}]).status_code == 400            # over
-    assert sale(client, one, [{"mode": "cash", "amount": 11000}, {"mode": "cash", "amount": 11000}]).status_code == 422
+    assert sale(client, one, [{"mode": "cash", "amount": 11000}, {"mode": "cash", "amount": 11000}]).status_code == 422  # duplicate payment mode
     assert sale(client, one, [{"mode": "upi", "amount": 22000, "tendered": 22000}]).status_code == 422
     assert sale(client, one, [{"mode": "cash", "amount": 22000, "tendered": 21000}]).status_code == 422
     assert sale(client, one, None).status_code == 422 and sale(client, one, []).status_code == 422
@@ -592,3 +595,602 @@ def test_concurrent_same_bill_key_posts_once(env):
     assert responses[0].headers.get("Idempotent-Replay") == "true" or responses[1].headers.get("Idempotent-Replay") == "true"
     assert _sale_counts(db) == {"bills": 1, "payments": 1, "journals": 1, "stock": 1,
                                 "idempotency_keys": 1, "next_invoice_no": "1002"}
+
+# ---------- Till P1a discount and tender contract (tests only) ----------
+def test_mixed_tender_rejects_zero_rows_sent_directly(env):
+    client, db = env
+    buy(client, 3, 1000, 18900, "P-ZERO-TENDER")
+    before = _sale_counts(db)
+    response = sale(client, [{"item_id": 3, "qty_milli": 1000}], [
+        {"mode": "cash", "amount": 22000}, {"mode": "upi", "amount": 0},
+    ])
+    assert response.status_code == 422, response.text
+    assert _sale_counts(db) == before
+
+
+def test_split_tender_printed_receipt_shows_each_payment(env):
+    client, _db = env
+    buy(client, 3, 10000, 18900, "P-SPLIT-RECEIPT")
+    posted = sale(client, [{"item_id": 3, "qty_milli": 3000}], [
+        {"mode": "upi", "amount": 33000, "ref": "UPI123"},
+        {"mode": "cash", "amount": 33000, "tendered": 50000},
+    ])
+    assert posted.status_code == 201, posted.text
+    receipt = client.get(f"/api/bills/{posted.json()['id']}/print?format=80mm")
+    assert receipt.status_code == 200
+    assert "upi" in receipt.text and "₹330.00" in receipt.text
+    assert "cash" in receipt.text and "Cash received ₹500.00 · Change ₹170.00" in receipt.text
+
+
+def test_discounted_cash_upi_credit_sale_reconciles_journal_cogs_and_receipt(env):
+    client, db = env
+    buy(client, 3, 3000, 18900, "P-DISCOUNTED-MIXED-TENDER")
+    posted = sale(client, [
+        {"item_id": 3, "qty_milli": 1000},
+        {"item_id": 3, "qty_milli": 1000},
+    ], [
+        {"mode": "cash", "amount": 8000},
+        {"mode": "upi", "amount": 15000},
+        {"mode": "credit", "amount": 20000},
+    ], customer_id=1, whole_bill_discount_paise=1000)
+    assert posted.status_code == 201, posted.text
+    bill = posted.json()
+    assert bill["net_total"] == 43000
+    assert [(row["mode"], row["amount"]) for row in bill["payments"]] == [
+        ("cash", 8000), ("upi", 15000), ("credit", 20000),
+    ]
+    assert [line["discount"] for line in bill["lines"]] == [500, 500]
+    assert sum(line["discount"] for line in bill["lines"]) == 1000
+    legs = journal(db, bill["id"])
+    assert legs["1000"][0] == 8000
+    assert legs["1010"][0] == 15000
+    assert legs["1200"][0] == 20000
+    assert legs["4000"][1] == 40952
+    assert legs["2100"][1] == 1024
+    assert legs["2101"][1] == 1024
+    assert legs["5000"][0] == 37800
+    assert legs["1100"][1] == 37800
+    assert_books_ok(client, db)
+    receipt = client.get(f"/api/bills/{bill['id']}/print?format=80mm")
+    assert receipt.status_code == 200
+    assert re.search(r'<div class="[^"]*\bamount-row\b[^"]*"><span>Discount</span>\s*<b>₹10\.00</b></div>', receipt.text)
+    assert receipt.text.count("<span>Discount</span>") == 1
+    assert receipt.text.count("<span>Discount ₹5.00</span>") == 2
+    assert '<div class="payment-row"><span>cash</span><b>₹80.00</b>' in receipt.text
+    assert '<div class="payment-row"><span>upi</span><b>₹150.00</b>' in receipt.text
+    assert '<div class="payment-row"><span>credit</span><b>₹200.00</b>' in receipt.text
+
+
+def test_zero_discount_sale_receipt_has_no_bill_level_discount_row(env):
+    client, _db = env
+    buy(client, 3, 3000, 18900, "P-ZERO-DISCOUNT-RECEIPT")
+    posted = sale(client, [{"item_id": 3, "qty_milli": 1000}], [{"mode": "cash", "amount": 22000}])
+    assert posted.status_code == 201, posted.text
+    bill = posted.json()
+    assert sum(line["discount"] for line in bill["lines"]) == 0
+    for print_format in ("80mm", "a5"):
+        receipt = client.get(f"/api/bills/{bill['id']}/print?format={print_format}")
+        assert receipt.status_code == 200
+        # The receipt did render its totals, so the absence below is not an empty page.
+        assert 'class="amount-row' in receipt.text
+        assert "<span>Discount</span>" not in receipt.text
+
+
+def test_whole_bill_discount_rounds_pro_rata_with_line_number_tie_break(env):
+    client, db = env
+    buy(client, 1, 5000, 10000, "P-WHOLE-DISC")
+    con = sqlite3.connect(db)
+    con.execute("UPDATE settings SET value='No' WHERE key='round_bills_to_rupee'")
+    con.commit(); con.close()
+    lines = [{"item_id": 1, "qty_milli": 1000} for _ in range(3)]
+    body = {"lines": lines, "whole_bill_discount_paise": 2}
+    preview = client.post("/api/bills/preview", json=body)
+    assert preview.status_code == 200, preview.text
+    priced = preview.json()
+    assert priced["discount_total"] == 2
+    assert [line["whole_bill_discount_paise"] for line in priced["lines"]] == [1, 1, 0]
+    assert [line["discount"] for line in priced["lines"]] == [1, 1, 0]
+    assert all(line["line_total"] >= 0 for line in priced["lines"])
+    assert sum(line["whole_bill_discount_paise"] for line in priced["lines"]) == 2
+    assert priced["net_total"] == 41998
+    posted = client.post("/api/bills", json={**body, "payments": [{"mode": "cash", "amount": 41998}]},
+                         headers={"Idempotency-Key": "sale-whole-discount-rounding"})
+    assert posted.status_code == 201, posted.text
+    assert [line["discount"] for line in posted.json()["lines"]] == [1, 1, 0]
+    assert sum(line["line_total"] for line in posted.json()["lines"]) == posted.json()["net_total"] == 41998
+
+
+def test_whole_bill_discount_at_or_above_bill_value_is_refused_without_writes(env):
+    from authkit import pin_for
+
+    client, db = env
+    buy(client, 1, 5000, 10000, "P-WHOLE-DISC-LIMIT")
+    before = _sale_counts(db)
+    audit_before = q(db, "SELECT COUNT(*) FROM audit_log")[0][0]
+    for discount in (14000, 14001):
+        response = client.post("/api/bills/preview", json={
+            "lines": [{"item_id": 1, "qty_milli": 1000}], "whole_bill_discount_paise": discount})
+        assert response.status_code == 400, response.text
+        posted = client.post("/api/bills", json={
+            "lines": [{"item_id": 1, "qty_milli": 1000}],
+            "whole_bill_discount_paise": discount,
+            "payments": [{"mode": "cash", "amount": 1}],
+            "discount_approved_by": 1,
+            "approver_pin": pin_for(1),
+        }, headers={"Idempotency-Key": f"whole-discount-at-or-above-{discount}"})
+        assert posted.status_code == 400, posted.text
+        assert "discount" in posted.json()["detail"].lower(), posted.text
+    assert _sale_counts(db) == before
+    assert q(db, "SELECT COUNT(*) FROM audit_log") == [(audit_before,)]
+
+
+def test_full_line_discount_is_refused_without_writes(env):
+    from authkit import pin_for
+
+    client, db = env
+    buy(client, 1, 5000, 10000, "P-LINE-DISC-LIMIT")
+    before = _sale_counts(db)
+    audit_before = q(db, "SELECT COUNT(*) FROM audit_log")[0][0]
+    response = client.post("/api/bills", json={
+        "lines": [{"item_id": 1, "qty_milli": 1000, "discount_bp": 10000}],
+        "payments": [{"mode": "cash", "amount": 1}],
+        "discount_approved_by": 1,
+        "approver_pin": pin_for(1),
+    }, headers={"Idempotency-Key": "full-line-discount-post"})
+    assert response.status_code == 400, response.text
+    assert "discount" in response.json()["detail"].lower(), response.text
+    assert _sale_counts(db) == before
+    assert q(db, "SELECT COUNT(*) FROM audit_log") == [(audit_before,)]
+
+
+def test_whole_bill_discount_allocation_rounding_does_not_require_cashier_approval(env):
+    client, db = env
+    con = sqlite3.connect(db)
+    con.execute("UPDATE items SET sell_price=999 WHERE id=1")
+    con.execute("UPDATE items SET sell_price=1001 WHERE id=2")
+    con.execute("UPDATE settings SET value='No' WHERE key='round_bills_to_rupee'")
+    con.commit(); con.close()
+    buy(client, 1, 1000, 10, "P-ROUND-ALLOWANCE-999")
+    buy(client, 2, 1000, 10, "P-ROUND-ALLOWANCE-1001")
+    body = {
+        "lines": [{"item_id": 1, "qty_milli": 1000}, {"item_id": 2, "qty_milli": 1000}],
+        "whole_bill_discount_paise": 200,
+    }
+    with client.acting_as(2):
+        preview = client.post("/api/bills/preview", json=body)
+        assert preview.status_code == 200, preview.text
+        assert preview.json()["discount_total"] == 200
+        assert [row["whole_bill_discount_paise"] for row in preview.json()["lines"]] == [100, 100]
+        assert preview.json()["approval_required"] is False
+        posted = client.post("/api/bills", json={
+            **body,
+            "payments": [{"mode": "cash", "amount": preview.json()["net_total"]}],
+        }, headers={"Idempotency-Key": "whole-discount-rounded-10-percent"})
+    assert posted.status_code == 201, posted.text
+    assert [line["discount"] for line in posted.json()["lines"]] == [100, 100]
+    assert q(db, "SELECT COUNT(*) FROM audit_log WHERE action='bill_discount_approved'") == [(0,)]
+
+
+def test_whole_bill_discount_refuses_when_allocation_would_zero_a_line(env):
+    from authkit import pin_for
+
+    client, db = env
+    con = sqlite3.connect(db)
+    con.execute("UPDATE items SET sell_price=60 WHERE id=1")
+    con.execute("UPDATE items SET sell_price=14000 WHERE id=2")
+    con.execute("UPDATE settings SET value='No' WHERE key='round_bills_to_rupee'")
+    con.commit(); con.close()
+    buy(client, 1, 1000, 1, "P-ZERO-LINE-60")
+    buy(client, 2, 1000, 9000, "P-ZERO-LINE-14000")
+    before = _sale_counts(db)
+    audit_before = q(db, "SELECT COUNT(*) FROM audit_log")[0][0]
+    with client.acting_as(2):
+        posted = client.post("/api/bills", json={
+            "lines": [{"item_id": 1, "qty_milli": 1000}, {"item_id": 2, "qty_milli": 1000}],
+            "whole_bill_discount_paise": 14050,
+            "payments": [{"mode": "cash", "amount": 10}],
+            "discount_approved_by": 1,
+            "approver_pin": pin_for(1),
+        }, headers={"Idempotency-Key": "whole-discount-zero-line-refusal"})
+    assert posted.status_code == 400, posted.text
+    assert "line 1" in posted.json()["detail"].lower(), posted.text
+    assert _sale_counts(db) == before
+    assert q(db, "SELECT COUNT(*) FROM audit_log") == [(audit_before,)]
+
+
+def test_whole_bill_discount_13999_posts_but_14000_is_refused(env):
+    from authkit import pin_for
+
+    client, db = env
+    buy(client, 1, 2000, 10000, "P-WHOLE-DISC-13999")
+    con = sqlite3.connect(db)
+    con.execute("UPDATE settings SET value='No' WHERE key='round_bills_to_rupee'")
+    con.commit(); con.close()
+    with client.acting_as(2):
+        allowed = client.post("/api/bills", json={
+            "lines": [{"item_id": 1, "qty_milli": 1000}], "whole_bill_discount_paise": 13999,
+            "payments": [{"mode": "cash", "amount": 1}], "discount_approved_by": 1,
+            "approver_pin": pin_for(1),
+        }, headers={"Idempotency-Key": "whole-discount-13999"})
+        before_refusal = _sale_counts(db)
+        refused = client.post("/api/bills", json={
+            "lines": [{"item_id": 1, "qty_milli": 1000}], "whole_bill_discount_paise": 14000,
+            "payments": [{"mode": "cash", "amount": 1}], "discount_approved_by": 1,
+            "approver_pin": pin_for(1),
+        }, headers={"Idempotency-Key": "whole-discount-14000"})
+    assert allowed.status_code == 201, allowed.text
+    assert sum(line["discount"] for line in allowed.json()["lines"]) == 13999
+    assert allowed.json()["net_total"] == 1
+    assert allowed.json()["lines"][0]["line_total"] == 1
+    assert refused.status_code == 400, refused.text
+    assert _sale_counts(db) == before_refusal
+
+
+def test_small_line_manual_discount_cannot_round_to_zero_payable(env):
+    from authkit import pin_for
+
+    client, db = env
+    con = sqlite3.connect(db)
+    con.execute("UPDATE items SET sell_price=60 WHERE id=1")
+    con.commit(); con.close()
+    buy(client, 1, 1000, 1, "P-SMALL-LINE-9999")
+    before = _sale_counts(db)
+    audit_before = q(db, "SELECT COUNT(*) FROM audit_log")[0][0]
+    with client.acting_as(2):
+        response = client.post("/api/bills", json={
+            "lines": [{"item_id": 1, "qty_milli": 1000, "discount_bp": 9999}],
+            "payments": [{"mode": "cash", "amount": 1}],
+            "discount_approved_by": 1,
+            "approver_pin": pin_for(1),
+        }, headers={"Idempotency-Key": "sale-small-line-9999"})
+    assert response.status_code == 400, response.text
+    assert "discount" in response.json()["detail"].lower(), response.text
+    assert _sale_counts(db) == before
+    assert q(db, "SELECT COUNT(*) FROM audit_log") == [(audit_before,)]
+
+
+def test_explicit_zero_whole_bill_discount_matches_omission_and_negative_is_rejected(env):
+    client, db = env
+    buy(client, 1, 2000, 10000, "P-WHOLE-DISC-ZERO")
+    implicit = client.post("/api/bills/preview", json={"lines": [{"item_id": 1, "qty_milli": 1000}]})
+    explicit = client.post("/api/bills/preview", json={
+        "lines": [{"item_id": 1, "qty_milli": 1000}], "whole_bill_discount_paise": 0})
+    assert implicit.status_code == explicit.status_code == 200
+    assert explicit.json()["discount_total"] == 0
+    assert explicit.json()["net_total"] == implicit.json()["net_total"]
+    posted = client.post("/api/bills", json={
+        "lines": [{"item_id": 1, "qty_milli": 1000}], "whole_bill_discount_paise": 0,
+        "payments": [{"mode": "cash", "amount": explicit.json()["net_total"]}],
+    }, headers={"Idempotency-Key": "sale-explicit-zero-discount"})
+    assert posted.status_code == 201, posted.text
+    assert sum(line["discount"] for line in posted.json()["lines"]) == 0
+    after_post = _sale_counts(db)
+    audit_after_post = q(db, "SELECT COUNT(*) FROM audit_log")[0][0]
+    negative = client.post("/api/bills", json={
+        "lines": [{"item_id": 1, "qty_milli": 1000}], "whole_bill_discount_paise": -1,
+        "payments": [{"mode": "cash", "amount": explicit.json()["net_total"]}],
+    }, headers={"Idempotency-Key": "sale-negative-whole-discount"})
+    assert negative.status_code == 422, negative.text
+    assert _sale_counts(db) == after_post
+    assert q(db, "SELECT COUNT(*) FROM audit_log") == [(audit_after_post,)]
+
+
+def test_cashier_approval_required_when_one_line_exceeds_limit_but_bill_does_not(env):
+    client, db = env
+    con = sqlite3.connect(db)
+    con.execute("UPDATE items SET sell_price=1000 WHERE id=1")
+    con.execute("UPDATE items SET sell_price=10000 WHERE id=2")
+    con.commit(); con.close()
+    buy(client, 1, 1000, 1, "P-ANY-LINE-10")
+    buy(client, 2, 1000, 1, "P-ANY-LINE-100")
+    body = {"lines": [
+        {"item_id": 1, "qty_milli": 1000, "discount_bp": 2000},
+        {"item_id": 2, "qty_milli": 1000},
+    ]}
+    before = _sale_counts(db)
+    audit_before = q(db, "SELECT COUNT(*) FROM audit_log")[0][0]
+    with client.acting_as(2):
+        preview = client.post("/api/bills/preview", json=body)
+        assert preview.status_code == 200, preview.text
+        assert preview.json()["discount_total"] < 1100
+        assert preview.json()["approval_required"] is True
+        refused = client.post("/api/bills", json={
+            **body, "payments": [{"mode": "cash", "amount": preview.json()["net_total"]}],
+        }, headers={"Idempotency-Key": "sale-any-line-over-limit"})
+    assert refused.status_code == 400, refused.text
+    assert "approval" in refused.json()["detail"].lower(), refused.text
+    assert _sale_counts(db) == before
+    assert q(db, "SELECT COUNT(*) FROM audit_log") == [(audit_before,)]
+
+
+def test_cashier_discount_limit_checks_unsplit_line_when_auto_batched(env):
+    client, db = env
+    con = sqlite3.connect(db)
+    con.execute("UPDATE items SET sell_price=1000, track_expiry=1 WHERE id=1")
+    con.execute("UPDATE items SET sell_price=9000 WHERE id=2")
+    con.commit(); con.close()
+    buy(client, 1, 333, 1000, "P-BATCH-LIMIT-1", batch_no="LIMIT-1", expiry_date="2027-01-01")
+    buy(client, 1, 333, 1000, "P-BATCH-LIMIT-2", batch_no="LIMIT-2", expiry_date="2027-02-01")
+    buy(client, 1, 334, 1000, "P-BATCH-LIMIT-3", batch_no="LIMIT-3", expiry_date="2027-03-01")
+    buy(client, 2, 1000, 1000, "P-BATCH-LIMIT-4")
+    body = {"lines": [
+        {"item_id": 1, "qty_milli": 1000, "discount_bp": 1010, "auto_batch": True},
+        {"item_id": 2, "qty_milli": 1000},
+    ]}
+    with client.acting_as(2):
+        preview = client.post("/api/bills/preview", json=body)
+    assert preview.status_code == 200, preview.text
+    assert len(preview.json()["lines"]) == 4
+    assert sum(line["discount"] for line in preview.json()["lines"][:3]) == 101
+    assert preview.json()["approval_required"] is True, preview.text
+
+
+def test_cashier_discount_limit_and_approved_high_discount(env):
+    from authkit import pin_for
+    client, db = env
+    buy(client, 1, 5000, 10000, "P-DISC-APPROVAL")
+    at_limit_lines = [{"item_id": 1, "qty_milli": 1000, "discount_bp": 1000}]
+    above_lines = [{"item_id": 1, "qty_milli": 1000, "discount_bp": 1001}]
+    with client.acting_as(2):
+        at_limit = client.post("/api/bills/preview", json={"lines": at_limit_lines})
+        above = client.post("/api/bills/preview", json={"lines": above_lines})
+        combined = client.post("/api/bills/preview", json={"lines": [{"item_id": 1, "qty_milli": 1000, "discount_bp": 500}],
+                                                              "whole_bill_discount_paise": 701})
+        assert above.json()["net_total"] == 12600
+        before = _sale_counts(db); audit_before = q(db, "SELECT COUNT(*) FROM audit_log")[0][0]
+        refused = client.post("/api/bills", json={"lines": above_lines,
+             "payments": [{"mode": "cash", "amount": above.json()["net_total"]}]}, headers={"Idempotency-Key": "sale-discount-no-approval"})
+        after = _sale_counts(db); audit_after = q(db, "SELECT COUNT(*) FROM audit_log")[0][0]
+        approved = client.post("/api/bills", json={"lines": above_lines,
+             "payments": [{"mode": "cash", "amount": above.json()["net_total"]}], "discount_approved_by": 1,
+             "approver_pin": pin_for(1)}, headers={"Idempotency-Key": "sale-discount-approved"})
+    assert at_limit.status_code == 200 and at_limit.json()["approval_required"] is False, at_limit.text
+    assert above.status_code == 200 and above.json()["approval_required"] is True, above.text
+    assert combined.status_code == 200 and combined.json()["discount_total"] == 1401, combined.text
+    assert combined.json()["approval_required"] is True
+    assert refused.status_code == 400 and "approval" in refused.json()["detail"].lower(), refused.text
+    assert after == before and audit_after == audit_before
+    assert approved.status_code == 201, approved.text
+    audit_rows = q(db, "SELECT action, reference, amount, details FROM audit_log WHERE action='bill_discount_approved'")
+    assert len(audit_rows) == 1
+    action, reference, amount, details = audit_rows[0]
+    assert action == "bill_discount_approved" and reference == approved.json()["invoice_no"] and amount == 1401
+    assert json.loads(details) == {"approved_by": 1, "cashier_id": 2, "discount_paise": 1401}
+
+
+def test_whole_bill_discount_allocates_uneven_mixed_rate_lines(env):
+    client, db = env
+    buy(client, 3, 1000, 18000, "P-MIXED-DISC-5")
+    buy(client, 4, 2000, 2000, "P-MIXED-DISC-18")
+    body = {"lines": [{"item_id": 3, "qty_milli": 1000}, {"item_id": 4, "qty_milli": 2000}],
+            "whole_bill_discount_paise": 1400}
+    preview = client.post("/api/bills/preview", json=body)
+    assert preview.status_code == 200, preview.text
+    data = preview.json()
+    assert [line["whole_bill_discount_paise"] for line in data["lines"]] == [1100, 300]
+    assert data["discount_total"] == 1400
+    assert (data["lines"][0]["gst_rate_bp"], data["lines"][0]["cgst"], data["lines"][0]["sgst"]) == (500, 498, 498)
+    assert (data["lines"][1]["gst_rate_bp"], data["lines"][1]["cgst"], data["lines"][1]["sgst"]) == (1800, 435, 435)
+    assert sum(line["line_total"] for line in data["lines"]) + data["round_off"] == data["net_total"]
+
+
+def test_discount_absolute_limit_cannot_be_approved(env):
+    from authkit import pin_for
+    client, db = env
+    buy(client, 1, 1000, 10000, "P-DISC-ABSOLUTE")
+    con = sqlite3.connect(db); con.execute("UPDATE settings SET value='No' WHERE key='round_bills_to_rupee'"); con.commit(); con.close()
+    before = _sale_counts(db)
+    audit_before = q(db, "SELECT COUNT(*) FROM audit_log")[0][0]
+    with client.acting_as(2):
+        refused = client.post("/api/bills", json={"lines": [{"item_id": 1, "qty_milli": 1000, "discount_bp": 10000}],
+             "payments": [{"mode": "cash", "amount": 1}], "discount_approved_by": 1, "approver_pin": pin_for(1)},
+             headers={"Idempotency-Key": "sale-discount-100-percent"})
+        maximum = client.post("/api/bills", json={"lines": [{"item_id": 1, "qty_milli": 1000, "discount_bp": 9999}],
+             "payments": [{"mode": "cash", "amount": 1}], "discount_approved_by": 1, "approver_pin": pin_for(1)},
+             headers={"Idempotency-Key": "sale-discount-99-99-percent"})
+    assert refused.status_code == 400, refused.text
+    assert "discount" in refused.json()["detail"].lower()
+    assert maximum.status_code == 201, maximum.text
+    assert maximum.json()["lines"][0]["discount"] == 13999
+    assert maximum.json()["net_total"] == 1
+    assert _sale_counts(db)["bills"] == before["bills"] + 1
+
+
+def test_configured_manual_discount_maximum_is_enforced_even_with_approval(env):
+    from authkit import pin_for
+
+    client, db = env
+    buy(client, 1, 2000, 10000, "P-DISC-MAX-SETTING")
+    con = sqlite3.connect(db)
+    con.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('discount_max_bp','500')")
+    con.commit(); con.close()
+    before = _sale_counts(db)
+    audit_before = q(db, "SELECT COUNT(*) FROM audit_log")[0][0]
+    sale_audit_before = q(db, "SELECT COUNT(*) FROM audit_log WHERE action='sale'")[0][0]
+    with client.acting_as(2):
+        too_high = client.post("/api/bills", json={
+            "lines": [{"item_id": 1, "qty_milli": 1000, "discount_bp": 501}],
+            "payments": [{"mode": "cash", "amount": 13299}],
+            "discount_approved_by": 1, "approver_pin": pin_for(1),
+        }, headers={"Idempotency-Key": "sale-discount-max-501"})
+        after_refusal = _sale_counts(db)
+        audit_after_refusal = q(db, "SELECT COUNT(*) FROM audit_log")[0][0]
+        at_max = client.post("/api/bills", json={
+            "lines": [{"item_id": 1, "qty_milli": 1000, "discount_bp": 500}],
+            "payments": [{"mode": "cash", "amount": 13300}],
+        }, headers={"Idempotency-Key": "sale-discount-max-500"})
+    assert too_high.status_code == 400, too_high.text
+    assert "discount" in too_high.json()["detail"].lower(), too_high.text
+    assert after_refusal == before
+    assert audit_after_refusal == audit_before
+    assert _sale_counts(db)["bills"] == before["bills"] + 1
+    assert at_max.status_code == 201, at_max.text
+    assert q(db, "SELECT COUNT(*) FROM audit_log WHERE action='bill_discount_approved'") == [(0,)]
+    assert q(db, "SELECT COUNT(*) FROM audit_log WHERE action='sale'")[0][0] == sale_audit_before + 1
+
+
+def test_discount_approval_refuses_cashier_approver_and_wrong_pin(env):
+    client, db = env
+    buy(client, 1, 1000, 10000, "P-DISC-WRONG-APPROVER")
+    preview = client.post("/api/bills/preview", json={"lines": [{"item_id": 1, "qty_milli": 1000, "discount_bp": 1100}]})
+    amount = preview.json()["net_total"]
+    body = {"lines": [{"item_id": 1, "qty_milli": 1000, "discount_bp": 1100}], "payments": [{"mode": "cash", "amount": amount}]}
+    before = _sale_counts(db)
+    audit_before = q(db, "SELECT COUNT(*) FROM audit_log")[0][0]
+    with client.acting_as(2):
+        cashier_approver = client.post("/api/bills", json={**body, "discount_approved_by": 2}, headers={"Idempotency-Key": "sale-discount-cashier-approver"})
+        missing_pin = client.post("/api/bills", json={**body, "discount_approved_by": 1}, headers={"Idempotency-Key": "sale-discount-missing-pin"})
+        wrong_pin = client.post("/api/bills", json={**body, "discount_approved_by": 1, "approver_pin": "000000"}, headers={"Idempotency-Key": "sale-discount-wrong-pin"})
+    assert cashier_approver.status_code == 403, cashier_approver.text
+    assert missing_pin.status_code == 403, missing_pin.text
+    assert wrong_pin.status_code == 403, wrong_pin.text
+    assert _sale_counts(db) == before
+    assert q(db, "SELECT COUNT(*) FROM audit_log") == [(audit_before,)]
+
+
+def test_discount_setting_changes_cashier_approval_boundary(env):
+    client, db = env
+    con = sqlite3.connect(db)
+    con.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('discount_cashier_limit_bp','500')")
+    con.commit(); con.close()
+    with client.acting_as(2):
+        at_limit = client.post("/api/bills/preview", json={"lines": [{"item_id": 1, "qty_milli": 1000, "discount_bp": 500}]})
+        over_limit = client.post("/api/bills/preview", json={"lines": [{"item_id": 1, "qty_milli": 1000, "discount_bp": 501}]})
+    assert at_limit.status_code == 200 and at_limit.json()["approval_required"] is False, at_limit.text
+    assert over_limit.status_code == 200 and over_limit.json()["approval_required"] is True, over_limit.text
+
+
+def test_negative_discount_is_rejected_as_unprocessable(env):
+    client, _db = env
+    response = client.post("/api/bills/preview", json={"lines": [{"item_id": 1, "qty_milli": 1000, "discount_bp": -1}]})
+    assert response.status_code == 422, response.text
+
+
+def test_approved_discount_replay_ignores_a_changed_pin(env):
+    from authkit import pin_for
+    client, db = env
+    buy(client, 1, 1000, 10000, "P-DISC-PIN-REPLAY")
+    preview = client.post("/api/bills/preview", json={"lines": [{"item_id": 1, "qty_milli": 1000, "discount_bp": 1100}]})
+    body = {"lines": [{"item_id": 1, "qty_milli": 1000, "discount_bp": 1100}],
+            "payments": [{"mode": "cash", "amount": preview.json()["net_total"]}],
+            "discount_approved_by": 1, "approver_pin": pin_for(1)}
+    key = {"Idempotency-Key": "sale-discount-pin-replay"}
+    with client.acting_as(2):
+        first = client.post("/api/bills", json=body, headers=key)
+        body["approver_pin"] = "not-the-original-pin"
+        replay = client.post("/api/bills", json=body, headers=key)
+    assert first.status_code == 201, first.text
+    assert replay.status_code == 200 and replay.json() == first.json(), replay.text
+    assert _sale_counts(db)["bills"] == 1
+
+
+def test_sale_key_conflicts_when_whole_bill_discount_changes(env):
+    client, db = env
+    buy(client, 1, 2000, 10000, "P-DISC-IDEM-WHOLE")
+    key = {"Idempotency-Key": "sale-idem-whole-discount"}
+    with client.acting_as(2):
+        first = client.post("/api/bills", json={
+            "lines": [{"item_id": 1, "qty_milli": 1000}], "whole_bill_discount_paise": 100,
+            "payments": [{"mode": "cash", "amount": 13900}],
+        }, headers=key)
+        changed = client.post("/api/bills", json={
+            "lines": [{"item_id": 1, "qty_milli": 1000}], "whole_bill_discount_paise": 200,
+            "payments": [{"mode": "cash", "amount": 13900}],
+        }, headers=key)
+    after_first = _sale_counts(db)
+    audit_after_first = q(db, "SELECT COUNT(*) FROM audit_log")[0][0]
+    assert first.status_code == 201, first.text
+    assert changed.status_code == 409, changed.text
+    assert after_first["bills"] == 1 and _sale_counts(db) == after_first
+    assert q(db, "SELECT COUNT(*) FROM audit_log") == [(audit_after_first,)]
+
+
+def test_sale_key_conflicts_when_discount_approver_changes(env):
+    from authkit import pin_for
+
+    client, db = env
+    buy(client, 1, 2000, 10000, "P-DISC-IDEM-APPROVER")
+    key = {"Idempotency-Key": "sale-idem-discount-approver"}
+    body = {
+        "lines": [{"item_id": 1, "qty_milli": 1000, "discount_bp": 1100}],
+        "payments": [{"mode": "cash", "amount": 12500}],
+    }
+    with client.acting_as(2):
+        first = client.post("/api/bills", json={
+            **body, "discount_approved_by": 1, "approver_pin": pin_for(1),
+        }, headers=key)
+        changed = client.post("/api/bills", json={
+            **body, "discount_approved_by": 4, "approver_pin": pin_for(4),
+        }, headers=key)
+    after_first = _sale_counts(db)
+    audit_after_first = q(db, "SELECT COUNT(*) FROM audit_log")[0][0]
+    assert first.status_code == 201, first.text
+    assert changed.status_code == 409, changed.text
+    assert after_first["bills"] == 1 and _sale_counts(db) == after_first
+    assert q(db, "SELECT COUNT(*) FROM audit_log") == [(audit_after_first,)]
+
+
+@pytest.mark.parametrize(("user_id", "role"), [(1, "owner"), (4, "manager")])
+def test_owner_and_manager_can_post_eleven_percent_discount_without_second_approver(env, user_id, role):
+    client, db = env
+    buy(client, 1, 1000, 10000, f"P-DISC-{role.upper()}")
+    lines = [{"item_id": 1, "qty_milli": 1000, "discount_bp": 1100}]
+    with client.acting_as(user_id):
+        preview = client.post("/api/bills/preview", json={"lines": lines})
+        assert preview.status_code == 200, preview.text
+        assert preview.json()["approval_required"] is False, preview.text
+        posted = client.post("/api/bills", json={"lines": lines,
+            "payments": [{"mode": "cash", "amount": preview.json()["net_total"]}]},
+            headers={"Idempotency-Key": f"sale-discount-{role}-self"})
+    assert posted.status_code == 201, posted.text
+    audit_row = q(db, "SELECT user_id, action, details FROM audit_log WHERE action='bill_discount_approved'")
+    assert len(audit_row) == 1
+    actor, action, details = audit_row[0]
+    assert actor == user_id and action == "bill_discount_approved"
+    assert json.loads(details)["approved_by"] == user_id
+
+
+@pytest.mark.parametrize("configured_limit", [None, "malformed"])
+def test_missing_or_malformed_cashier_discount_limit_fails_closed_to_ten_percent(env, configured_limit):
+    client, db = env
+    con = sqlite3.connect(db)
+    if configured_limit is None:
+        con.execute("DELETE FROM settings WHERE key='discount_cashier_limit_bp'")
+    else:
+        con.execute("INSERT OR REPLACE INTO settings(key,value) VALUES('discount_cashier_limit_bp','malformed')")
+    con.commit(); con.close()
+    with client.acting_as(2):
+        at_limit = client.post("/api/bills/preview", json={"lines": [{"item_id": 1, "qty_milli": 1000, "discount_bp": 1000}]})
+        above_limit = client.post("/api/bills/preview", json={"lines": [{"item_id": 1, "qty_milli": 1000, "discount_bp": 1001}]})
+    assert at_limit.status_code == 200 and at_limit.json()["approval_required"] is False, at_limit.text
+    assert above_limit.status_code == 200 and above_limit.json()["approval_required"] is True, above_limit.text
+
+
+def test_mixed_sale_atomic_failure_rolls_back_entire_sale(env):
+    from authkit import pin_for
+
+    client, db = env
+    buy(client, 1, 2000, 10000, "P-SALE-ATOMIC-FAIL")
+    body = {
+        "lines": [{"item_id": 1, "qty_milli": 1000, "discount_bp": 1100}],
+        "payments": [{"mode": "cash", "amount": 12500}],
+        "discount_approved_by": 1,
+        "approver_pin": pin_for(1),
+    }
+    with client.acting_as(2):
+        control = client.post("/api/bills", json=body, headers={"Idempotency-Key": "sale-atomic-control"})
+    assert control.status_code == 201, control.text
+    before = _sale_counts(db)
+    audit_before = q(db, "SELECT COUNT(*) FROM audit_log")[0][0]
+    discount_audit_before = q(db, "SELECT COUNT(*) FROM audit_log WHERE action='bill_discount_approved'")[0][0]
+    assert discount_audit_before == 1
+    con = sqlite3.connect(db)
+    con.execute("CREATE TRIGGER fail_sale_idempotency BEFORE INSERT ON idempotency_keys WHEN NEW.endpoint='POST /api/bills' BEGIN SELECT RAISE(ABORT,'forced sale finish failure'); END")
+    con.commit(); con.close()
+    with client.acting_as(2):
+        response = client.post("/api/bills", json=body, headers={"Idempotency-Key": "sale-atomic-rollback"})
+    assert response.status_code == 400, response.text
+    assert "forced sale finish failure" in response.json()["detail"], response.text
+    assert _sale_counts(db) == before
+    assert q(db, "SELECT COUNT(*) FROM audit_log")[0][0] == audit_before
+    assert q(db, "SELECT COUNT(*) FROM audit_log WHERE action='bill_discount_approved'")[0][0] == discount_audit_before

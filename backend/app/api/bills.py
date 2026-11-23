@@ -35,6 +35,8 @@ class BillIn(BaseModel):
     customer_id: StrictInt | None = Field(default=None, gt=0)
     tax_mode: Literal["inclusive", "exclusive"] | None = None       # default: setting tax_mode_default
     override_by: StrictInt | None = Field(default=None, gt=0)       # manager/owner allowing negative stock
+    discount_approved_by: StrictInt | None = Field(default=None, gt=0)
+    whole_bill_discount_paise: StrictInt = Field(default=0, ge=0)
     approver_pin: str | None = Field(default=None, min_length=1, max_length=32)   # the approver's own PIN when it is not you
     lines: list[BillLineIn] = Field(min_length=1)
     payments: list[PaymentIn] | None = None                         # required to post; ignored by the preview
@@ -52,8 +54,7 @@ def preview_bill(body: BillIn, user: Principal = Depends(require_user), db=Depen
 def create_bill(body: BillIn, response: Response, idempotency_key: str | None = Header(default=None),
                 user: Principal = Depends(require_user), db=Depends(get_db)):
     data = body.model_dump(mode="json")
-    approver_pin = data.pop("approver_pin")
-    check_approver(db, user, data["override_by"], approver_pin)
+    check_approver(db, user, data["override_by"], data["approver_pin"])
     data["cashier_id"] = user.id
     document, replayed = billing.create_bill(db, data, idempotency_key)
     if replayed:

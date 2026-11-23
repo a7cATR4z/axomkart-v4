@@ -184,6 +184,28 @@ def test_returns_in_pieces_add_up_to_the_line_exactly(env):
     assert_books_ok(client, db)
 
 
+
+def test_returns_after_whole_bill_discount_reconcile_to_saved_tax_and_total(env):
+    client, db = env
+    buy(client, 3, 3000, 18900, "T-WHOLE-DISCOUNT-RETURN")
+    body = {"lines": [{"item_id": 3, "qty_milli": 3000}], "whole_bill_discount_paise": 1001,
+            "payments": [{"mode": "cash", "amount": 1}]}
+    preview = client.post("/api/bills/preview", json=body)
+    assert preview.status_code == 200, preview.text
+    body["payments"] = [{"mode": "cash", "amount": preview.json()["net_total"]}]
+    posted = sale(client, body["lines"], body["payments"], whole_bill_discount_paise=body["whole_bill_discount_paise"])
+    assert posted.status_code == 201, posted.text
+    line = posted.json()["lines"][0]
+    assert line["discount"] == 1001
+    refunds = [ret(client, posted.json(), {1: 1000}) for _ in range(3)]
+    assert all(response.status_code == 201 for response in refunds)
+    rows = [response.json() for response in refunds]
+    assert sum(row["refund_amount"] for row in rows) == line["line_total"]
+    assert sum(row["taxable"] for row in rows) == line["taxable"]
+    assert sum(row["cgst"] for row in rows) == line["cgst"]
+    assert sum(row["sgst"] for row in rows) == line["sgst"]
+    assert_books_ok(client, db)
+
 def test_cannot_return_more_than_was_sold_and_nothing_is_saved(env):
     client, db = env
     bill = tea_bill(client)

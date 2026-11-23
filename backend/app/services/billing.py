@@ -5,6 +5,7 @@ that the payments add up to the net total. Offers, loyalty, returns and voids ar
 """
 from app.services.errors import ServiceError
 from app.services import c6_support as support
+from app.services import auth
 from app.services.ledger import atomic, now_ist, post_journal, require_active_user
 from app.services.money import div_half_up
 from app.services.sales_math import bill_round_off, sale_line_amounts
@@ -22,8 +23,18 @@ def _yes(value) -> bool:
 
 def _settings(db) -> dict:
     rows = db.all("SELECT key, value FROM settings WHERE key IN "
-                  "('tax_mode_default', 'round_bills_to_rupee', 'round_noncash_too')")
+                  "('tax_mode_default', 'round_bills_to_rupee', 'round_noncash_too', "
+                  "'discount_cashier_limit_bp', 'discount_max_bp')")
     return {r["key"]: r["value"] for r in rows}
+
+
+def _setting_bp(settings: dict, key: str, default: int, maximum: int) -> int:
+    value = settings.get(key)
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return default
+    return parsed if 0 <= parsed <= maximum else default
 
 
 def get_bill(db, bill_id: int) -> dict:
@@ -137,7 +148,8 @@ def _split_line(base: dict, amounts: dict, parts: list[tuple[int, int]], item: d
     those amounts, so the lines add up to exactly what the single line came to (same discount, tax and total)."""
     whole, done, out = base["qty_milli"], 0, []
     for batch_id, take in parts:
-        shares = {k: _share(amounts[k], done, done + take, whole) for k in ("gross", "taxable", "cgst", "sgst", "igst", "discount")}
+        shares = {k: _share(amounts[k], done, done + take, whole)
+                  for k in ("gross", "taxable", "cgst", "sgst", "igst", "discount", "whole_bill_discount_paise")}
         line_total = shares["taxable"] + shares["cgst"] + shares["sgst"] + shares["igst"]
         pack = item["base_item_id"] is not None
         out.append({**base, **shares, "qty_milli": take, "batch_id": batch_id, "line_total": line_total,
@@ -159,8 +171,9 @@ def _price(db, body: dict, today: str) -> dict:
         if not customer["active"]:
             raise ServiceError(400, "Customer is not active")
 
-    lines = []
+    base_lines = []
     plans = _allocate_batches(db, body["lines"], today)
+    discount_max = _setting_bp(settings, "discount_max_bp", 9999, 9999)
     for number, line in enumerate(body["lines"], start=1):
         item = db.one(
             "SELECT i.id, i.sku, i.name, i.active, i.allow_fraction, i.gst_rate_bp, i.hsn, i.sell_price, i.cost_price, "
@@ -179,14 +192,55 @@ def _price(db, body: dict, today: str) -> dict:
                 raise ServiceError(400, f"Line {number}: {item['sku']} does not divide into whole base units")
             stock_qty = line["qty_milli"] * item["base_units_milli"] // 1000
         price = line["unit_price"] if line.get("unit_price") is not None else item["sell_price"]
-        amounts = sale_line_amounts(line["qty_milli"], price, line.get("discount_bp") or 0, item["gst_rate_bp"], tax_mode)
+        discount_bp = line.get("discount_bp") or 0
+        if discount_bp > discount_max:
+            raise ServiceError(400, f"Line {number}: discount exceeds the configured maximum of {discount_max} basis points")
+        amounts = sale_line_amounts(line["qty_milli"], price, discount_bp, item["gst_rate_bp"], tax_mode)
         priced_line = {
             "item": item, "item_id": item["id"], "product": item["name"], "hsn": item["hsn"],
             "batch_id": line.get("batch_id"), "qty_milli": line["qty_milli"], "unit_price": price,
-            "discount_bp": line.get("discount_bp") or 0, "gst_rate_bp": item["gst_rate_bp"],
-            "stock_item_id": item["base_item_id"] if pack else item["id"], "stock_qty": stock_qty, **amounts,
+            "discount_bp": discount_bp, "gst_rate_bp": item["gst_rate_bp"],
+            "stock_item_id": item["base_item_id"] if pack else item["id"], "stock_qty": stock_qty,
+            "whole_bill_discount_paise": 0, **amounts,
         }
-        lines.extend(_split_line(priced_line, amounts, plans[number], item) if number in plans else [priced_line])
+        base_lines.append(priced_line)
+
+    whole_discount = body.get("whole_bill_discount_paise", 0)
+    weights = [line["gross"] - line["discount"] for line in base_lines]
+    eligible_total = sum(weights)
+    if whole_discount >= eligible_total and whole_discount > 0:
+        raise ServiceError(400, "Whole-bill discount must leave at least one paisa payable")
+    allocations = [0] * len(base_lines)
+    if whole_discount:
+        shares_and_remainders = []
+        allocated = 0
+        for index, weight in enumerate(weights):
+            share, remainder = divmod(whole_discount * weight, eligible_total)
+            allocations[index] = share
+            allocated += share
+            shares_and_remainders.append((remainder, index))
+        left = whole_discount - allocated
+        for _remainder, index in sorted(shares_and_remainders, key=lambda pair: (-pair[0], pair[1]))[:left]:
+            allocations[index] += 1
+
+    lines = []
+    approval_lines = []
+    for number, (line, allocation) in enumerate(zip(base_lines, allocations), start=1):
+        before_discount = line["gross"]
+        combined_discount = line["discount"] + allocation
+        remaining = before_discount - combined_discount
+        if remaining <= 0:
+            raise ServiceError(400, f"Line {number}: discount must leave at least one paisa payable")
+        approval_lines.append({"gross": before_discount, "discount": combined_discount})
+        amounts = sale_line_amounts(1000, remaining, 0, line["gst_rate_bp"], tax_mode)
+        amounts["gross"] = before_discount
+        amounts["discount"] = combined_discount
+        amounts["whole_bill_discount_paise"] = allocation
+        line.update(amounts)
+        line["gross"] = before_discount
+        line["discount"] = combined_discount
+        line["whole_bill_discount_paise"] = allocation
+        lines.extend(_split_line(line, amounts, plans[number], line["item"]) if number in plans else [line])
 
     totals = {k: sum(l[k] for l in lines) for k in ("taxable", "cgst", "sgst", "igst")}
     sum_of_lines = sum(l["line_total"] for l in lines)
@@ -195,8 +249,56 @@ def _price(db, body: dict, today: str) -> dict:
     is_cash = "cash" in modes if modes else True
     round_it = _yes(settings.get("round_bills_to_rupee")) and (is_cash or _yes(settings.get("round_noncash_too")))
     round_off = bill_round_off(sum_of_lines, round_it)
-    return {"tax_mode": tax_mode, "lines": lines, **totals, "sum_of_lines": sum_of_lines,
+    return {"tax_mode": tax_mode, "customer_id": body.get("customer_id"),
+            "gross_total": sum(l["gross"] for l in lines),
+            "whole_bill_discount_paise": whole_discount, "discount_total": sum(l["discount"] for l in lines),
+            "_approval_lines": approval_lines,
+            "lines": lines, **totals, "sum_of_lines": sum_of_lines,
             "round_off": round_off, "net_total": sum_of_lines + round_off}
+
+
+def _discount_exceeds_limit(priced: dict, limit: int) -> bool:
+    lines = priced.get("_approval_lines") or priced["lines"]
+    line_over = any(line["discount"] > (limit * line["gross"] + 9999) // 10000 for line in lines)
+    bill_gross = sum(line["gross"] for line in lines)
+    total_over = priced["discount_total"] > (limit * bill_gross + 9999) // 10000
+    return line_over or total_over
+
+
+def _approval_required(db, body: dict, priced: dict) -> tuple[bool, int, str]:
+    actor_id = body["cashier_id"]
+    actor = db.one("SELECT role FROM users WHERE id = :id", {"id": actor_id})
+    if actor is None:
+        raise ServiceError(400, "Cashier not found")
+    if actor["role"] in ("owner", "manager"):
+        return False, 1000, actor["role"]
+    limit = _setting_bp(_settings(db), "discount_cashier_limit_bp", 1000, 10000)
+    return _discount_exceeds_limit(priced, limit), limit, actor["role"]
+
+
+def _discount_approval(db, body: dict, priced: dict, required: bool, actor_role: str) -> tuple[int | None, tuple[int, str] | None]:
+    """Return (approver id for audit, refusal) without raising inside the transaction."""
+    if not required:
+        if actor_role in ("owner", "manager"):
+            limit = _setting_bp(_settings(db), "discount_cashier_limit_bp", 1000, 10000)
+            if _discount_exceeds_limit(priced, limit):
+                return body["cashier_id"], None
+        return None, None
+    actor_id = body["cashier_id"]
+    approver_id = body.get("discount_approved_by")
+    if approver_id is None and actor_role in ("owner", "manager"):
+        approver_id = actor_id
+    elif approver_id is None:
+        return None, (400, "A high discount needs owner or manager approval")
+
+    approver = db.one("SELECT role, active FROM users WHERE id = :id", {"id": approver_id})
+    if approver is None or not approver["active"] or approver["role"] not in ("owner", "manager"):
+        return None, (403, "Discount approver must be an active owner or manager")
+    if approver_id != actor_id:
+        refusal = auth.verify_approver_in_transaction(db, approver_id=approver_id, pin=body.get("approver_pin"))
+        if refusal:
+            return None, refusal
+    return approver_id, None
 
 
 def preview(db, body: dict) -> dict:
@@ -204,9 +306,13 @@ def preview(db, body: dict) -> dict:
     today = now_ist()[:10]
     priced = _price(db, body, today)
     _check_batches(db, priced["lines"], today)
-    keep = ("item_id", "product", "batch_id", "qty_milli", "unit_price", "discount_bp", "gross", "discount", "taxable",
+    required, _limit, _role = _approval_required(db, body, priced)
+    keep = ("item_id", "product", "batch_id", "qty_milli", "unit_price", "discount_bp", "gross", "discount",
+            "whole_bill_discount_paise", "taxable",
             "gst_rate_bp", "cgst", "sgst", "line_total")
     priced["lines"] = [{k: l[k] for k in keep} for l in priced["lines"]]
+    priced.pop("_approval_lines", None)
+    priced["approval_required"] = required
     return priced
 
 
@@ -316,6 +422,8 @@ def create_bill(db, body: dict, idempotency_key: str | None) -> tuple[dict, bool
     key = support.require_key(idempotency_key)
     digest_body = {k: v for k, v in body.items() if k != "approver_pin"}
     digest = support.request_hash(digest_body)
+    refusal = None
+    document = None
     with atomic(db, immediate=True):
         require_active_user(db, body["cashier_id"], "Cashier")
         role = db.one("SELECT role FROM users WHERE id = :id", {"id": body["cashier_id"]})["role"]
@@ -324,14 +432,17 @@ def create_bill(db, body: dict, idempotency_key: str | None) -> tuple[dict, bool
         prior = support.replay(db, key, CREATE_ENDPOINT, digest)
         if prior is not None:
             return prior, True
-        document = _create_bill_locked(db, body)
-        support.finish(db, key=key, endpoint=CREATE_ENDPOINT, digest=digest, user_id=body["cashier_id"],
-                       action="sale", reference=document["invoice_no"], document=document,
-                       amount=document["net_total"])
-        return document, False
+        document, refusal = _create_bill_locked(db, body)
+        if refusal is None:
+            support.finish(db, key=key, endpoint=CREATE_ENDPOINT, digest=digest, user_id=body["cashier_id"],
+                           action="sale", reference=document["invoice_no"], document=document,
+                           amount=document["net_total"])
+    if refusal is not None:
+        raise ServiceError(*refusal)
+    return document, False
 
 
-def _create_bill_locked(db, body: dict) -> dict:
+def _create_bill_locked(db, body: dict) -> tuple[dict | None, tuple[int, str] | None]:
     require_active_user(db, body["cashier_id"], "Cashier")
     role = db.one("SELECT role FROM users WHERE id = :id", {"id": body["cashier_id"]})["role"]
     if role == "viewer":
@@ -345,6 +456,10 @@ def _create_bill_locked(db, body: dict) -> dict:
     moved_at = now_ist()
     today = moved_at[:10]
     priced = _price(db, body, today)
+    approval_required, _limit, actor_role = _approval_required(db, body, priced)
+    approved_by, refusal = _discount_approval(db, body, priced, approval_required, actor_role)
+    if refusal is not None:
+        return None, refusal
     payments = _check_payments(body, priced)
     _check_batches(db, priced["lines"], today)
     credit_due = sum(p["amount"] for p in payments if p["mode"] == "credit")
@@ -392,4 +507,10 @@ def _create_bill_locked(db, body: dict) -> dict:
                 ("5000", total_cogs, 0, None, None), ("1100", 0, total_cogs, None, None)]
     post_journal(db, journal_no=f"JE-SALE-{bill_id}", entry_date=today, source_type="sale", source_ref=str(bill_id),
                  memo=f"Sale invoice {invoice_no}", posted_by=body["cashier_id"], lines=journal)
-    return get_bill(db, bill_id)
+    document = get_bill(db, bill_id)
+    if approved_by is not None:
+        support.audit(db, user_id=approved_by, action="bill_discount_approved", reference=invoice_no,
+                      details={"approved_by": approved_by, "cashier_id": body["cashier_id"],
+                               "discount_paise": priced["discount_total"]},
+                      amount=priced["discount_total"])
+    return document, None

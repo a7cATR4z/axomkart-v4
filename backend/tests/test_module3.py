@@ -390,8 +390,11 @@ def test_cash_supplier_payment_cannot_overdraw_ledger_and_success_uses_opening_c
 
 def test_backdated_cash_supplier_payment_cannot_bypass_todays_cash_floor(client, monkeypatch):
     from app.services import payments as payment_service
-    # Pin today to Nov 22 so the Nov 5 payment remains backdated as the calendar advances.
+    from app.services import c6_support
+    # Pin today to Nov 22 in both services so the Nov 5 payment stays backdated and the owner
+    # drawing (dated by c6_support.today_ist) lands on the same pinned day as the cash floor check.
     monkeypatch.setattr(payment_service, "now_ist", lambda: "2026-11-22 12:00:00")
+    monkeypatch.setattr(c6_support, "now_ist", lambda: "2026-11-22 12:00:00")
     opening = client.post("/api/opening", json={"as_of": "2026-11-01", "cash": 10000})
     assert opening.status_code == 201, opening.text
     drawing = client.post("/api/cash-movements", json={"kind": "owner_drawing", "amount": 10000},

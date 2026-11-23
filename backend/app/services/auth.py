@@ -350,6 +350,26 @@ def verify_approver(db, *, principal_id: int, approver_id: int, pin) -> None:
         _fail(outcome, (403, "The approver's PIN is not correct."))
 
 
+def verify_approver_in_transaction(db, *, approver_id: int, pin) -> tuple[int, str] | None:
+    """Verify another user's PIN inside a caller-owned write transaction.
+
+    Return an HTTP error instead of raising so the caller can commit any PIN lockout updates before refusing the sale.
+    """
+    if not isinstance(pin, str) or not pin:
+        return 403, "Approval by another user needs that person's own PIN (approver_pin)."
+    pepper = _require_ready(db)
+    row = db.one("SELECT id, pin_hash, active FROM users WHERE id = :i", {"i": approver_id})
+    if row is None or not row["active"] or not row["pin_hash"]:
+        _burn_time(pin)
+        return 403, "The approver's PIN is not correct."
+    outcome = _check_pin(db, row["id"], row["pin_hash"], pin, pepper, "approver")
+    if outcome == "ok":
+        return None
+    if outcome in ("locked", "just_locked"):
+        return 429, LOCKED_MESSAGE
+    return 403, "The approver's PIN is not correct."
+
+
 # ---------- PIN changes, unlock, users ----------
 def _user_or_404(db, user_id: int) -> dict:
     row = db.one("SELECT id, name, role, active FROM users WHERE id = :i", {"i": user_id})

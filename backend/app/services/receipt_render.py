@@ -96,9 +96,11 @@ def render_posted_bill(bill: dict, print_format: str) -> str:
     page_title = "80 mm sales receipt" if print_format == "80mm" else "A5 sales copy"
     page_rule = "auto" if print_format == "80mm" else "A5 portrait"
     body_class = "slip" if print_format == "80mm" else "a5"
+    discount_total = sum(int(line.get("discount") or 0) for line in bill["lines"])
+    discount_row = _row("Discount", discount_total) if discount_total else ""
     totals = "".join((
         _row("Taxable", bill["taxable"]), _row("CGST", bill["cgst"]), _row("SGST", bill["sgst"]),
-        _row("IGST", bill["igst"]), _row("Round off", bill["round_off"]),
+        _row("IGST", bill["igst"]), discount_row, _row("Round off", bill["round_off"]),
         _row("Original bill total" if has_returns else "Bill total", bill["net_total"], cls="grand-total"),
         _row("Credit given on this sale", bill["credit_due"]),
         _row("Change", bill["change_due"]),
