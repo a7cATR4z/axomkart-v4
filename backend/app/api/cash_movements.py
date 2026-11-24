@@ -12,7 +12,7 @@ router = APIRouter(prefix="/api/cash-movements", tags=["cash-movements"])
 
 class CashMovementIn(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    kind: Literal["owner_drawing", "bank_deposit"]
+    kind: Literal["owner_drawing", "bank_deposit", "bank_withdrawal"]
     amount: StrictInt = Field(gt=0, le=100_000_000_000)           # paise
     memo: str | None = Field(default=None, max_length=200)
 
