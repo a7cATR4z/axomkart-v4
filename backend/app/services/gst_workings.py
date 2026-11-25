@@ -1,12 +1,11 @@
 """Read-only Regular GST workings assembled from saved V4 documents and journals."""
 from collections import defaultdict
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 import re
-from zoneinfo import ZoneInfo
 
 from app.services.errors import ServiceError
 
-IST = ZoneInfo("Asia/Kolkata")
+IST = timezone(timedelta(hours=5, minutes=30))   # fixed offset, same as ledger.py; no tzdata dependency on Windows
 BRIDGE_CODES = ("1000", "1010", "1201", "1202", "1203", "2100", "2101", "2102", "2200")
 GST_CODES = ("1201", "1202", "1203", "2100", "2101", "2102", "2200")
 TAX_HEADS = {"1201": "cgst", "1202": "sgst", "1203": "igst",
