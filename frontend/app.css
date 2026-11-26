@@ -45,3 +45,12 @@ html[data-theme="dark"] .day-close-preview>div{border-color:#34445b}html[data-th
 @media(max-width:950px){.day-close-layout{grid-template-columns:1fr}.day-close-layout .master-table{min-width:700px}}
 
 .line-discount{display:grid;grid-template-columns:1fr auto;align-items:center;gap:8px;font-size:11px;color:var(--muted)}.line-discount input{width:84px;height:32px}.tender-panel{border:1px solid var(--border,#dfe5ec);border-radius:9px;padding:12px;margin:12px 0}.tender-heading{display:flex;justify-content:space-between;gap:10px;margin-bottom:10px}.tender-heading small{color:var(--muted)}.tender-row{display:grid;grid-template-columns:minmax(95px,1fr) minmax(100px,1fr) minmax(100px,1fr) auto;gap:8px;align-items:end;margin:8px 0}.tender-total{font-size:12px;text-align:right;padding:8px 0;font-weight:600}.discount-approval{border:1px solid #e7c68b;background:#fff9e9;border-radius:9px;padding:12px;margin:12px 0}.discount-approval[hidden]{display:none}html[data-theme=dark] .discount-approval{background:#292519;border-color:#755a2a}@media(max-width:620px){.tender-row{grid-template-columns:1fr 1fr}.tender-row .tender-remove{grid-column:1/-1}}
+
+#gst-co-panel #gst-co-form{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:13px;align-items:end}
+#gst-co-panel #gst-co-form>.field{min-width:0}
+#gst-co-panel #gst-co-form>.field:nth-of-type(7),#gst-co-panel #gst-co-form>button{grid-column:1/-1}
+@media(max-width:950px){#gst-co-panel #gst-co-form{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:620px){#gst-co-panel #gst-co-form{grid-template-columns:1fr}}
+
+#gst-view>.day-close-layout,#gst-view>#gst-co-panel{margin-top:18px}
+#gst-wk-result .master-table th.amount,#gst-wk-result .master-table td.amount{text-align:right;white-space:nowrap}
