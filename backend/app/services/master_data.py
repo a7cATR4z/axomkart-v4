@@ -49,3 +49,35 @@ def item_has_history(db, item_id: int) -> bool:
         {"item_id": item_id},
     )
     return bool(row and row["has_history"])
+
+
+CUSTOMER_LOCK_MESSAGE = (
+    "Customer has bills; GSTIN cannot change, and for a GSTIN customer name and address cannot change. "
+    "Create a new customer code for a changed GSTIN."
+)
+
+
+def customer_has_bills(db, customer_id: int) -> bool:
+    """Any bill row (open, posted or later voided) ties the customer's tax identity to history."""
+    row = db.one(
+        "SELECT EXISTS (SELECT 1 FROM bills WHERE customer_id = :customer_id) AS has_bills",
+        {"customer_id": customer_id},
+    )
+    return bool(row and row["has_bills"])
+
+
+def _blank(value) -> str:
+    return (value or "").strip()
+
+
+def customer_locked_fields(current: dict, has_bills: bool) -> tuple[str, ...]:
+    """Fields that may no longer change. Blank, whitespace and NULL count as the same value."""
+    if not has_bills:
+        return ()
+    if _blank(current.get("gstin")):
+        return ("gstin", "name", "address")
+    return ("gstin",)
+
+
+def customer_lock_violations(current: dict, data: dict, locked: tuple[str, ...]) -> list[str]:
+    return [field for field in locked if field in data and _blank(data[field]) != _blank(current.get(field))]

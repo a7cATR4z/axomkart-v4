@@ -517,7 +517,12 @@ def test_t05_and_t06_saved_tax_survives_customer_and_item_master_edits(gst_env, 
         assert (sale["lines"][0]["gst_rate_bp"], sale["lines"][0]["hsn"]) == (500, "TEST-HSN-OLD")
         first_report = client.get(REPORT, params={"period_type": "month", "period_key": "2026-05"})
         updated_customer = client.put(f"/api/customers/{customer.json()['id']}", json={"gstin": ""})
-        assert updated_customer.status_code == 200, updated_customer.text
+        assert updated_customer.status_code == 409, updated_customer.text   # customer lock: GSTIN is fixed after a bill
+        # Simulate a master edit made before the customer lock existed; the report still follows the current master.
+        con = sqlite3.connect(_db_path)
+        con.execute("UPDATE customers SET gstin = '' WHERE id = ?", (customer.json()["id"],))
+        con.commit()
+        con.close()
         updated_item = client.put(f"/api/items/{item}", json={"gst_rate_bp": 1800, "hsn": "TEST-HSN-NEW"})
         assert updated_item.status_code == 200, updated_item.text
         monkeypatch.setattr(sales_returns, "now_ist", lambda: "2026-05-25 12:00:00")

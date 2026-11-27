@@ -4,7 +4,13 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from app.api.crud import deactivate_row, fetch_all, fetch_one, insert_row, update_row
 from app.db.deps import get_conn
 from app.services import opening
-from app.services.master_data import next_party_code
+from app.services.master_data import (
+    CUSTOMER_LOCK_MESSAGE,
+    customer_has_bills,
+    customer_lock_violations,
+    customer_locked_fields,
+    next_party_code,
+)
 from app.services.ledger import atomic
 from app.services.db import Db
 from app.services.errors import ServiceError
@@ -60,17 +66,25 @@ def get_customer(customer_id: int, conn=Depends(get_conn)):
     return fetch_one(conn, "customers", customer_id, "Customer")
 
 
+@router.get("/{customer_id}/locks")
+def get_customer_locks(customer_id: int, conn=Depends(get_conn)):
+    """Read-only: which customer fields the setup screen should keep read-only."""
+    current = fetch_one(conn, "customers", customer_id, "Customer")
+    has_bills = customer_has_bills(Db(conn), customer_id)
+    return {"has_bills": has_bills, "locked_fields": list(customer_locked_fields(current, has_bills))}
+
+
 @router.put("/{customer_id}")
 def update_customer(customer_id: int, body: CustomerUpdate, conn=Depends(get_conn)):
     data = body.model_dump(exclude_unset=True)
-    if "opening_balance" not in data:
-        return update_row(conn, "customers", customer_id, data, "Customer")
     db = Db(conn)
     with atomic(db, immediate=True):
-        if opening.is_posted(db):
-            current = fetch_one(conn, "customers", customer_id, "Customer")   # 404 if missing
-            if data["opening_balance"] != current["opening_balance"]:
-                raise ServiceError(409, "Opening balances are locked once the opening entry is posted; record a normal transaction instead")
+        current = fetch_one(conn, "customers", customer_id, "Customer")   # 404 if missing
+        locked = customer_locked_fields(current, customer_has_bills(db, customer_id))
+        if customer_lock_violations(current, data, locked):
+            raise ServiceError(409, CUSTOMER_LOCK_MESSAGE)
+        if "opening_balance" in data and opening.is_posted(db) and data["opening_balance"] != current["opening_balance"]:
+            raise ServiceError(409, "Opening balances are locked once the opening entry is posted; record a normal transaction instead")
         return update_row(conn, "customers", customer_id, data, "Customer")
 
 
