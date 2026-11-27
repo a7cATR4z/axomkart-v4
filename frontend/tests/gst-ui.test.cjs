@@ -589,3 +589,322 @@ test("server error text is escaped in the workings error, the set-off load error
   await submit(pairs, "#gst-wk-form");
   assert.doesNotMatch(pairs.getElement("#gst-wk-result").innerHTML, /<img/);
 });
+
+// ---------- backlog: stale responses, hostile text, header alignment ----------
+const reply = (data) => ({ ok: true, status: 200, json: async () => data });
+const failure = (status, detail) => ({ ok: false, status, json: async () => ({ detail }) });
+const refresh = (ctx) => ctx.listeners.get("#gst-refresh:click")();
+// The first matching GET waits on `held` and then answers with `response`; every later GET falls through to the mock's current state.
+function slowFirst(ctx, matches, held, response) {
+  let calls = 0;
+  ctx.hooks.fetch = async (url, o) => {
+    if (o.method || !matches(url)) return null;
+    calls += 1;
+    if (calls === 1) { await held.wait; return response; }
+    return null;
+  };
+}
+const isSetoffs = (url) => url === "/api/gst/setoffs";
+const isPayments = (url) => url.startsWith("/api/gst/payments");
+const isWorkings = (url) => url.startsWith("/api/reports/gst-workings");
+const PAY = (no, date, amount) => ({ payment_no: no, payment_date: date, amount, mode: "cash", challan_reference: "", journal_no: "JE" });
+
+test("stale set-off history: a slow older response after a newer one changes neither the table nor the correction form (backlog 1a)", async () => {
+  const OLDER = [SETOFF("2026-10-31", 1)];
+  const NEWER = [SETOFF("2026-11-30", 2), SETOFF("2026-10-31", 1)];
+  const ctx = build({ setoffs: NEWER });
+  await open(ctx);
+  const held = gate();
+  slowFirst(ctx, isSetoffs, held, reply(OLDER));
+  refresh(ctx); await settle();                       // older request, slow
+  refresh(ctx); await settle();                       // newer request, answers first
+  ctx.getElement("#gst-co-cgst_credit_used").value = "250.00";   // the user edits after the newer data arrived
+  ctx.getElement("#gst-co-reason").value = "typed";
+  const rows = ctx.getElement("#gst-so-rows").innerHTML;
+  held.release(); await settle();                     // the stale answer arrives now
+  assert.equal(ctx.getElement("#gst-so-rows").innerHTML, rows, "table unchanged");
+  assert.equal(ctx.getElement("#gst-so-count").textContent, "2 set-offs");
+  assert.equal(ctx.getElement("#gst-co-period").textContent, "2026-11-30");
+  assert.equal(ctx.getElement("#gst-co-cgst_credit_used").value, "250.00", "user edit kept");
+  assert.equal(ctx.getElement("#gst-co-reason").value, "typed", "reason kept");
+  assert.equal(ctx.getElement("#gst-co-panel").hidden, false);
+});
+
+test("stale payments history: a slow older response after a newer one does not change the table (backlog 1b)", async () => {
+  const NEWER = [PAY("GP-2", "2026-11-27", 200000), PAY("GP-1", "2026-11-20", 100000)];
+  const ctx = build({ payments: NEWER });
+  await open(ctx);
+  const held = gate();
+  slowFirst(ctx, isPayments, held, reply([PAY("GP-1", "2026-11-20", 100000)]));
+  refresh(ctx); await settle();
+  refresh(ctx); await settle();
+  const rows = ctx.getElement("#gst-pay-rows").innerHTML;
+  assert.match(rows, /GP-2/);
+  held.release(); await settle();
+  assert.equal(ctx.getElement("#gst-pay-rows").innerHTML, rows, "table unchanged");
+  assert.equal(ctx.getElement("#gst-pay-count").textContent, "2 payments");
+});
+
+test("stale workings: a slow older report after a newer one does not replace it (backlog 1b)", async () => {
+  const stale = { ...WORKINGS, start_date: "2026-10-01", end_date: "2026-10-31", ledger_bridge: [{ ...WORKINGS.ledger_bridge[0], credit_paise: 99999 }] };
+  const ctx = build();
+  await open(ctx);
+  const held = gate();
+  slowFirst(ctx, isWorkings, held, reply(stale));
+  ctx.forms["gst-wk-form"] = { period_type: "month", period_key: "2026-10" };
+  const first = submit(ctx, "#gst-wk-form"); await settle();
+  ctx.forms["gst-wk-form"] = { period_type: "month", period_key: "2026-11" };
+  await submit(ctx, "#gst-wk-form");
+  const html = ctx.getElement("#gst-wk-result").innerHTML;
+  assert.match(html, /2026-11-01 to 2026-11-30/);
+  held.release(); await first; await settle();
+  assert.equal(ctx.getElement("#gst-wk-result").innerHTML, html, "report unchanged");
+  assert.doesNotMatch(ctx.getElement("#gst-wk-result").innerHTML, /2026-10-01|999\.99/);
+});
+
+test("a stale error is discarded silently too: it does not replace newer data (backlog 1)", async () => {
+  const so = build({ setoffs: [SETOFF("2026-11-30", 2)] });
+  await open(so);
+  const g1 = gate();
+  slowFirst(so, isSetoffs, g1, failure(500, "Old failure"));
+  refresh(so); await settle(); refresh(so); await settle();
+  const soRows = so.getElement("#gst-so-rows").innerHTML;
+  g1.release(); await settle();
+  assert.equal(so.getElement("#gst-so-rows").innerHTML, soRows);
+  assert.doesNotMatch(so.getElement("#gst-so-rows").innerHTML, /Old failure/);
+  const pay = build({ payments: [PAY("GP-1", "2026-11-20", 100000)] });
+  await open(pay);
+  const g2 = gate();
+  slowFirst(pay, isPayments, g2, failure(500, "Old failure"));
+  refresh(pay); await settle(); refresh(pay); await settle();
+  const payRows = pay.getElement("#gst-pay-rows").innerHTML;
+  g2.release(); await settle();
+  assert.equal(pay.getElement("#gst-pay-rows").innerHTML, payRows);
+  assert.doesNotMatch(pay.getElement("#gst-pay-rows").innerHTML, /Old failure/);
+  const wk = build();
+  await open(wk);
+  const g3 = gate();
+  slowFirst(wk, isWorkings, g3, failure(422, "Old failure"));
+  wk.forms["gst-wk-form"] = { period_type: "month", period_key: "2026-10" };
+  const first = submit(wk, "#gst-wk-form"); await settle();
+  wk.forms["gst-wk-form"] = { period_type: "month", period_key: "2026-11" };
+  await submit(wk, "#gst-wk-form");
+  const html = wk.getElement("#gst-wk-result").innerHTML;
+  g3.release(); await first; await settle();
+  assert.equal(wk.getElement("#gst-wk-result").innerHTML, html);
+  assert.doesNotMatch(wk.getElement("#gst-wk-result").innerHTML, /Old failure/);
+});
+
+test("a stale set-off response arriving during a correction post changes neither the confirm text, the posted body nor the form (backlog 1c)", async () => {
+  const OLDER = [SETOFF("2026-10-31", 1)];
+  const ctx = build({ setoffs: [SETOFF("2026-11-30", 2), SETOFF("2026-10-31", 1)], forms: { "gst-co-form": coForm() } });
+  await open(ctx);
+  const staleGate = gate(), postGate = gate();
+  let loads = 0;
+  ctx.hooks.fetch = async (url, o) => {
+    if (o.method === "POST") { await postGate.wait; return null; }        // hold the POST, then let the mock record and answer it
+    if (isSetoffs(url)) { loads += 1; if (loads === 1) { await staleGate.wait; return reply(OLDER); } }
+    return null;
+  };
+  refresh(ctx); await settle();                         // older history request, slow
+  refresh(ctx); await settle();                         // newer history request, applied
+  ctx.getElement("#gst-co-cgst_credit_used").value = "201.00";
+  ctx.getElement("#gst-co-reason").value = "fix";
+  const pending = submit(ctx, "#gst-co-form");          // preflight passes, confirm is shown, the POST is now in flight
+  await settle();
+  assert.equal(ctx.confirms.length, 1);
+  assert.equal(ctx.posts.length, 0, "the POST is still held");
+  const rows = ctx.getElement("#gst-so-rows").innerHTML;
+  staleGate.release(); await settle();                  // the stale response arrives during the post
+  assert.equal(ctx.getElement("#gst-so-rows").innerHTML, rows, "table unchanged");
+  assert.equal(ctx.getElement("#gst-co-period").textContent, "2026-11-30", "form period unchanged");
+  assert.equal(ctx.getElement("#gst-co-cgst_credit_used").value, "201.00", "form value unchanged");
+  assert.equal(ctx.getElement("#gst-co-reason").value, "fix", "reason unchanged");
+  postGate.release(); await pending; await settle();
+  assert.equal(ctx.posts.length, 1);
+  assert.equal(ctx.posts[0].url, "/api/gst/setoffs/2026-11-30/corrections");
+  assert.deepEqual(ctx.posts[0].body, { igst_credit_used: 0, cgst_credit_used: 20100, sgst_credit_used: 40000, payable_igst: 0, payable_cgst: 30000, payable_sgst: 40000, reason: "fix" });
+  assert.match(ctx.confirms[0], /Correct the set-off for 2026-11-30\?\nPREVIOUS\n/);
+  assert.match(ctx.confirms[0], /CGST credit used: .*200\.00/);
+  assert.match(ctx.confirms[0], /NEW\n[\s\S]*CGST credit used: .*201\.00/);
+});
+
+test("a stale payments response arriving during a payment post changes neither the confirm text, the posted body nor the table (backlog 1c)", async () => {
+  const NEWER = [PAY("GP-2", "2026-11-27", 200000), PAY("GP-1", "2026-11-20", 100000)];
+  const ctx = build({ payments: NEWER, forms: { "gst-pay-form": payForm() } });
+  await open(ctx);
+  const staleGate = gate(), postGate = gate();
+  let loads = 0;
+  ctx.hooks.fetch = async (url, o) => {
+    if (o.method === "POST") { await postGate.wait; return null; }
+    if (isPayments(url)) { loads += 1; if (loads === 1) { await staleGate.wait; return reply([PAY("GP-1", "2026-11-20", 100000)]); } }
+    return null;
+  };
+  refresh(ctx); await settle(); refresh(ctx); await settle();
+  const pending = submit(ctx, "#gst-pay-form"); await settle();
+  assert.equal(ctx.confirms.length, 1);
+  const rows = ctx.getElement("#gst-pay-rows").innerHTML;
+  staleGate.release(); await settle();
+  assert.equal(ctx.getElement("#gst-pay-rows").innerHTML, rows, "table unchanged during the post");
+  postGate.release(); await pending; await settle();
+  assert.equal(ctx.posts.length, 1);
+  assert.deepEqual(ctx.posts[0].body, { amount: 125050, mode: "upi" });
+  assert.match(ctx.confirms[0], /1,250\.50/);
+  assert.match(ctx.confirms[0], /UPI/);
+});
+
+// Each hostile test makes exactly one field hostile, so dropping esc on that one sink is caught.
+const EVIL = "<img src=x onerror=1>", EVIL_ESC = "&lt;img src=x onerror=1&gt;";
+const assertEscaped = (html, escaped, label) => {
+  assert.doesNotMatch(html, /<img/i, `${label}: raw tag present`);
+  assert.ok(html.includes(escaped), `${label}: escaped form missing`);
+};
+
+test("workings: hostile report dates, generated time, status and readiness text are escaped (backlog 2)", async () => {
+  for (const field of ["start_date", "end_date", "generated_at_ist", "report_status", "filing_readiness"]) {
+    const ctx = build({ workings: { ...WORKINGS, [field]: EVIL } });
+    await open(ctx);
+    ctx.forms["gst-wk-form"] = { period_type: "month", period_key: "2026-11" };
+    await submit(ctx, "#gst-wk-form");
+    assertEscaped(ctx.getElement("#gst-wk-result").innerHTML, EVIL_ESC, field);
+  }
+});
+
+test("set-off history: hostile period_end and corrections are escaped (backlog 2)", async () => {
+  for (const field of ["period_end", "corrections"]) {
+    const ctx = build({ setoffs: [{ ...SETOFF("2026-11-30"), [field]: EVIL }] });
+    await open(ctx);
+    assertEscaped(ctx.getElement("#gst-so-rows").innerHTML, EVIL_ESC, field);
+  }
+});
+
+test("payment history: hostile payment_no, payment_date and mode are escaped (backlog 2)", async () => {
+  for (const [field, escaped] of [["payment_no", EVIL_ESC], ["payment_date", EVIL_ESC], ["mode", "&lt;IMG SRC=X ONERROR=1&gt;"]]) {
+    const ctx = build({ payments: [{ ...PAY("GP-1", "2026-11-26", 250000), [field]: EVIL }] });
+    await open(ctx);
+    assertEscaped(ctx.getElement("#gst-pay-rows").innerHTML, escaped, field);
+  }
+});
+
+test("payments-load error message is escaped (backlog 2)", async () => {
+  const ctx = build();
+  ctx.hooks.fetch = async (url, o) => (isPayments(url) && !o.method ? failure(500, EVIL) : null);
+  await open(ctx);
+  assertEscaped(ctx.getElement("#gst-pay-rows").innerHTML, EVIL_ESC, "payments load error");
+});
+
+test("workings tables: every th above a td.amount column carries the amount class, including DIFFERENCE and NET (backlog 4)", async () => {
+  const ctx = build();
+  await open(ctx);
+  ctx.forms["gst-wk-form"] = { period_type: "month", period_key: "2026-11" };
+  await submit(ctx, "#gst-wk-form");
+  const html = ctx.getElement("#gst-wk-result").innerHTML;
+  const tables = html.match(/<table[\s\S]*?<\/table>/g) || [];
+  assert.equal(tables.length, 5, "counts, data gaps, ledger bridge, exceptions, unclassified movements");
+  const amountHeaders = [];
+  for (const t of tables) {
+    const heads = [...t.matchAll(/<th([^>]*)>([\s\S]*?)<\/th>/g)].map((m) => ({ text: m[2], amount: /class="amount"/.test(m[1]) }));
+    const rows = [...t.match(/<tbody>([\s\S]*?)<\/tbody>/)[1].matchAll(/<tr>([\s\S]*?)<\/tr>/g)]
+      .map((r) => [...r[1].matchAll(/<td([^>]*)>/g)].map((c) => /class="amount"/.test(c[1])));
+    assert.ok(rows.length > 0, "every table has a data row in this fixture");
+    heads.forEach((h, i) => {
+      if (rows.some((cells) => cells[i])) { assert.ok(h.amount, `header ${h.text} sits above a td.amount column but lacks the amount class`); amountHeaders.push(h.text); }
+    });
+  }
+  for (const name of ["COUNT", "OPENING", "DEBIT", "CREDIT", "CLOSING", "DIFFERENCE", "NET"]) assert.ok(amountHeaders.includes(name), `${name} was not exercised`);
+});
+
+// ---------- follow-up: the correction preflight's own history read takes part in the sequence (audit note E2) ----------
+test("an older loader answering after the preflight, during the post, does not revert the table or the form (E2)", async () => {
+  const ctx = build({ setoffs: [SETOFF("2026-11-30", 2), SETOFF("2026-10-31", 1)], forms: { "gst-co-form": coForm() } });
+  await open(ctx);
+  const staleGate = gate(), postGate = gate();
+  let loads = 0;
+  ctx.hooks.fetch = async (url, o) => {
+    if (o.method === "POST") { await postGate.wait; return null; }
+    if (isSetoffs(url)) { loads += 1; if (loads === 1) { await staleGate.wait; return reply([SETOFF("2026-10-31", 1)]); } }
+    return null;
+  };
+  refresh(ctx); await settle();                         // older loader, slow; no newer loader is started
+  ctx.getElement("#gst-co-cgst_credit_used").value = "201.00";
+  ctx.getElement("#gst-co-reason").value = "fix";
+  const pending = submit(ctx, "#gst-co-form");          // the preflight reads newer data, confirm shows, the POST is held
+  await settle();
+  assert.equal(ctx.confirms.length, 1);
+  const rows = ctx.getElement("#gst-so-rows").innerHTML;
+  staleGate.release(); await settle();
+  assert.equal(ctx.getElement("#gst-so-rows").innerHTML, rows, "table unchanged");
+  assert.equal(ctx.getElement("#gst-so-count").textContent, "2 set-offs");
+  assert.equal(ctx.getElement("#gst-co-period").textContent, "2026-11-30");
+  assert.equal(ctx.getElement("#gst-co-cgst_credit_used").value, "201.00", "user edit kept");
+  assert.equal(ctx.getElement("#gst-co-reason").value, "fix");
+  postGate.release(); await pending; await settle();
+  assert.equal(ctx.posts.length, 1);
+  assert.equal(ctx.posts[0].url, "/api/gst/setoffs/2026-11-30/corrections");
+  assert.equal(ctx.posts[0].body.cgst_credit_used, 20100);
+});
+
+test("an older loader answering after a refused preflight does not undo the refreshed form (E2)", async () => {
+  const ctx = build({ setoffs: [SETOFF("2026-11-30", 2)], forms: { "gst-co-form": coForm() } });
+  await open(ctx);
+  const staleGate = gate();
+  let loads = 0;
+  const original = [SETOFF("2026-11-30", 2)];
+  ctx.hooks.fetch = async (url, o) => {
+    if (!o.method && isSetoffs(url)) { loads += 1; if (loads === 1) { await staleGate.wait; return reply(original); } }
+    return null;
+  };
+  refresh(ctx); await settle();                         // older loader, slow, will answer with the original snapshot
+  ctx.state.setoffs = [{ ...SETOFF("2026-11-30", 2), cgst_credit_used: 30000, sgst_credit_used: 30000, corrections: 1 }];   // corrected elsewhere
+  await submit(ctx, "#gst-co-form");                    // the preflight refuses and refreshes the form
+  assert.match(ctx.getElement("#gst-notice").textContent, /changed since this form was filled/);
+  assert.equal(ctx.getElement("#gst-co-cgst_credit_used").value, "300.00");
+  assert.equal(ctx.posts.length, 0);
+  staleGate.release(); await settle();
+  assert.equal(ctx.getElement("#gst-co-cgst_credit_used").value, "300.00", "form not reverted to the old snapshot");
+  assert.match(ctx.getElement("#gst-so-rows").innerHTML, /corrected 1×/, "table not reverted");
+});
+
+test("a preflight answer that a newer loader has overtaken does not overwrite the newer table, and still decides from its own list (E2)", async () => {
+  const BASE = [SETOFF("2026-11-30", 2)];
+  const NEWER = [{ ...SETOFF("2026-11-30", 2), cgst_credit_used: 30000, sgst_credit_used: 30000, corrections: 1 }];
+  const ctx = build({ confirmAnswer: false, setoffs: BASE, forms: { "gst-co-form": coForm() } });
+  await open(ctx);
+  const held = gate();
+  let loads = 0;
+  ctx.hooks.fetch = async (url, o) => {
+    if (!o.method && isSetoffs(url)) { loads += 1; if (loads === 1) { await held.wait; return reply(BASE); } return reply(NEWER); }   // call 1 is the preflight
+    return null;
+  };
+  const pending = submit(ctx, "#gst-co-form"); await settle();   // preflight in flight, slow
+  refresh(ctx); await settle();                                   // a newer load answers first with the corrected data
+  const rows = ctx.getElement("#gst-so-rows").innerHTML;
+  assert.match(rows, /corrected 1×/);
+  held.release(); await pending; await settle();                  // the preflight's older answer arrives; it matches the baseline
+  assert.equal(ctx.getElement("#gst-so-rows").innerHTML, rows, "newer table kept");
+  assert.equal(ctx.getElement("#gst-co-cgst_credit_used").value, "300.00", "newer form kept");
+  assert.equal(ctx.confirms.length, 1, "the unchanged baseline still passes the re-check, so the confirm is reached");
+});
+
+test("a refused preflight that a newer loader has overtaken does not refresh the form from its older answer, but still refuses (E2)", async () => {
+  const BASE = [SETOFF("2026-11-30", 2)];
+  const OLDER_ANSWER = [{ ...SETOFF("2026-11-30", 2), cgst_credit_used: 30000, corrections: 1 }];     // differs from the baseline: a refusal
+  const NEWEST = [{ ...SETOFF("2026-11-30", 2), cgst_credit_used: 40000, corrections: 2 }];
+  const ctx = build({ setoffs: BASE, forms: { "gst-co-form": coForm() } });
+  await open(ctx);
+  const held = gate();
+  let loads = 0;
+  ctx.hooks.fetch = async (url, o) => {
+    if (!o.method && isSetoffs(url)) { loads += 1; if (loads === 1) { await held.wait; return reply(OLDER_ANSWER); } return reply(NEWEST); }   // call 1 is the preflight
+    return null;
+  };
+  const pending = submit(ctx, "#gst-co-form"); await settle();
+  refresh(ctx); await settle();
+  assert.equal(ctx.getElement("#gst-co-cgst_credit_used").value, "400.00");
+  held.release(); await pending; await settle();
+  assert.match(ctx.getElement("#gst-notice").textContent, /changed since this form was filled/);
+  assert.equal(ctx.getElement("#gst-co-cgst_credit_used").value, "400.00", "form keeps the newest data");
+  assert.match(ctx.getElement("#gst-so-rows").innerHTML, /corrected 2×/);
+  assert.equal(ctx.posts.length, 0);
+  assert.equal(ctx.confirms.length, 0);
+});

@@ -4,6 +4,7 @@
 (function () {
   "use strict";
   var loaded = false, busy = false, prefilledFor = null, latest = null;
+  var setoffSeq = 0, paymentSeq = 0, workingsSeq = 0;   // per-loader call counters: only the newest call's answer is applied
   var pending = {};   // one attempt per endpoint: { signature, key }. A different body replaces it, so a stale key is never reused.
   var MAX_PAISE = 100000000000;
   var KEYS = ["igst_credit_used", "cgst_credit_used", "sgst_credit_used", "payable_igst", "payable_cgst", "payable_sgst"];
@@ -71,7 +72,7 @@
 
   // ---------- A. Workings (read-only) ----------
   function table(head, body) {
-    return '<div class="table-wrap"><table class="master-table"><thead><tr>' + head.map(function (h) { return '<th' + (["COUNT", "OPENING", "DEBIT", "CREDIT", "CLOSING"].indexOf(h) >= 0 ? ' class="amount"' : "") + ">" + esc(h) + "</th>"; }).join("") +
+    return '<div class="table-wrap"><table class="master-table"><thead><tr>' + head.map(function (h) { return '<th' + (["COUNT", "OPENING", "DEBIT", "CREDIT", "CLOSING", "DIFFERENCE", "NET"].indexOf(h) >= 0 ? ' class="amount"' : "") + ">" + esc(h) + "</th>"; }).join("") +
       "</tr></thead><tbody>" + body + "</tbody></table></div>";
   }
   function pairs(object) {
@@ -125,13 +126,19 @@
 
   async function loadWorkings(event) {
     event.preventDefault();
+    var mine = ++workingsSeq;
     var data = new FormData(event.currentTarget);
     var type = String(data.get("period_type") || "month"), key = String(data.get("period_key") || "").trim();
     if (type !== "month" && type !== "quarter") { $("#gst-wk-result").innerHTML = '<div class="empty error">Choose month or quarter.</div>'; return; }
     if (!key) { $("#gst-wk-result").innerHTML = '<div class="empty error">Enter the period.</div>'; return; }
     try {
-      renderWorkings(await api("/api/reports/gst-workings?period_type=" + encodeURIComponent(type) + "&period_key=" + encodeURIComponent(key)));
-    } catch (error) { $("#gst-wk-result").innerHTML = '<div class="empty error">' + esc(error.message) + "</div>"; }
+      var report = await api("/api/reports/gst-workings?period_type=" + encodeURIComponent(type) + "&period_key=" + encodeURIComponent(key));
+      if (mine !== workingsSeq) return;   // a newer request was made: this answer is stale, drop it silently
+      renderWorkings(report);
+    } catch (error) {
+      if (mine !== workingsSeq) return;
+      $("#gst-wk-result").innerHTML = '<div class="empty error">' + esc(error.message) + "</div>";
+    }
   }
 
   // ---------- B. Set-offs ----------
@@ -162,11 +169,16 @@
   }
 
   async function loadSetoffs() {
+    var mine = ++setoffSeq;
     try {
       var list = await api("/api/gst/setoffs");
+      if (mine !== setoffSeq) return;   // stale: a newer load was started, so this must not touch the table or the correction form
       setoffRows(list);
       prefillCorrection(list);
-    } catch (error) { $("#gst-so-rows").innerHTML = '<tr><td colspan="4" class="empty error">' + esc(error.message) + "</td></tr>"; }
+    } catch (error) {
+      if (mine !== setoffSeq) return;
+      $("#gst-so-rows").innerHTML = '<tr><td colspan="4" class="empty error">' + esc(error.message) + "</td></tr>";
+    }
   }
 
   // ---------- D. Payments ----------
@@ -179,8 +191,15 @@
     }).join("");
   }
   async function loadPayments() {
-    try { paymentRows(await api("/api/gst/payments?limit=50")); }
-    catch (error) { $("#gst-pay-rows").innerHTML = '<tr><td colspan="4" class="empty error">' + esc(error.message) + "</td></tr>"; }
+    var mine = ++paymentSeq;
+    try {
+      var list = await api("/api/gst/payments?limit=50");
+      if (mine !== paymentSeq) return;   // stale
+      paymentRows(list);
+    } catch (error) {
+      if (mine !== paymentSeq) return;
+      $("#gst-pay-rows").innerHTML = '<tr><td colspan="4" class="empty error">' + esc(error.message) + "</td></tr>";
+    }
   }
 
   // ---------- posting (one request at a time, one key per attempt) ----------
@@ -254,10 +273,12 @@
     return post({
       preflight: async function () {
         // Re-read the set-offs: if the latest one changed since the form was filled, the unedited fields are stale.
+        var mine = ++setoffSeq;   // this read is a history read like any loader: an older answer must not overwrite it, and it must not overwrite a newer one
         var list = await api("/api/gst/setoffs");
-        setoffRows(list);
+        var newest = mine === setoffSeq;
+        if (newest) setoffRows(list);
         if (!list.length || sigOf(list[0]) !== baseline) {
-          prefillCorrection(list);
+          if (newest) prefillCorrection(list);
           return "The latest set-off changed since this form was filled. The form has been refreshed; review it and post again.";
         }
         return null;
