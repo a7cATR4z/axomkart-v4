@@ -15,7 +15,7 @@ function element(extra) {
   }, extra || {});
 }
 
-function load(locksResponse) {
+function load(locksResponse, onLocks) {
   const customerFields = {};
   for (const k of ["code", "name", "phone", "gstin", "address", "created_at", "notes"]) customerFields[k] = element();
   const customerForm = element({ elements: customerFields, querySelector: () => element() });
@@ -30,6 +30,7 @@ function load(locksResponse) {
   const calls = [];
   const fetch = async url => {
     calls.push(url);
+    if (url.endsWith("/locks") && onLocks) onLocks();
     const body = url.endsWith("/locks") ? locksResponse : { id: 7, code: "C007", name: "Ranjit", gstin: "18AAAAA0000A1Z5", address: "Fancy Bazar" };
     return { ok: true, status: 200, json: async () => body };
   };
@@ -68,4 +69,20 @@ test("locked inputs use readOnly, not disabled, so the form still submits unchan
   const source = fs.readFileSync(path.join(__dirname, "..", "masters.js"), "utf8");
   assert.match(source, /el\.readOnly=true/);
   assert.doesNotMatch(source, /customerLockFields[^;]*disabled/);
+});
+
+test("a late lock response for a previous customer is ignored", async () => {
+  let ctx;
+  const loaded = load({ has_bills: true, locked_fields: ["gstin", "name", "address"] }, () => { ctx.__M.editingId = 8; });
+  ctx = loaded.context;
+  await ctx.__open(7);
+  for (const k of ["gstin", "name", "address"]) assert.equal(loaded.customerFields[k].readOnly, false, k);
+});
+
+test("opening an unlocked customer clears an earlier lock notice", async () => {
+  const { context, notice } = load({ has_bills: false, locked_fields: [] });
+  notice.hidden = false;
+  notice.textContent = "This customer has bills, so GSTIN is locked.";
+  await context.__open(7);
+  assert.equal(notice.hidden, true);
 });

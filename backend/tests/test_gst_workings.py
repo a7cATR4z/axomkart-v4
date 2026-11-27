@@ -452,6 +452,33 @@ def test_t02_rate_grouping_hsn_missing_bucket_and_multiline_journal(gst_env):
                for row in report["exceptions"])
 
 
+def test_customer_lock_still_applies_after_the_only_bill_is_voided(gst_env, monkeypatch):
+    """Owner rule (2026-11-27): a voided bill still locks the customer's tax identity."""
+    client, db_path = gst_env
+    with client.acting_as(1):
+        item = create_synthetic_item(client, sku="TEST-LOCK-VOID", name="Lock void", unit="Pack",
+                                     sell_price=11800, cost_price=0, gst_rate_bp=1800, hsn="TEST-HSN-A")
+        customer = client.post("/api/customers", json={"name": "Void lock customer", "gstin": "SYNTHETIC-LOCK",
+                                                        "address": "Old address"})
+        assert customer.status_code == 201, customer.text
+        cid = customer.json()["id"]
+        post_synthetic_opening(client, item, cost_price=0, opening_cash=1, as_of="2026-04-30")
+        monkeypatch.setattr(billing, "now_ist", lambda: "2026-06-30 12:00:00")
+        sale = post_synthetic_sale(client, item_id=item, amount=11800, customer_id=cid)
+        monkeypatch.setattr(sales_returns, "now_ist", lambda: "2026-07-01 12:00:00")
+        voided = client.post(f"/api/bills/{sale['id']}/void", json={
+            "refund_mode": "cash", "approved_by": 1, "reason": "synthetic lock void"})
+        assert voided.status_code == 201, voided.text
+        assert db_rows(db_path, "SELECT COUNT(*) FROM bill_voids WHERE bill_id=?", (sale["id"],)) == [(1,)]
+        for body in ({"gstin": "SYNTHETIC-NEW"}, {"gstin": ""}, {"name": "Renamed"}, {"address": "New address"}):
+            refused = client.put(f"/api/customers/{cid}", json=body)
+            assert refused.status_code == 409, (body, refused.text)
+        allowed = client.put(f"/api/customers/{cid}", json={"phone": "9000000009", "notes": "after void"})
+        assert allowed.status_code == 200, allowed.text
+        locks = client.get(f"/api/customers/{cid}/locks")
+    assert locks.json() == {"has_bills": True, "locked_fields": ["gstin", "name", "address"]}
+
+
 def test_t05a_walk_in_and_whitespace_gstin_customer_are_b2c(gst_env):
     client, _db_path = gst_env
     with client.acting_as(1):
@@ -518,7 +545,8 @@ def test_t05_and_t06_saved_tax_survives_customer_and_item_master_edits(gst_env, 
         first_report = client.get(REPORT, params={"period_type": "month", "period_key": "2026-05"})
         updated_customer = client.put(f"/api/customers/{customer.json()['id']}", json={"gstin": ""})
         assert updated_customer.status_code == 409, updated_customer.text   # customer lock: GSTIN is fixed after a bill
-        # Simulate a master edit made before the customer lock existed; the report still follows the current master.
+        # Legacy data: simulates a GSTIN edit made before the customer lock existed. Keep this; it is not a
+        # workaround. The GST report must still follow the current master for such legacy rows.
         con = sqlite3.connect(_db_path)
         con.execute("UPDATE customers SET gstin = '' WHERE id = ?", (customer.json()["id"],))
         con.commit()
