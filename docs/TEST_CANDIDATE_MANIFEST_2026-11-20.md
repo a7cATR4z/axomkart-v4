@@ -1,9 +1,10 @@
-# AxomKart V4 combined test candidate — 2026-11-21
+# AxomKart V4 combined test candidate — 2026-11-21 (evidence updated 2026-11-27)
 
 This is one combined candidate baseline so the test result applies to the complete tree. It is not a release or approval for live GST billing.
 
 ## Test evidence
 
+- **Current (2026-11-27), commit `b0943c29c63c4e27e99e2080e0a2c5d7473773fc`, tag `gst-screen-backlog-2026-11-27`:** local full-suite run: frontend suite **92 passed**; backend suite **1,110 passed, 1 skipped, 1 deprecation warning**; schema contract check **173 passed, 0 failed**; frozen `schema.sql` hash unchanged at `35e06272409417af5c5edfbb6179da4d148874a937b8a7f0c6911b399d57b4c1`. Local checkout run, not a fresh clone. The entries below are the earlier 2026-11-21 evidence and are kept as history.
 - Fresh-clone verification at code commit `ffd0c51caef18362a2cbf8bb545f323ebcb3fb65`, Python 3.13.17: pinned requirements installed successfully; Alembic upgrade reached `0001_schema_baseline`; backend suite **966 passed, 1 skipped, 2 warnings in 315.63s**; standalone Node money-parser suite **5 passed**; standalone frozen-schema guard **173 passed, 0 failed**.
 - Warnings: existing Starlette/AnyIO `BlockingPortal` deprecation and pytest cache permission warning outside the clone. The fresh clone was clean after removing its temporary Alembic database.
 - The frozen `schema.sql` hash is `35e06272409417af5c5edfbb6179da4d148874a937b8a7f0c6911b399d57b4c1`.
@@ -22,6 +23,10 @@ This is one combined candidate baseline so the test result applies to the comple
 | Stock and purchases UI | Independently audited **FIX**; viewer authorization, cash floor, future-date guard, parser validation and a competing cash-payment regression were applied in `08ab1bd`, `597a670` and `ffd0c51`, then passed in the fresh-clone verification above. |
 | Appearance/theme | Included and visually exercised; **not independently audited**. |
 | Expenses & P&L | Independently reviewed in two patch rounds with no remaining findings. Fresh-clone suite, Node tests, and schema guard passed as recorded above; browser smoke test passed on disposable data. No schema hash change. |
+| Supplier-payment idempotency (2026-11-22) | Creation requires an `Idempotency-Key`; fresh-clone backend suite 1,014 passed, 1 skipped at tag `supplier-payment-idempotency-2026-11-22`. Covered by the 2026-11-27 run. |
+| Sale idempotency P0, P1a discounts and split tender, bank withdrawal `BW-`, barcode scan | Tags `sale-idempotency-p0-2026-11-22`, `till-p1a-2026-11-24`, `till-bank-withdrawal-2026-11-24`, `till-barcode-scan-2026-11-24`. Covered by the 2026-11-27 run; independent audit status is not recorded in this manifest. |
+| GST workings report, Slice A (backend) and Cash & bank screen | `0730c48`, `de716fc` (tag `till-gst-slice-a-2026-11-25`) and `edaf64e` (tag `till-cash-bank-2026-11-26`). Covered by the 2026-11-27 run; independent audit status is not recorded in this manifest. |
+| GST screen and backlog fixes (frontend) | Tag `gst-screen-2026-11-27`: audited **PASS**, browser smoke tests passed on an isolated scratch database. Backlog fixes at `b0943c2` (tag `gst-screen-backlog-2026-11-27`): audited **PASS**, frontend suite 92 passed. Frontend only; backend and `schema.sql` unchanged. Not approval for GST filing. |
 
 ## Candidate boundaries
 
