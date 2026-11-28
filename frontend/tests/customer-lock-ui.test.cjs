@@ -86,3 +86,11 @@ test("opening an unlocked customer clears an earlier lock notice", async () => {
   await context.__open(7);
   assert.equal(notice.hidden, true);
 });
+
+test("a late lock response is ignored after switching away from the customers tab", async () => {
+  let ctx;
+  const loaded = load({ has_bills: true, locked_fields: ["gstin", "name", "address"] }, () => { ctx.__M.tab = "products"; });
+  ctx = loaded.context;
+  await ctx.__open(7);
+  for (const k of ["gstin", "name", "address"]) assert.equal(loaded.customerFields[k].readOnly, false, k);
+});
