@@ -8,6 +8,7 @@ from app.services import c6_support as support
 from app.services import auth
 from app.services.ledger import atomic, now_ist, post_journal, require_active_user
 from app.services.money import div_half_up
+from app.services.place_of_supply import place_of_supply_check, shop_state_code
 from app.services.sales_math import bill_round_off, sale_line_amounts
 
 PAY_ACCOUNT = {"cash": "1000", "upi": "1010", "card": "1010", "other": "1010"}
@@ -301,6 +302,41 @@ def _discount_approval(db, body: dict, priced: dict, required: bool, actor_role:
     return approver_id, None
 
 
+def _customer_check(db, body: dict) -> tuple[dict | None, dict]:
+    customer = None
+    if body.get("customer_id") is not None:
+        customer = db.one("SELECT id, code, gstin FROM customers WHERE id = :id", {"id": body["customer_id"]})
+    return customer, place_of_supply_check(customer["gstin"] if customer else None, shop_state_code(db))
+
+
+def _place_of_supply_approval(db, body: dict, check: dict, actor_role: str,
+                              discount_approver: int | None) -> tuple[int | None, tuple[int, str] | None]:
+    """Owner rule (2026-11-27): an out-of-state or unreadable buyer GSTIN needs owner/manager approval.
+
+    Return (approver id for the log, refusal) without raising inside the transaction, like _discount_approval.
+    A same-state bill ignores any approver sent with it.
+    """
+    if check["status"] != "needs_approval":
+        return None, None
+    actor_id = body["cashier_id"]
+    approver_id = body.get("place_of_supply_approved_by")
+    if approver_id is None and actor_role in ("owner", "manager"):
+        approver_id = actor_id
+    elif approver_id is None:
+        return None, (400, check["message"])
+    approver = db.one("SELECT role, active FROM users WHERE id = :id", {"id": approver_id})
+    if approver is None or not approver["active"] or approver["role"] not in ("owner", "manager"):
+        return None, (403, "Place-of-supply approver must be an active owner or manager")
+    if approver_id != actor_id:
+        if discount_approver is not None and discount_approver != actor_id and discount_approver != approver_id:
+            return None, (400, "Use one approver for both approvals: the discount and the buyer GSTIN state.")
+        if discount_approver != approver_id:
+            refusal = auth.verify_approver_in_transaction(db, approver_id=approver_id, pin=body.get("approver_pin"))
+            if refusal:
+                return None, refusal
+    return approver_id, None
+
+
 def preview(db, body: dict) -> dict:
     """What the screen shows before payment. Nothing is saved."""
     today = now_ist()[:10]
@@ -313,6 +349,7 @@ def preview(db, body: dict) -> dict:
     priced["lines"] = [{k: l[k] for k in keep} for l in priced["lines"]]
     priced.pop("_approval_lines", None)
     priced["approval_required"] = required
+    priced["place_of_supply_check"] = _customer_check(db, body)[1]
     return priced
 
 
@@ -460,6 +497,10 @@ def _create_bill_locked(db, body: dict) -> tuple[dict | None, tuple[int, str] | 
     approved_by, refusal = _discount_approval(db, body, priced, approval_required, actor_role)
     if refusal is not None:
         return None, refusal
+    customer, pos_check = _customer_check(db, body)
+    pos_approved_by, refusal = _place_of_supply_approval(db, body, pos_check, actor_role, approved_by)
+    if refusal is not None:
+        return None, refusal
     payments = _check_payments(body, priced)
     _check_batches(db, priced["lines"], today)
     credit_due = sum(p["amount"] for p in payments if p["mode"] == "credit")
@@ -513,4 +554,12 @@ def _create_bill_locked(db, body: dict) -> tuple[dict | None, tuple[int, str] | 
                       details={"approved_by": approved_by, "cashier_id": body["cashier_id"],
                                "discount_paise": priced["discount_total"]},
                       amount=priced["discount_total"])
+    if pos_approved_by is not None:
+        support.audit(db, user_id=pos_approved_by, action="bill_gstin_other_state_approved", reference=invoice_no,
+                      details={"customer_id": customer["id"], "customer_code": customer["code"],
+                               "gstin": "".join(str(customer["gstin"] or "").split()).upper(),
+                               "buyer_state": pos_check["buyer_state"], "shop_state": pos_check["shop_state"],
+                               "reason": pos_check["reason"], "cashier_id": body["cashier_id"],
+                               "approved_by": pos_approved_by},
+                      amount=priced["net_total"])
     return document, None

@@ -36,6 +36,7 @@ class BillIn(BaseModel):
     tax_mode: Literal["inclusive", "exclusive"] | None = None       # default: setting tax_mode_default
     override_by: StrictInt | None = Field(default=None, gt=0)       # manager/owner allowing negative stock
     discount_approved_by: StrictInt | None = Field(default=None, gt=0)
+    place_of_supply_approved_by: StrictInt | None = Field(default=None, gt=0)   # manager/owner approving a buyer GSTIN from another state
     whole_bill_discount_paise: StrictInt = Field(default=0, ge=0)
     approver_pin: str | None = Field(default=None, min_length=1, max_length=32)   # the approver's own PIN when it is not you
     lines: list[BillLineIn] = Field(min_length=1)

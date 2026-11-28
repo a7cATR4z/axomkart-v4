@@ -332,7 +332,7 @@ test("the screen is wired into the page, the nav label and the cache tokens", ()
   assert.match(html, /<script src="\/gst\.js\?v=[^"]+"/);
   const appScript = html.match(/<script src="\/app\.js\?v=([^"]+)"/);
   assert.ok(appScript);
-  assert.equal(appScript[1], "gst-20261126");
+  assert.equal(appScript[1], "out-of-state-gstin-20261129");
   assert.match(app, /gst:"GST"/);
   assert.match(app, /if\(v==="gst"&&window\.loadGstView\)window\.loadGstView\(\)/);
   assert.match(html, /\(100 paise = ₹1\)/);

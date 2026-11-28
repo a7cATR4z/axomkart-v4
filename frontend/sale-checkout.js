@@ -83,7 +83,35 @@
     return JSON.stringify(material(reviewed.lines)) === JSON.stringify(material(current.lines));
   }
 
+  // Out-of-state buyer GSTIN (owner rule 2026-11-27): the server decides; the screen only asks for the approver.
+  function placeOfSupplyView(p, currentCustomerId) {
+    const check = p && p.place_of_supply_check;
+    if (!check || check.status !== "needs_approval" || (p.customer_id ?? null) !== (currentCustomerId ?? null)) {
+      return { show: false, sharedWithDiscount: false, message: "" };
+    }
+    return { show: true, sharedWithDiscount: Boolean(p.approval_required), message: String(check.message || "") };
+  }
+
+  function pinNeeded(approverId, meId) {
+    return Number(approverId) > 0 && Number(approverId) !== Number(meId);
+  }
+
+  function applyPlaceOfSupplyApproval(body, p, choice) {
+    const check = p && p.place_of_supply_check;
+    if (!check || check.status !== "needs_approval") return body;
+    if (p.approval_required) {
+      if (Number(body.discount_approved_by) > 0) body.place_of_supply_approved_by = Number(body.discount_approved_by);
+      return body;
+    }
+    const approverId = Number(choice && choice.approverId);
+    if (!(approverId > 0)) return body;
+    body.place_of_supply_approved_by = approverId;
+    if (pinNeeded(approverId, choice.meId)) body.approver_pin = String(choice.pin || "");
+    return body;
+  }
+
   root.AxomSaleCheckout = {
     createPendingKeyStore, createAttemptStore, tenderTotal, validateTenders, dropZeroTenderRows, saleReviewMatches,
+    placeOfSupplyView, pinNeeded, applyPlaceOfSupplyApproval,
   };
 })(window);
