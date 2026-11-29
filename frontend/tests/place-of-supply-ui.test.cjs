@@ -74,6 +74,6 @@ test("app.js renders the box, clears it on customer change and after a sale, and
   assert.match(app, /function resetSaleDraft\(\)\{clearPlaceOfSupplyApproval\(\);/);
   assert.match(app, /addEventListener\("change",\(\)=>\{if\(saleAttempts\.current\(\)\|\|S\.salePosting\)return;clearPlaceOfSupplyApproval\(\);/);
   assert.match(app, /applyPlaceOfSupplyApproval\(body,p,/);
-  assert.match(html, /app\.js\?v=out-of-state-gstin-20261129/);
-  assert.match(html, /sale-checkout\.js\?v=out-of-state-gstin-20261129/);
+  assert.match(html, /app\.js\?v=a5-tax-invoice-20261129/);
+  assert.match(html, /sale-checkout\.js\?v=a5-tax-invoice-20261129/);
 });

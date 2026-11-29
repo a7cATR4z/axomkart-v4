@@ -1,0 +1,173 @@
+"""A5 GST tax invoice, layout checks: written before the code (design v3, tests 32-35).
+
+Test 32 is static and runs everywhere. Tests 33-35 need a browser: Playwright is test-time only (never in
+requirements.txt) and they skip when Playwright or pypdf is absent, so each adds one to the skipped count there.
+Measurements use the printed A5 content box (128 mm wide at 96 px per inch).
+"""
+import re
+import sys
+from pathlib import Path
+
+import pytest
+
+BACKEND = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(BACKEND))
+
+from test_a5_invoice import (  # noqa: E402,F401  (env is a fixture)
+    _allow_bill_line_edits, _exec, _sell, _set_setting, env, get_invoice,
+)
+
+CONTENT_PX = 128 / 25.4 * 96          # 483.78 px
+
+
+def _rules(html):
+    css = "\n".join(re.findall(r"<style[^>]*>(.*?)</style>", html, re.S))
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+    return css, [(sel.strip(), body) for sel, body in re.findall(r"([^{}@]+)\{([^{}]*)\}", css)]
+
+
+# ---------- 32. static CSS ----------
+def test_static_css_rules_for_print(env):
+    html, _ = get_invoice(env, env["bills"]["plain"])
+    css, rules = _rules(html)
+    compact = re.sub(r"\s+", "", css)
+    assert re.search(r"@page\{[^}]*size:A5portrait", compact)
+    assert "thead{display:table-header-group" in compact or "thead{display:table-header-group;" in compact
+    assert "break-inside:avoid" in compact
+    assert "--ax-green:#176B45" in compact and "--ax-lime:#A6CE39" in compact
+    for selector, body in rules:
+        if re.search(r"footer|declaration|signat", selector, re.I):
+            flat = re.sub(r"\s+", "", body)
+            assert "overflow:hidden" not in flat, selector
+            assert "white-space:nowrap" not in flat, selector
+            assert not re.search(r"(^|;)height:", flat), selector
+    for selector, body in rules:
+        flat = re.sub(r"\s+", "", body)
+        assert not re.search(r"(^|;)color:var\(--ax-lime\)", flat), selector      # lime is decoration only (1.8:1 on white)
+        if re.search(r"(^|;)background(-color)?:", flat):
+            value = re.search(r"background(?:-color)?:([^;]+)", flat).group(1)
+            height = re.search(r"(?:^|;)height:([\d.]+)(px|mm)", flat)
+            hairline = bool(height) and (float(height.group(1)) <= 2 if height.group(2) == "px" else float(height.group(1)) <= 1)
+            assert hairline or value in ("#fff", "#ffffff", "white", "transparent", "none"), (selector, value)
+
+
+# ---------- browser helpers ----------
+def _browser_page():
+    playwright = pytest.importorskip("playwright.sync_api")
+    pytest.importorskip("pypdf")
+    manager = playwright.sync_playwright().start()
+    try:
+        browser = manager.chromium.launch()
+    except Exception as exc:                   # no browser installed: skip rather than fail
+        manager.stop()
+        pytest.skip(f"Chromium not available: {exc}")
+    return manager, browser
+
+
+def _measure(html, width_px=CONTENT_PX):
+    manager, browser = _browser_page()
+    try:
+        page = browser.new_page(viewport={"width": int(round(width_px)), "height": 900})
+        page.emulate_media(media="print")
+        page.set_content(html)
+        return page.evaluate("""(limit) => {
+            const bad = [];
+            for (const el of document.querySelectorAll('body *')) {
+                const r = el.getBoundingClientRect();
+                if (r.width === 0 && r.height === 0) continue;
+                if (r.right > limit + 1 || r.left < -1) bad.push(el.tagName + '.' + el.className + ' ' + Math.round(r.right));
+                if (el.tagName === 'TD' || el.tagName === 'TH') {
+                    if (el.scrollWidth > el.clientWidth + 1) bad.push('cell ' + (el.getAttribute('data-col') || '') + ' scroll');
+                }
+            }
+            const footer = document.querySelector('[data-block="footer"]');
+            const f = footer ? footer.getBoundingClientRect() : null;
+            return {bad, footer: f ? {left: f.left, right: f.right, width: f.width, scrollWidth: footer.scrollWidth,
+                                       clientWidth: footer.clientWidth, height: f.height} : null,
+                    docWidth: document.documentElement.scrollWidth};
+        }""", width_px)
+    finally:
+        browser.close()
+        manager.stop()
+
+
+def _pdf_pages(html):
+    import io
+    from pypdf import PdfReader
+
+    manager, browser = _browser_page()
+    try:
+        page = browser.new_page()
+        page.emulate_media(media="print")
+        page.set_content(html)
+        data = page.pdf(prefer_css_page_size=True, print_background=True)
+    finally:
+        browser.close()
+        manager.stop()
+    reader = PdfReader(io.BytesIO(data))
+    return [" ".join((p.extract_text() or "").split()) for p in reader.pages]
+
+
+# ---------- 33. five lines ----------
+def test_five_line_invoice_stays_inside_the_content_box_and_the_footer_is_fully_visible(env):
+    client = env["client"]
+    ids = list(env["ids"].values())
+    lines = [{"item_id": ids[i % 3], "qty_milli": 1000 + i} for i in range(5)]
+    bill = _sell(client, 701, "inclusive", lines)
+    html, _ = get_invoice(env, bill)
+    result = _measure(html)
+    assert result["bad"] == [], result["bad"]
+    footer = result["footer"]
+    assert footer is not None
+    assert footer["left"] >= -1 and footer["right"] <= CONTENT_PX + 1
+    assert footer["scrollWidth"] <= footer["clientWidth"] + 1          # nothing clipped
+    assert result["docWidth"] <= CONTENT_PX + 1
+    assert "Thank you for shopping with Dummy Mart!" in " ".join(_pdf_pages(html)[-1:])
+
+
+# ---------- 34. sixty lines ----------
+def test_sixty_line_invoice_paginates_with_repeated_header_and_a_single_final_sheet_for_the_totals(env):
+    client = env["client"]
+    ids = list(env["ids"].values())
+    lines = [{"item_id": ids[i % 3], "qty_milli": 100 + i} for i in range(60)]
+    bill = _sell(client, 701, "inclusive", lines, split=False)
+    html, doc = get_invoice(env, bill)
+    pages = _pdf_pages(html)
+    assert len(pages) >= 2
+    for number, text in enumerate(pages):
+        assert "Description" in text and "HSN" in text, f"page {number + 1} lacks the repeated column header"
+        assert bill["invoice_no"] in text, f"page {number + 1} lacks the invoice number in the repeated header"
+    last = pages[-1]
+    for needle in ("Authorised Signatory", "We declare that this invoice shows the actual price", "Thank you for shopping"):
+        assert needle in last, needle
+    for text in pages[:-1]:
+        assert "Authorised Signatory" not in text and "We declare" not in text
+    assert doc.row("net_total") and doc.row("words") and doc.row("paid")
+    assert len(doc.cells("desc")) == 60              # no line cap; row splitting is prevented by break-inside:avoid (test 32)
+    result = _measure(html)
+    assert result["bad"] == [], result["bad"]
+
+
+def test_amounts_up_to_one_lakh_cause_no_overflowing_cell(env):
+    client = env["client"]
+    ids = env["ids"]
+    _exec(env["db"], "UPDATE items SET sell_price = 12345678 WHERE id = ?", (ids["A5-TEA"],))
+    bill = _sell(client, 701, "inclusive", [{"item_id": ids["A5-TEA"], "qty_milli": 1000}], split=False)
+    html, _ = get_invoice(env, bill)
+    assert "1,23,456.78" in html
+    result = _measure(html)
+    assert result["bad"] == [], result["bad"]
+
+
+# ---------- 35. long text wraps ----------
+def test_long_product_name_address_and_tagline_wrap_without_overflow(env):
+    _allow_bill_line_edits(env["db"])
+    bill = env["bills"]["plain"]
+    _exec(env["db"], "UPDATE bill_lines SET product = ? WHERE bill_id = ?", ("P" * 150, bill["id"]))
+    _set_setting(env["db"], "shop_address", ("Address line " * 25)[:300])
+    _set_setting(env["db"], "shop_tagline", "T" * 120)
+    _exec(env["db"], "UPDATE customers SET address = ? WHERE id = 701", ("B" * 300,))
+    html, _ = get_invoice(env, bill)
+    assert "P" * 150 in html
+    result = _measure(html)
+    assert result["bad"] == [], result["bad"]
