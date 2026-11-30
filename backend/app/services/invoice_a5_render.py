@@ -60,6 +60,8 @@ tr{break-inside:avoid;page-break-inside:avoid}
 .after div{margin:1px 0}
 .hsn{margin-top:3px}
 .hsn th,.hsn td{font-size:7px}
+.hsn tr.keep{break-after:avoid;page-break-after:avoid}
+.closerow td{border:0;padding:3px 0 0}
 .closing{margin-top:3px;break-inside:avoid;page-break-inside:avoid}
 .close-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:end}
 .declaration{overflow-wrap:anywhere}
@@ -144,24 +146,29 @@ def _arithmetic(data) -> str:
     return f'<div class="arith" data-block="arithmetic">{body}</div>'
 
 
-def _hsn_summary(data) -> str:
+def _hsn_summary(data, closing: str = "") -> str:
+    """HSN-wise summary. With `closing`, the declaration, signatory and footer become the table's last row and the
+    last rows of the summary are kept with it, so the closing block never prints alone on a sheet."""
     head = ("<thead><tr><th>HSN</th><th>Taxable value</th><th>CGST</th><th>SGST</th><th>Total tax</th></tr></thead>")
     groups = data["hsn_groups"]
+    keep_from = len(groups) - 3 if closing else len(groups) + 1     # the last three groups and the total row
     rows = "".join(
-        f'<tr data-hsn-row><td data-col="h_hsn">{_e(g["hsn"])}</td>'
+        f'<tr data-hsn-row{" class=keep" if n >= keep_from else ""}><td data-col="h_hsn">{_e(g["hsn"])}</td>'
         f'<td class="n" data-col="h_taxable">{plain_money(g["taxable"])}</td>'
         f'<td class="n" data-col="h_cgst">{half_rate_text(g["rate_bp"])} {plain_money(g["cgst"])}</td>'
         f'<td class="n" data-col="h_sgst">{half_rate_text(g["rate_bp"])} {plain_money(g["sgst"])}</td>'
         f'<td class="n" data-col="h_tax">{plain_money(g["total_tax"])}</td></tr>'
-        for g in groups
+        for n, g in enumerate(groups)
     )
     total = (
-        f'<tr><td><b>Total</b></td><td class="n"><b>{plain_money(sum(g["taxable"] for g in groups))}</b></td>'
+        f'<tr{" class=keep" if closing else ""}><td><b>Total</b></td>'
+        f'<td class="n"><b>{plain_money(sum(g["taxable"] for g in groups))}</b></td>'
         f'<td class="n"><b>{plain_money(sum(g["cgst"] for g in groups))}</b></td>'
         f'<td class="n"><b>{plain_money(sum(g["sgst"] for g in groups))}</b></td>'
         f'<td class="n"><b>{plain_money(sum(g["total_tax"] for g in groups))}</b></td></tr>'
     )
-    return f'<table class="hsn">{head}<tbody>{rows}{total}</tbody></table>'
+    last = f'<tr class="closerow"><td colspan="5">{closing}</td></tr>' if closing else ""
+    return f'<table class="hsn">{head}<tbody>{rows}{total}{last}</tbody></table>'
 
 
 def _closing(data) -> str:
@@ -219,7 +226,7 @@ def render_invoice_a5(data: dict) -> str:
     )
     body = "".join(_line_row(line) for line in data["lines"])
     inline_tail = len(data["hsn_groups"]) <= HSN_INLINE_MAX
-    outside = "" if inline_tail else _hsn_summary(data) + _closing(data)
+    outside = "" if inline_tail else _hsn_summary(data, _closing(data))
     return (
         '<!doctype html>\n<html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'

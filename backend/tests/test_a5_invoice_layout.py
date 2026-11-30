@@ -172,6 +172,27 @@ def test_a_very_long_hsn_summary_keeps_its_own_header_on_every_sheet_it_spans(en
     assert result["bad"] == [], result["bad"]
 
 
+@pytest.mark.parametrize("groups", [25, 40])
+def test_the_closing_block_never_prints_alone_on_a_sheet(env, groups):
+    """Owner's Canon sample: 40 HSN groups printed a third sheet holding only the declaration and footer.
+    The last sheet must also carry the end of the HSN summary (its header, at least three rows, the total)."""
+    client = env["client"]
+    ids = list(env["ids"].values())
+    lines = [{"item_id": ids[i % 3], "qty_milli": 100 + i} for i in range(groups)]
+    bill = _sell(client, 701, "inclusive", lines, split=False)
+    _allow_bill_line_edits(env["db"])
+    _exec(env["db"], "UPDATE bill_lines SET hsn = printf('7%03d', line_no) WHERE bill_id = ?", (bill["id"],))
+    html, doc = get_invoice(env, bill)
+    pages = _pdf_pages(html)
+    last = pages[-1]
+    assert "Authorised Signatory" in last and "Thank you for shopping" in last
+    assert len(SUMMARY_ROW.findall(last)) >= 3, "the last sheet holds the closing block without the HSN summary"
+    assert "Total tax" in last
+    assert sum(text.count("Authorised Signatory") for text in pages) == 1
+    result = _measure(html)
+    assert result["bad"] == [], result["bad"]
+
+
 def test_a_fifteen_line_bill_with_a_full_shop_profile_prints_on_one_sheet(env):
     """Usability: the layout must stay compact (V3 printed 25 lines on one A5 sheet)."""
     client = env["client"]
