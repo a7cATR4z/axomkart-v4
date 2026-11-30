@@ -148,6 +148,45 @@ def test_sixty_line_invoice_paginates_with_repeated_header_and_a_single_final_sh
     assert result["bad"] == [], result["bad"]
 
 
+SUMMARY_ROW = re.compile(r"7\d{3} [\d,]+\.\d{2} [\d.]+% [\d,]+\.\d{2} [\d.]+% [\d,]+\.\d{2} [\d,]+\.\d{2}")
+
+
+def test_a_very_long_hsn_summary_keeps_its_own_header_on_every_sheet_it_spans(env):
+    """Audit of the build, R2: 60 distinct HSN/rate groups. The summary must never sit under the item-table header."""
+    client = env["client"]
+    ids = list(env["ids"].values())
+    lines = [{"item_id": ids[i % 3], "qty_milli": 100 + i} for i in range(60)]
+    bill = _sell(client, 701, "inclusive", lines, split=False)
+    _allow_bill_line_edits(env["db"])
+    _exec(env["db"], "UPDATE bill_lines SET hsn = printf('7%03d', line_no) WHERE bill_id = ?", (bill["id"],))
+    html, doc = get_invoice(env, bill)
+    assert len(doc.cells("h_hsn")) == 60
+    pages = _pdf_pages(html)
+    with_rows = [n for n, text in enumerate(pages) if SUMMARY_ROW.search(text)]
+    assert len(with_rows) >= 2, "the fixture must make the summary span more than one sheet"
+    for n in with_rows:
+        assert "Total tax" in pages[n], f"page {n + 1} shows HSN summary rows without the HSN summary header"
+    assert sum(text.count("Authorised Signatory") for text in pages) == 1
+    assert "Authorised Signatory" in pages[-1] and "Thank you for shopping" in pages[-1]
+    result = _measure(html)
+    assert result["bad"] == [], result["bad"]
+
+
+def test_a_fifteen_line_bill_with_a_full_shop_profile_prints_on_one_sheet(env):
+    """Usability: the layout must stay compact (V3 printed 25 lines on one A5 sheet)."""
+    client = env["client"]
+    ids = list(env["ids"].values())
+    for key, value in (("shop_tagline", "Your daily needs partner"), ("shop_phone", "0000000000"),
+                       ("shop_email", "shop@example.test"), ("shop_fssai", "00000000000000"),
+                       ("shop_address", "1 Test Road\nWard 8, Testville\nTestdistrict 000000")):
+        _set_setting(env["db"], key, value)
+    _exec(env["db"], "UPDATE customers SET address = ? WHERE id = 701", ("5 Buyer Lane\nBuyerville 000000",))
+    lines = [{"item_id": ids[i % 3], "qty_milli": 1000 + i} for i in range(15)]
+    bill = _sell(client, 701, "inclusive", lines, split=False)
+    html, _ = get_invoice(env, bill)
+    assert len(_pdf_pages(html)) == 1
+
+
 def test_amounts_up_to_one_lakh_cause_no_overflowing_cell(env):
     client = env["client"]
     ids = env["ids"]

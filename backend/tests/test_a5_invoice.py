@@ -681,13 +681,15 @@ def test_no_route_changes_a_saved_bills_customer():
 
 
 def test_every_update_of_bills_in_backend_app_sets_only_status():
-    pattern = re.compile(r"""update\s+["`\[]?bills["`\]]?\s+set\s+(\w+)\s*=""", re.I)
+    # The whole SET clause is read (up to WHERE or the closing quote of the SQL string), not just the first column,
+    # so "SET status = ..., customer_id = ..." is caught.
+    pattern = re.compile(r"""update\s+["`\[]?bills["`\]]?\s+set\s+(.*?)(?:\bwhere\b|")""", re.I | re.S)
     found = []
     for path in sorted((BACKEND / "app").rglob("*.py")):
         text = path.read_text(encoding="utf-8")
         for match in pattern.finditer(text):
-            found.append((path.name, " ".join(match.group(1).split())))
-    assert found == [("billing.py", "status")], found
+            found.append((path.name, tuple(re.findall(r"(\w+)\s*=", match.group(1)))))
+    assert found == [("billing.py", ("status",))], found
 
 
 def test_customer_id_is_unchanged_by_printing_or_editing_the_customers_phone(env):

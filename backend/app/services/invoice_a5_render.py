@@ -11,6 +11,7 @@ from app.services.invoice_data import half_rate_text, clean_hsn, plain_money
 from app.services.receipt_render import _money, _quantity
 
 COLUMNS = 11
+HSN_INLINE_MAX = 20     # more HSN/rate groups than this: the summary gets its own table and header (audit R2)
 
 
 def _e(value) -> str:
@@ -38,7 +39,8 @@ body{margin:0;font:8px/1.3 Arial,sans-serif;color:#111;background:#fff}
 .top h2{margin:0 0 1px;font-size:11px;color:var(--ax-green)}
 .tagline{font-style:italic}
 .top div{margin:0}
-.buyer{margin:3px 0;overflow-wrap:anywhere}
+.inline{display:flex;flex-wrap:wrap;gap:0 8px}
+.buyer{margin:2px 0;overflow-wrap:anywhere}
 table{width:100%;border-collapse:collapse;table-layout:auto}
 th,td{border:1px solid #444;padding:1px 2px;vertical-align:top}
 th{text-align:center;font-weight:bold;white-space:nowrap}
@@ -50,18 +52,20 @@ thead{display:table-header-group}
 tr{break-inside:avoid;page-break-inside:avoid}
 .meta th{text-align:left;border:0;padding:0 0 2px;font-weight:normal}
 .lastrow td{border:0;padding:3px 0 0}
-.arith{margin-left:auto;width:70%}
+.arith{margin-left:auto;width:60%}
 .arow{display:flex;justify-content:space-between;gap:6px}
 .arow b{font-weight:bold}
-.net{font-size:10px;border-top:1px solid #111;margin-top:1px;padding-top:1px}
-.after{margin-top:3px;overflow-wrap:anywhere}
+.net{font-size:9px;border-top:1px solid #111;margin-top:1px;padding-top:1px}
+.after{margin-top:2px;overflow-wrap:anywhere}
 .after div{margin:1px 0}
-.hsn{margin-top:4px}
+.hsn{margin-top:3px}
 .hsn th,.hsn td{font-size:7px}
-.declaration{margin-top:5px;overflow-wrap:anywhere}
-.signoff{margin-top:3px;text-align:right}
-.signatory{margin-top:12mm;border-top:1px solid #444;display:inline-block;padding-top:1px}
-footer{margin-top:5px;border-top:1px dashed #555;padding-top:3px;text-align:center;overflow-wrap:anywhere}
+.closing{margin-top:3px;break-inside:avoid;page-break-inside:avoid}
+.close-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:end}
+.declaration{overflow-wrap:anywhere}
+.signoff{text-align:right}
+.signatory{margin-top:8mm;border-top:1px solid #444;display:inline-block;padding-top:1px}
+footer{margin-top:3px;border-top:1px dashed #555;padding-top:2px;text-align:center;overflow-wrap:anywhere}
 @media print{[data-banner],.toolbar{display:none}body{print-color-adjust:exact}}
 """.strip()
 
@@ -72,16 +76,15 @@ def _seller(data) -> str:
     if shop["tagline"]:
         rows.append(f'<div class="tagline">{_e(shop["tagline"])}</div>')
     rows.append(f'<div>{_multiline(shop["address"])}</div>')
-    rows.append(f'<div>GSTIN: {_e(shop["gstin"])}</div>')
-    rows.append(f'<div data-row="shop_state">State: {_e(shop["state"])}</div>')
+    ids = f'<span>GSTIN: {_e(shop["gstin"])}</span>'
     if shop["pan"]:
-        rows.append(f'<div>PAN: {_e(shop["pan"])}</div>')
-    if shop["phone"]:
-        rows.append(f'<div>Phone: {_e(shop["phone"])}</div>')
-    if shop["email"]:
-        rows.append(f'<div>Email: {_e(shop["email"])}</div>')
-    if shop["fssai"]:
-        rows.append(f'<div>FSSAI: {_e(shop["fssai"])}</div>')
+        ids += f'<span>PAN: {_e(shop["pan"])}</span>'
+    rows.append(f'<div class="inline">{ids}</div>')
+    rows.append(f'<div data-row="shop_state">State: {_e(shop["state"])}</div>')
+    contact = "".join(f"<span>{label}: {_e(shop[key])}</span>"
+                      for label, key in (("Phone", "phone"), ("Email", "email"), ("FSSAI", "fssai")) if shop[key])
+    if contact:
+        rows.append(f'<div class="inline">{contact}</div>')
     return f'<div data-block="seller">{"".join(rows)}</div>'
 
 
@@ -100,10 +103,13 @@ def _buyer(data) -> str:
     rows = [f'<div data-row="buyer_name">Bill to: <b>{_e(buyer["name"])}</b></div>']
     if buyer["address"]:
         rows.append(f'<div data-row="buyer_address">{_multiline(buyer["address"])}</div>')
+    ids = ""
     if buyer["gstin"]:
-        rows.append(f'<div data-row="buyer_gstin">GSTIN: {_e(buyer["gstin"])}</div>')
+        ids += f'<span data-row="buyer_gstin">GSTIN: {_e(buyer["gstin"])}</span>'
     if buyer["state"]:
-        rows.append(f'<div data-row="buyer_state">State: {_e(buyer["state"])}</div>')
+        ids += f'<span data-row="buyer_state">State: {_e(buyer["state"])}</span>'
+    if ids:
+        rows.append(f'<div class="inline">{ids}</div>')
     return f'<div class="buyer" data-block="buyer">{"".join(rows)}</div>'
 
 
@@ -139,48 +145,60 @@ def _arithmetic(data) -> str:
 
 
 def _hsn_summary(data) -> str:
-    head = ("<tr><th>HSN</th><th>Taxable value</th><th>CGST</th><th>SGST</th><th>Total tax</th></tr>")
+    head = ("<thead><tr><th>HSN</th><th>Taxable value</th><th>CGST</th><th>SGST</th><th>Total tax</th></tr></thead>")
+    groups = data["hsn_groups"]
     rows = "".join(
         f'<tr data-hsn-row><td data-col="h_hsn">{_e(g["hsn"])}</td>'
         f'<td class="n" data-col="h_taxable">{plain_money(g["taxable"])}</td>'
         f'<td class="n" data-col="h_cgst">{half_rate_text(g["rate_bp"])} {plain_money(g["cgst"])}</td>'
         f'<td class="n" data-col="h_sgst">{half_rate_text(g["rate_bp"])} {plain_money(g["sgst"])}</td>'
         f'<td class="n" data-col="h_tax">{plain_money(g["total_tax"])}</td></tr>'
-        for g in data["hsn_groups"]
+        for g in groups
     )
     total = (
-        f'<tr><td><b>Total</b></td><td class="n"><b>{plain_money(sum(g["taxable"] for g in data["hsn_groups"]))}</b></td>'
-        f'<td class="n"><b>{plain_money(sum(g["cgst"] for g in data["hsn_groups"]))}</b></td>'
-        f'<td class="n"><b>{plain_money(sum(g["sgst"] for g in data["hsn_groups"]))}</b></td>'
-        f'<td class="n"><b>{plain_money(sum(g["total_tax"] for g in data["hsn_groups"]))}</b></td></tr>'
+        f'<tr><td><b>Total</b></td><td class="n"><b>{plain_money(sum(g["taxable"] for g in groups))}</b></td>'
+        f'<td class="n"><b>{plain_money(sum(g["cgst"] for g in groups))}</b></td>'
+        f'<td class="n"><b>{plain_money(sum(g["sgst"] for g in groups))}</b></td>'
+        f'<td class="n"><b>{plain_money(sum(g["total_tax"] for g in groups))}</b></td></tr>'
     )
-    return f'<table class="hsn">{head}{rows}{total}</table>'
+    return f'<table class="hsn">{head}<tbody>{rows}{total}</tbody></table>'
 
 
-def _last_block(data) -> str:
+def _closing(data) -> str:
     shop = data["shop"]["name"]
-    after = []
-    if data["savings_text"]:
-        after.append(f'<div data-row="savings"><b>{_e(data["savings_text"])}</b></div>')
-    after.append(f'<div data-row="words">Amount in words: <b>{_e(data["words"])}</b></div>')
-    if data["paid_text"]:
-        after.append(f'<div data-row="paid">{_e(data["paid_text"])}</div>')
-    if data["credit_text"]:
-        after.append(f'<div data-row="on_credit">{_e(data["credit_text"])}</div>')
-    after.append(f'<div data-row="total_items">Total items: {int(data["total_items"])}</div>')
-    if data["total_qty"] is not None:
-        after.append(f'<div data-row="total_qty">Total quantity: {_e(_quantity(data["total_qty"]))} '
-                     f'{_e(data["total_qty_unit"])}</div>')
-    duplicate = ' <b>DUPLICATE</b>' if data["is_duplicate"] else ""
+    duplicate = " <b>DUPLICATE</b>" if data["is_duplicate"] else ""
     return (
-        f'<tr class="lastrow"><td colspan="{COLUMNS}">{_arithmetic(data)}'
-        f'<div class="after">{"".join(after)}</div>{_hsn_summary(data)}'
+        '<div class="closing"><div class="close-row">'
         '<div class="declaration">We declare that this invoice shows the actual price of the goods described '
         'and that all particulars are true and correct.</div>'
-        f'<div class="signoff">For {_e(shop)}<br><span class="signatory">Authorised Signatory</span></div>'
-        f'<footer data-block="footer">Thank you for shopping with {_e(shop)}!<br>E. &amp; O.E. · '
-        f'This is a computer-generated invoice.{duplicate}</footer></td></tr>'
+        f'<div class="signoff">For {_e(shop)}<br><span class="signatory">Authorised Signatory</span></div></div>'
+        f'<footer data-block="footer">Thank you for shopping with {_e(shop)}! · E. &amp; O.E. · '
+        f'This is a computer-generated invoice.{duplicate}</footer></div>'
     )
+
+
+def _summary_lines(data) -> str:
+    rows = []
+    if data["savings_text"]:
+        rows.append(f'<div data-row="savings"><b>{_e(data["savings_text"])}</b></div>')
+    rows.append(f'<div data-row="words">Amount in words: <b>{_e(data["words"])}</b></div>')
+    facts = []
+    if data["paid_text"]:
+        facts.append(f'<span data-row="paid">{_e(data["paid_text"])}</span>')
+    if data["credit_text"]:
+        facts.append(f'<span data-row="on_credit">{_e(data["credit_text"])}</span>')
+    facts.append(f'<span data-row="total_items">Total items: {int(data["total_items"])}</span>')
+    if data["total_qty"] is not None:
+        facts.append(f'<span data-row="total_qty">Total quantity: {_e(_quantity(data["total_qty"]))} '
+                     f'{_e(data["total_qty_unit"])}</span>')
+    rows.append(f'<div class="inline">{"".join(facts)}</div>')
+    return f'<div class="after">{"".join(rows)}</div>'
+
+
+def _last_row(data, inline_tail: bool) -> str:
+    tail = _hsn_summary(data) + _closing(data) if inline_tail else ""
+    return (f'<tr class="lastrow"><td colspan="{COLUMNS}">{_arithmetic(data)}'
+            f'{_summary_lines(data)}{tail}</td></tr>')
 
 
 def render_invoice_a5(data: dict) -> str:
@@ -200,6 +218,8 @@ def render_invoice_a5(data: dict) -> str:
         '<th>CGST</th><th>SGST</th><th>Total</th></tr>'
     )
     body = "".join(_line_row(line) for line in data["lines"])
+    inline_tail = len(data["hsn_groups"]) <= HSN_INLINE_MAX
+    outside = "" if inline_tail else _hsn_summary(data) + _closing(data)
     return (
         '<!doctype html>\n<html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -212,6 +232,6 @@ def render_invoice_a5(data: dict) -> str:
         '<div class="accent"></div>'
         f'<section class="top">{_seller(data)}{_details(data)}</section><div class="rule"></div>'
         f'{_buyer(data)}'
-        f'<table><thead>{head}</thead><tbody>{body}{_last_block(data)}</tbody></table>'
+        f'<table><thead>{head}</thead><tbody>{body}{_last_row(data, inline_tail)}</tbody></table>{outside}'
         '</main></body></html>'
     )
