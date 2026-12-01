@@ -502,7 +502,7 @@ def test_t04_gstin_exception_full_void_remains_outside_b2c(gst_env, monkeypatch)
         item = create_synthetic_item(client, sku="TEST-GSTIN-VOID", name="GSTIN void", unit="Pack",
                                      sell_price=11800, cost_price=0, gst_rate_bp=1800, hsn="TEST-HSN-A")
         customer = client.post("/api/customers", json={"name": "Synthetic marked customer",
-                                                        "gstin": "SYNTHETIC-MARKER"})
+                                                        "gstin": "SYNTHETIC-MARKER", "address": "1 Marker Road"})
         assert customer.status_code == 201, customer.text
         post_synthetic_opening(client, item, cost_price=0, opening_cash=1, as_of="2026-04-30")
         monkeypatch.setattr(billing, "now_ist", lambda: "2026-06-30 12:00:00")
@@ -536,7 +536,8 @@ def test_t05_and_t06_saved_tax_survives_customer_and_item_master_edits(gst_env, 
     with client.acting_as(1):
         item = create_synthetic_item(client, sku="TEST-SNAPSHOT", name="Snapshot item", unit="Pack",
                                      sell_price=10500, cost_price=0, gst_rate_bp=500, hsn="TEST-HSN-OLD")
-        customer = client.post("/api/customers", json={"name": "Snapshot customer", "gstin": "SYNTHETIC-OLD"})
+        customer = client.post("/api/customers", json={"name": "Snapshot customer", "gstin": "SYNTHETIC-OLD",
+                                                        "address": "2 Snapshot Road"})
         assert customer.status_code == 201, customer.text
         post_synthetic_opening(client, item, cost_price=0, opening_cash=1, qty_milli=2000, as_of="2026-04-30")
         monkeypatch.setattr(billing, "now_ist", lambda: "2026-05-20 12:00:00")
@@ -833,7 +834,7 @@ def test_t04_t12_shared_sale_return_purchase_draft_fixture(gst_env, monkeypatch)
         item_b = create_synthetic_item(client, sku="TEST-B", name="TEST-B", unit="kg",
                                        sell_price=21000, cost_price=0, gst_rate_bp=500, hsn="TEST-HSN-B")
         customer = client.post("/api/customers", json={"name": "Synthetic GSTIN customer",
-                                                        "gstin": "SYNTHETIC-NONBLANK"})
+                                                        "gstin": "SYNTHETIC-NONBLANK", "address": "3 Nonblank Road"})
         assert customer.status_code == 201, customer.text
         zeros = {"status": "verified", "input_cgst": 0, "input_sgst": 0, "input_igst": 0,
                  "output_cgst": 0, "output_sgst": 0, "output_igst": 0, "gst_payable": 0}

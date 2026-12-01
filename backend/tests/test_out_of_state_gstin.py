@@ -294,7 +294,7 @@ def test_server_rechecks_at_post_when_gstin_changed_after_preview(env):
     """A customer with no bills may still change GSTIN, so the preview result cannot be trusted at POST."""
     client, db = env
     with client.acting_as(1):
-        created = client.post("/api/customers", json={"name": "Moving trader", "gstin": SAME})
+        created = client.post("/api/customers", json={"name": "Moving trader", "gstin": SAME, "address": "4 Moving Road"})
     cid = created.json()["id"]
     with client.acting_as(2):
         seen = client.post("/api/bills/preview", json=bill_body(cid)).json()["place_of_supply_check"]["status"]
