@@ -2,7 +2,7 @@
 
 Test 32 is static and runs everywhere. Tests 33-35 need a browser: Playwright is test-time only (never in
 requirements.txt) and they skip when Playwright or pypdf is absent, so each adds one to the skipped count there.
-Measurements use the printed A5 content box (128 mm wide at 96 px per inch).
+Measurements use the printed A5 landscape content box (194 mm wide, 132 mm high at 96 px per inch).
 """
 import re
 import sys
@@ -16,8 +16,9 @@ sys.path.insert(0, str(BACKEND))
 from test_a5_invoice import (  # noqa: E402,F401  (env is a fixture)
     _allow_bill_line_edits, _exec, _sell, _set_setting, env, get_invoice,
 )
+from app.services.receipt_render import _money  # noqa: E402
 
-CONTENT_PX = 128 / 25.4 * 96          # 483.78 px
+CONTENT_PX = 194 / 25.4 * 96          # 733.23 px
 
 
 def _rules(html):
@@ -31,7 +32,11 @@ def test_static_css_rules_for_print(env):
     html, _ = get_invoice(env, env["bills"]["plain"])
     css, rules = _rules(html)
     compact = re.sub(r"\s+", "", css)
-    assert re.search(r"@page\{[^}]*size:A5portrait", compact)
+    assert re.search(r"@page\{[^}]*size:A5landscape", compact)
+    sizes = {sel: float(m.group(1)) for sel, body in rules
+             if (m := re.search(r"(?:^|;)(?:font:|font-size:)(\d+(?:\.\d+)?)px", re.sub(r"\s+", "", body)))}
+    assert sizes["body"] >= 9, sizes                       # item rows are printed at 9 px (6.75 pt) or larger
+    assert sizes[".hsn th,.hsn td"] >= 8, sizes            # HSN summary at 8 px (6 pt) or larger
     assert "thead{display:table-header-group" in compact or "thead{display:table-header-group;" in compact
     assert "break-inside:avoid" in compact
     assert "--ax-green:#176B45" in compact and "--ax-lime:#A6CE39" in compact
@@ -172,10 +177,15 @@ def test_a_very_long_hsn_summary_keeps_its_own_header_on_every_sheet_it_spans(en
     assert result["bad"] == [], result["bad"]
 
 
+def _squash(text):
+    return re.sub(r"\s+", "", text)
+
+
 @pytest.mark.parametrize("groups", [25, 40])
 def test_the_closing_block_never_prints_alone_on_a_sheet(env, groups):
     """Owner's Canon sample: 40 HSN groups printed a third sheet holding only the declaration and footer.
-    The last sheet must also carry the end of the HSN summary (its header, at least three rows, the total)."""
+    The last sheet must also carry the end of the HSN summary (its header, at least three rows, the total), every HSN
+    row and the amount in words must still be printed, and no sheet may hold neither item rows nor summary rows."""
     client = env["client"]
     ids = list(env["ids"].values())
     lines = [{"item_id": ids[i % 3], "qty_milli": 100 + i} for i in range(groups)]
@@ -189,6 +199,62 @@ def test_the_closing_block_never_prints_alone_on_a_sheet(env, groups):
     assert len(SUMMARY_ROW.findall(last)) >= 3, "the last sheet holds the closing block without the HSN summary"
     assert "Total tax" in last
     assert sum(text.count("Authorised Signatory") for text in pages) == 1
+    assert sum(len(SUMMARY_ROW.findall(text)) for text in pages) == groups, "an HSN summary row went missing"
+    assert _squash(doc.row("words")[0]["text"]) in _squash(" ".join(pages)), "amount in words is not printed"
+    descriptions = {cell["text"] for cell in doc.cells("desc")}
+    for number, text in enumerate(pages):
+        has_items = any(description in text for description in descriptions)
+        assert has_items or len(SUMMARY_ROW.findall(text)) >= 3, f"page {number + 1} holds only totals or the closing block"
+    result = _measure(html)
+    assert result["bad"] == [], result["bad"]
+
+
+@pytest.mark.parametrize("count", [22, 25])
+def test_a_bill_just_over_one_sheet_keeps_its_last_item_rows_with_the_closing_block(env, count):
+    """The closing row (HSN summary, words, signatory, totals) is taller than the room left under 20 or so item rows.
+    It must then move to sheet 2 together with the last item rows, never alone."""
+    client = env["client"]
+    ids = list(env["ids"].values())
+    lines = [{"item_id": ids[i % 3], "qty_milli": 1000 + i} for i in range(count)]
+    bill = _sell(client, 701, "inclusive", lines, split=False)
+    html, doc = get_invoice(env, bill)
+    pages = _pdf_pages(html)
+    assert len(pages) == 2, f"{count} lines printed on {len(pages)} sheets"
+    descriptions = {cell["text"] for cell in doc.cells("desc")}
+    on_last = sum(pages[-1].count(description) for description in descriptions)
+    assert on_last >= 3, "the closing block printed with fewer than three item rows"
+    assert "Authorised Signatory" in pages[-1] and "Authorised Signatory" not in pages[0]
+    assert "Net total" in pages[-1] and "Total tax" in pages[-1]
+    result = _measure(html)
+    assert result["bad"] == [], result["bad"]
+
+
+def test_a_fifteen_line_bill_with_ten_hsn_groups_prints_on_one_landscape_sheet(env):
+    """Owner's sample: a 15-line mixed-grocery bill with 10 HSN groups printed its totals and HSN summary alone on a
+    second sheet. Seller, buyer and invoice details run across the top, the item table is full width, and the HSN
+    summary, words, payment, signatory and totals sit side by side in one closing row: one sheet, nothing dropped."""
+    client = env["client"]
+    ids = list(env["ids"].values())
+    for key, value in (("shop_tagline", "Your daily needs partner"), ("shop_phone", "0000000000"),
+                       ("shop_email", "shop@example.test"), ("shop_fssai", "00000000000000"),
+                       ("shop_address", "1 Test Road\nWard 8, Testville\nTestdistrict 000000")):
+        _set_setting(env["db"], key, value)
+    _exec(env["db"], "UPDATE customers SET address = ? WHERE id = 701", ("5 Buyer Lane\nBuyerville 000000",))
+    # line n and line n + 10 share an item (so a rate) and an HSN: 15 lines make exactly 10 (HSN, rate) groups
+    lines = [{"item_id": ids[(i % 10) % 3], "qty_milli": 1000 + i} for i in range(15)]
+    bill = _sell(client, 701, "inclusive", lines, split=False)
+    _allow_bill_line_edits(env["db"])
+    _exec(env["db"], "UPDATE bill_lines SET hsn = printf('7%03d', (line_no - 1) % 10) WHERE bill_id = ?", (bill["id"],))
+    html, doc = get_invoice(env, bill)
+    assert len(doc.cells("desc")) == 15 and len(doc.cells("h_hsn")) == 10
+    pages = _pdf_pages(html)
+    assert len(pages) == 1, f"printed on {len(pages)} sheets"
+    page = pages[0]
+    assert len(SUMMARY_ROW.findall(page)) == 10
+    assert "Total tax" in page and "Authorised Signatory" in page and "Thank you for shopping" in page
+    assert page.count("Authorised Signatory") == 1
+    assert _squash(doc.row("words")[0]["text"]) in _squash(page)
+    assert _squash(_money(bill["net_total"])) in _squash(page), "the net total prints with the rupee symbol"
     result = _measure(html)
     assert result["bad"] == [], result["bad"]
 
