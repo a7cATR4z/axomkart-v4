@@ -74,11 +74,13 @@ def customer_locked_fields(current: dict, has_bills: bool) -> tuple[str, ...]:
     """Fields that may no longer change. Blank, whitespace and NULL count as the same value."""
     if not has_bills:
         return ()
-    if _blank(current.get("gstin")):
+    has_gstin = bool(_blank(current.get("gstin")))      # _blank() returns the stripped text: truthy means "has a value"
+    has_address = bool(_blank(current.get("address")))
+    if not has_gstin:
         return ("gstin",)
-    if _blank(current.get("address")):
-        return ("gstin", "name")
-    return ("gstin", "name", "address")
+    if has_address:
+        return ("gstin", "name", "address")
+    return ("gstin", "name")                            # blank address stays editable (G2 D2)
 
 
 def customer_lock_violations(current: dict, data: dict, locked: tuple[str, ...]) -> list[str]:
