@@ -229,10 +229,12 @@ def test_a_bill_just_over_one_sheet_keeps_its_last_item_rows_with_the_closing_bl
     assert result["bad"] == [], result["bad"]
 
 
-def test_a_fifteen_line_bill_with_ten_hsn_groups_prints_on_one_landscape_sheet(env):
-    """Owner's sample: a 15-line mixed-grocery bill with 10 HSN groups printed its totals and HSN summary alone on a
-    second sheet. Seller, buyer and invoice details run across the top, the item table is full width, and the HSN
-    summary, words, payment, signatory and totals sit side by side in one closing row: one sheet, nothing dropped."""
+@pytest.mark.parametrize("count", [15, 18])
+def test_a_bill_of_up_to_eighteen_lines_with_ten_hsn_groups_prints_on_one_landscape_sheet(env, count):
+    """Owner's samples: a 15-line mixed-grocery bill with 10 HSN groups printed its totals and HSN summary alone on a
+    second sheet, and an 18-line one still spilled its last three rows. Seller, buyer and invoice details run across
+    the top, the item table is full width, and the HSN summary, words, payment, signatory and totals sit side by side
+    in one closing row, the footer under the signatory column: one sheet, nothing dropped."""
     client = env["client"]
     ids = list(env["ids"].values())
     for key, value in (("shop_tagline", "Your daily needs partner"), ("shop_phone", "0000000000"),
@@ -240,13 +242,13 @@ def test_a_fifteen_line_bill_with_ten_hsn_groups_prints_on_one_landscape_sheet(e
                        ("shop_address", "1 Test Road\nWard 8, Testville\nTestdistrict 000000")):
         _set_setting(env["db"], key, value)
     _exec(env["db"], "UPDATE customers SET address = ? WHERE id = 701", ("5 Buyer Lane\nBuyerville 000000",))
-    # line n and line n + 10 share an item (so a rate) and an HSN: 15 lines make exactly 10 (HSN, rate) groups
-    lines = [{"item_id": ids[(i % 10) % 3], "qty_milli": 1000 + i} for i in range(15)]
+    # line n and line n + 10 share an item (so a rate) and an HSN: 15 or 18 lines make exactly 10 (HSN, rate) groups
+    lines = [{"item_id": ids[(i % 10) % 3], "qty_milli": 1000 + i} for i in range(count)]
     bill = _sell(client, 701, "inclusive", lines, split=False)
     _allow_bill_line_edits(env["db"])
     _exec(env["db"], "UPDATE bill_lines SET hsn = printf('7%03d', (line_no - 1) % 10) WHERE bill_id = ?", (bill["id"],))
     html, doc = get_invoice(env, bill)
-    assert len(doc.cells("desc")) == 15 and len(doc.cells("h_hsn")) == 10
+    assert len(doc.cells("desc")) == count and len(doc.cells("h_hsn")) == 10
     pages = _pdf_pages(html)
     assert len(pages) == 1, f"printed on {len(pages)} sheets"
     page = pages[0]

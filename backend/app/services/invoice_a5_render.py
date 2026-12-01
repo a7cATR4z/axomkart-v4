@@ -36,7 +36,7 @@ body{margin:0;font:9px/1.25 Arial,"Segoe UI","Noto Sans",sans-serif;color:#111;b
 .title{margin:0;text-align:center;font-size:14px;letter-spacing:1px;color:var(--ax-green)}
 .copy{position:absolute;top:0;right:0;font-weight:bold}
 .accent{height:1px;background:var(--ax-lime);margin:2px 0}
-.rule{border-top:1px solid var(--ax-green);margin:2px 0 3px}
+.rule{border-top:1px solid var(--ax-green);margin:2px 0}
 .top{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) minmax(0,.7fr);gap:10px;overflow-wrap:anywhere}
 .top h2{margin:0;font-size:12px;color:var(--ax-green)}
 .namerow{display:flex;flex-wrap:wrap;align-items:baseline;gap:0 8px}
@@ -54,16 +54,16 @@ td[data-col="sl"],td[data-col="hsn"],td[data-col="unit"],td[data-col="h_hsn"]{wh
 thead{display:table-header-group}
 tr{break-inside:avoid;page-break-inside:avoid}
 tr.keep{break-after:avoid;page-break-after:avoid}
-.meta th{text-align:left;border:0;padding:0 0 2px;font-weight:normal}
-.lastrow>td{border:0;padding:3px 0 0}
+.meta th{text-align:left;border:0;padding:0 0 1px;font-weight:normal}
+.lastrow>td{border:0;padding:1px 0 0}
 .foot{display:grid;gap:3px 10px;align-items:start}
-.foot.side{grid-template-columns:minmax(0,1.5fr) minmax(0,1fr) minmax(0,.7fr);grid-template-areas:"hsn mid arith" "hsn sign arith" "foot foot foot"}
+.foot.side{grid-template-columns:minmax(0,1.25fr) minmax(0,1fr) minmax(0,.7fr);grid-template-areas:"hsn mid arith" "hsn sign arith" "hsn foot foot"}
 .foot.stack{grid-template-columns:minmax(0,1fr) minmax(0,.55fr);grid-template-areas:"mid arith"}
 .foot .after{grid-area:mid}
 .foot .arith{grid-area:arith}
 .foot .hsn{grid-area:hsn}
 .foot .sign{grid-area:sign}
-.foot footer{grid-area:foot}
+.foot footer{grid-area:foot;align-self:end}
 .arow{display:flex;justify-content:space-between;gap:6px}
 .arow b{font-weight:bold}
 .net{font-size:10px;border-top:1px solid #111;margin-top:1px;padding-top:1px}
@@ -244,7 +244,7 @@ def render_invoice_a5(data: dict) -> str:
     head = (
         f'<tr class="meta"><th colspan="{COLUMNS}">Invoice no. {_e(data["invoice_no"])} · {when}</th></tr>'
         '<tr><th>Sl.</th><th>Description</th><th>HSN</th><th>Qty</th><th>Unit</th>'
-        f'<th>Rate<br><small>{rate_note}</small></th><th>Discount</th><th>Taxable<br>value</th>'
+        f'<th>Rate <small>{rate_note}</small></th><th>Discount</th><th>Taxable value</th>'
         '<th>CGST</th><th>SGST</th><th>Total</th></tr>'
     )
     count = len(data["lines"])
