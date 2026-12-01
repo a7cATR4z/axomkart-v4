@@ -75,8 +75,10 @@ def customer_locked_fields(current: dict, has_bills: bool) -> tuple[str, ...]:
     if not has_bills:
         return ()
     if _blank(current.get("gstin")):
-        return ("gstin", "name", "address")
-    return ("gstin",)
+        return ("gstin",)
+    if _blank(current.get("address")):
+        return ("gstin", "name")
+    return ("gstin", "name", "address")
 
 
 def customer_lock_violations(current: dict, data: dict, locked: tuple[str, ...]) -> list[str]:

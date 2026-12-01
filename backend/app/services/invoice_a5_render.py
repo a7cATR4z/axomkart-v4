@@ -241,6 +241,10 @@ def render_invoice_a5(data: dict) -> str:
     if data["missing_hsn"]:
         banners += (f'<div class="banner" data-banner="hsn">{int(data["missing_hsn"])} line(s) have no HSN. '
                     'Ask the owner to add the HSN to the item.</div>')
+    buyer = data.get("buyer") or {}
+    if str(buyer.get("gstin") or "").strip() and not str(buyer.get("address") or "").strip():
+        banners += ('<div class="banner" data-banner="buyer_address">Buyer has a GSTIN but no address. '
+                    'Ask the owner to add it to the customer.</div>')
     head = (
         f'<tr class="meta"><th colspan="{COLUMNS}">Invoice no. {_e(data["invoice_no"])} · {when}</th></tr>'
         '<tr><th>Sl.</th><th>Description</th><th>HSN</th><th>Qty</th><th>Unit</th>'
