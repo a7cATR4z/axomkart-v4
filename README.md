@@ -134,10 +134,11 @@ The frozen schema enforces customer matching and allocation limits. Receipt and 
 Receivable readouts compare the `customer_balance` view with the posted 1200 ledger balance; differences are reported,
 not used to block a receipt. `GET /api/bills/{id}` includes returned and returnable quantity per bill line.
 
-## Purchase returns (prompt-pack C3, backend only)
+## Purchase returns (prompt-pack C3; screen added later)
 Endpoints (see `/docs`): `POST /api/purchase-returns`, `GET /api/purchase-returns?purchase_id=&supplier_id=`,
 `GET /api/purchase-returns/{id}`. A return is created already posted, in one transaction. There are no update, delete or
-preview routes (PUT/PATCH/DELETE return 405), and no screen yet.
+preview routes (PUT/PATCH/DELETE return 405). `GET /api/purchase-returns/{id}/debit-note` returns a printable debit note for a posted
+return. The browser screen is described under "Screen" below.
 
 Example (send back 1 unit of the first line of purchase 7; the supplier refunds in cash; ids come from `GET /api/purchases/7`):
 ```json
@@ -158,6 +159,20 @@ Accepted rules (owner decisions, 2026-11-10; details in `docs/spec.md` section 1
 - A return that would take item stock or batch stock below zero is refused (HTTP 400); there is no negative-stock override.
 - Any active user who is not a viewer may record a return; there is no separate approver.
 
+Screen (Purchases > Purchase returns tab). It lists posted returns, newest first, with a **Print debit note** button per row (opens
+the server-rendered note in a new tab), and has a **Record purchase return** form:
+- Pick a posted supplier bill. Each line shows purchased, already returned (read from the earlier returns' details) and available
+  quantity, and a fully returned line cannot be entered. Whole-unit items accept whole numbers only.
+- The browser sends only line ids and quantities, a settlement mode and an optional reason. It does no tax, total or stock arithmetic;
+  the server calculates every amount from the saved bill and shows the posted total afterwards.
+- **Settlement must be chosen**; nothing is preselected, because cash, UPI and bank post a real cash or bank movement. Credit adjust
+  is offered only for a credit bill that still has a balance, and the hint says a cash/UPI/bank refund does not reduce what is owed.
+- The server's refusal (over-return, insufficient stock, period lock, viewer role) is shown as "not posted". If the connection is lost
+  after submit, the screen says it could not confirm, refreshes the list and asks the user to check it before posting again. The
+  reason and settlement are cleared after a successful post.
+- The screen does not hide the form from viewers; the server refuses them.
+- Tests: `frontend/tests/purchase-returns-ui.test.cjs`. A manual browser check on disposable data is still recommended.
+
 Known limitations (frozen schema, owner-accepted):
 - **Immutability is enforced at the API boundary only.** There are no update/delete routes for posted purchase returns, but the
   schema has no triggers on `purchase_returns` / `purchase_return_lines`, so direct SQLite SQL can still edit or delete those rows.
@@ -167,7 +182,8 @@ Known limitations (frozen schema, owner-accepted):
 - A cash/UPI/bank refund on a credit purchase does not reduce what is still owed on it. If part of the purchase is unpaid, use
   `credit_adjust` for that part.
 - **No idempotency key.** Retrying a partial return request can create a second return, bounded by the quantity still left on the line.
-- Not in this milestone: stock adjustments, purchase screens, purchase orders.
+  The screen therefore never calls an unclear outcome "not posted"; it tells the user to check the returns list first.
+- Not part of the C3 backend milestone: stock adjustments, purchase screens (added later, see "Screen"), purchase orders.
 
 Status: implemented; full suite passed (213 passed, 0 failed) and schema guard passed (173 passed, 0 failed) on 2026-11-11. Released as `c3-purchase-returns`.
 
@@ -192,7 +208,7 @@ The setup forms now match the everyday Product_Master, Customers and Suppliers f
 - **Previous verified code (2026-11-27): commit `b0943c2`, tag `gst-screen-backlog-2026-11-27`, branch `gst-screen-backlog`.** Local full-suite run: frontend **92 passed**; backend **1,110 passed, 1 skipped, 1 deprecation warning**; schema contract check **173 passed, 0 failed**; frozen schema hash unchanged. Adds, since the 2026-11-21 candidate: supplier-payment and sale idempotency, P1a discounts and split tender, bank withdrawal, barcode scan, GST workings Slice A, Cash & bank screen and the GST screen. See `AxomKartV4_CURRENT_HANDOFF.md` and `docs/TEST_CANDIDATE_MANIFEST_2026-11-20.md`.
 - Earlier tagged candidate: `expenses-pnl-2026-11-21`, with tested code at `e04531645c95afcbbff8217ebd127e8523e025ed`. Fresh-clone results: **1,001 passed, 1 skipped**, 7 standalone Node tests passed, and 173 schema-guard checks passed. Browser smoke testing passed on disposable data. See `docs/TEST_CANDIDATE_MANIFEST_2026-11-20.md`.
 - Expenses & P&L uses the immutable journal as its source of truth; the legacy `expenses` table remains unused. Supplier-payment creation requires an idempotency key; the reload limitation and create-time replay snapshot are described under Module 3. Allocations remain unchanged and are bounded by the unique payment/purchase pair constraint. Purchase-return retries remain a documented idempotency limitation.
-- Purchase returns (prompt-pack C3): backend only, no UI; accounting rules accepted by the owner 2026-11-10; 213 tests and 173 schema checks passed; tagged `c3-purchase-returns`.
+- Purchase returns (prompt-pack C3): backend accounting rules accepted by the owner 2026-11-10; 213 tests and 173 schema checks passed; tagged `c3-purchase-returns`. The Purchases > Purchase returns screen (list, entry form, debit note print) was added later on the untagged `master-reactivation` branch; it changes no schema or accounting rule.
 - C5 stock adjustments, wastage, batches and expiry: backend and Stock & expiry UI; 269 tests and 173 schema checks passed; tagged `c5-stock-adjustments`.
 - C6 daily close, period lock, GST set-off/payment, year close and cash movements: backend only; 353 tests and 173 schema checks passed; tagged `c6-accounting-close`.
 - C7 migration import and reconciliation report: backend and tool only; independently verified on Python 3.13.17 with 500 tests passed and 173 schema checks passed; tagged `c7-migration-reconciliation`.
