@@ -72,3 +72,11 @@ def deactivate_row(conn, table: str, row_id: int, label: str, columns: str = "*"
     conn.execute(text(f"UPDATE {table} SET active = 0 WHERE id = :id"), {"id": row_id})
     conn.commit()
     return fetch_one(conn, table, row_id, label, columns)
+
+
+def reactivate_row(conn, table: str, row_id: int, label: str, columns: str = "*") -> dict:
+    """Set active = 1 on one row and change nothing else. Mirror of deactivate_row; already active is a no-change."""
+    fetch_one(conn, table, row_id, label)  # 404 if missing
+    conn.execute(text(f"UPDATE {table} SET active = 1 WHERE id = :id AND active = 0"), {"id": row_id})
+    conn.commit()
+    return fetch_one(conn, table, row_id, label, columns)

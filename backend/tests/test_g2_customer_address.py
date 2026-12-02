@@ -380,7 +380,9 @@ def test_completing_the_address_changes_only_the_address_column(env, stored):   
 # ---------- write-route inventory (audit pin) ----------
 def test_the_only_customer_write_routes_are_the_audited_ones():                                     # GUARD
     """Design section 2: create, update and deactivate under /api/customers, plus the one-shot V3 importer.
-    A new route that can write customer name, GSTIN or address must be reviewed against G2 before this list changes."""
+    A new route that can write customer name, GSTIN or address must be reviewed against G2 before this list changes.
+    Reviewed for master-record reactivation: POST .../reactivate sets only `active`; it cannot write name, GSTIN or address
+    (test_master_reactivation.py compares every table before and after)."""
     seen = set()
     for route in app.routes:
         path = getattr(route, "path", "")
@@ -391,6 +393,7 @@ def test_the_only_customer_write_routes_are_the_audited_ones():                 
         ("POST", "/api/customers"),
         ("PUT", "/api/customers/{customer_id}"),
         ("POST", "/api/customers/{customer_id}/deactivate"),
+        ("POST", "/api/customers/{customer_id}/reactivate"),
         ("POST", "/api/migration/import"),
     }, sorted(seen)
 

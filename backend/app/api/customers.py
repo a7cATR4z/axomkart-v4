@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
-from app.api.crud import deactivate_row, fetch_all, fetch_one, insert_row, update_row
+from app.api.crud import deactivate_row, fetch_all, fetch_one, insert_row, reactivate_row, update_row
 from app.db.deps import get_conn
 from app.services import opening
 from app.services.master_data import (
@@ -104,3 +104,9 @@ def update_customer(customer_id: int, body: CustomerUpdate, conn=Depends(get_con
 @router.post("/{customer_id}/deactivate")
 def deactivate_customer(customer_id: int, conn=Depends(get_conn)):
     return deactivate_row(conn, "customers", customer_id, "Customer")
+
+
+@router.post("/{customer_id}/reactivate")
+def reactivate_customer(customer_id: int, conn=Depends(get_conn)):
+    """Only the active flag changes; bills, receipts, balances and every other field stay as they were."""
+    return reactivate_row(conn, "customers", customer_id, "Customer")

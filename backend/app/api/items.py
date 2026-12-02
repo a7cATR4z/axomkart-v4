@@ -143,3 +143,22 @@ def deactivate_item(item_id: int, conn=Depends(get_conn)):
         updated = fetch_one(conn, "items", item_id, "Item")
     # Remaining stock stays in the ledger and remains visible through /api/stock.
     return updated
+
+
+@router.post("/{item_id}/reactivate")
+def reactivate_item(item_id: int, conn=Depends(get_conn)):
+    """Only the active flag changes. A pack stays inactive until its base is active (the same rule create, update and the
+    importer already apply: an inactive base cannot have an active pack). Already active is a no-change."""
+    db = Db(conn)
+    with atomic(db, immediate=True):
+        current = fetch_one(conn, "items", item_id, "Item")
+        if not current["active"]:
+            if current["base_item_id"] is not None:
+                base = db.one("SELECT sku, active FROM items WHERE id = :id", {"id": current["base_item_id"]})
+                if base is not None and not base["active"]:
+                    raise ServiceError(
+                        409, f"Reactivate the base item {base['sku']} first; a pack cannot be active while its base is inactive."
+                    )
+            db.execute("UPDATE items SET active = 1 WHERE id = :id", {"id": item_id})
+        updated = fetch_one(conn, "items", item_id, "Item")
+    return updated

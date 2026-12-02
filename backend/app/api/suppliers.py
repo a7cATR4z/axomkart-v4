@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
-from app.api.crud import deactivate_row, fetch_all, fetch_one, insert_row, update_row
+from app.api.crud import deactivate_row, fetch_all, fetch_one, insert_row, reactivate_row, update_row
 from app.db.deps import get_conn
 from app.services import opening
 from app.services.master_data import next_party_code
@@ -85,3 +85,9 @@ def deactivate_supplier(supplier_id: int, conn=Depends(get_conn)):
         if draft_purchase is not None:
             raise ServiceError(409, f"Supplier has draft purchase {draft_purchase['id']}; edit or discard it before deactivating this supplier.")
         return deactivate_row(conn, "suppliers", supplier_id, "Supplier")
+
+
+@router.post("/{supplier_id}/reactivate")
+def reactivate_supplier(supplier_id: int, conn=Depends(get_conn)):
+    """Only the active flag changes; purchases, payments, balances and every other field stay as they were."""
+    return reactivate_row(conn, "suppliers", supplier_id, "Supplier")
