@@ -11,7 +11,9 @@
   async function api(path, options) {
     const config = Object.assign({}, options || {});
     config.headers = Object.assign({ "Content-Type": "application/json" }, config.headers || {});
-    const r = await window.fetch(path, config);
+    let r;
+    try { r = await window.fetch(path, config); }
+    catch (lost) { lost.noResponse = true; throw lost; }   // no HTTP response: the server may or may not have acted
     let d = {}; try { d = await r.json(); } catch (_) { /* empty body */ }
     if (!r.ok) throw new Error(errorText(d.detail, "Request failed (" + r.status + ")"));
     return d;
@@ -117,8 +119,8 @@
       const credit = p.payment_mode === "credit", outstanding = L.outstanding.find((x) => Number(x.purchase_id) === Number(p.id));
       const creditOption = $("#purchase-return-form [name=settlement_mode] option[value=credit_adjust]");
       creditOption.disabled = !credit || !outstanding || Number(outstanding.outstanding) <= 0;
-      if (creditOption.disabled && $("#purchase-return-form [name=settlement_mode]").value === "credit_adjust") $("#purchase-return-form [name=settlement_mode]").value = "cash";
-      $("#purchase-return-hint").textContent = credit ? (outstanding && Number(outstanding.outstanding) > 0 ? "Credit adjustment is limited to the amount still outstanding on this bill. Cash, UPI, or bank settlement can be used for a supplier refund. The server calculates return values from the saved bill." : "This credit bill has no balance left to adjust. Choose cash, UPI, or bank for a supplier refund. The server calculates return values from the saved bill.") : "This purchase was paid by " + p.payment_mode + ". Credit adjustment is unavailable; select cash, UPI, or bank. The server calculates return values from the saved bill.";
+      if (creditOption.disabled && $("#purchase-return-form [name=settlement_mode]").value === "credit_adjust") $("#purchase-return-form [name=settlement_mode]").value = "";
+      $("#purchase-return-hint").textContent = credit ? (outstanding && Number(outstanding.outstanding) > 0 ? "Credit adjustment is limited to the amount still outstanding on this bill. A cash, UPI, or bank refund does not reduce what is owed on this bill, so use credit adjust for the unpaid part. The server calculates return values from the saved bill." : "This credit bill has no balance left to adjust. Choose cash, UPI, or bank for a supplier refund. The server calculates return values from the saved bill.") : "This purchase was paid by " + p.payment_mode + ". Credit adjustment is unavailable; select cash, UPI, or bank. The server calculates return values from the saved bill.";
     } catch (e) { $("#purchase-return-lines").innerHTML = '<div class="empty error">' + esc(e.message) + '</div>'; }
   }
   function setPane(pane, refresh) {
@@ -190,6 +192,7 @@
       return qty ? { purchase_line_id: Number(input.dataset.returnLine), qty_milli: qty } : null;
     }).filter(Boolean);
     if (!lines.length) throw new Error("Enter a return quantity for at least one item.");
+    if (!form.elements.settlement_mode.value) throw new Error("Choose how the supplier settles this return.");
     return { purchase_id: Number(form.elements.purchase_id.value), settlement_mode: form.elements.settlement_mode.value,
       reason: form.elements.reason.value.trim() || null, lines };
   }
@@ -202,9 +205,16 @@
       if (!window.confirm("Post a purchase return to " + supplierName + " for " + names + " using " + body.settlement_mode.replace("_", " ") + "? The server will calculate the return amount from the original bill, reduce stock, and post the accounting entry. This cannot be edited.")) return;
       L.busy = true;
       const result = await api("/api/purchase-returns", { method: "POST", body: JSON.stringify(body) });
+      form.elements.reason.value = ""; form.elements.settlement_mode.value = "";
       await loadSupplierLedgerView(); await loadPurchaseLines(body.purchase_id);
       notify("Purchase return " + result.return_no + " posted · " + money(result.total), true);
-    } catch (e) { notify("Purchase return not posted: " + e.message, false); }
+    } catch (e) {
+      if (e && e.noResponse) {
+        // Purchase returns have no idempotency key, so a retry could post a second return. Refresh and make the user look first.
+        await loadSupplierLedgerView();
+        notify("Could not confirm whether the return was posted. Check Posted purchase returns before posting again.", false);
+      } else notify("Purchase return not posted: " + e.message, false);
+    }
     finally { L.busy = false; }
   }
   document.addEventListener("click", (event) => {
