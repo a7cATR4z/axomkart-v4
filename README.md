@@ -167,8 +167,11 @@ the server-rendered note in a new tab), and has a **Record purchase return** for
   the server calculates every amount from the saved bill and shows the posted total afterwards.
 - **Settlement must be chosen**; nothing is preselected, because cash, UPI and bank post a real cash or bank movement. Credit adjust
   is offered only for a credit bill that still has a balance, and the hint says a cash/UPI/bank refund does not reduce what is owed.
+- **Retry-safe posting:** the screen sends an idempotency key and keeps it in this tab's session storage for the same request. If a
+  response is lost, resubmitting the unchanged details replays the first result instead of posting a second return. A changed body
+  with the same key is refused (HTTP 409); a new return requires a new submission/key.
 - The server's refusal (over-return, insufficient stock, period lock, viewer role) is shown as "not posted". If the connection is lost
-  after submit, the screen says it could not confirm, refreshes the list and asks the user to check it before posting again. The
+  after submit, the screen says it could not confirm, refreshes the list and retains the key so the same request can be retried safely. The
   reason and settlement are cleared after a successful post.
 - The screen does not hide the form from viewers; the server refuses them.
 - Tests: `frontend/tests/purchase-returns-ui.test.cjs`. A manual browser check on disposable data is still recommended.
@@ -181,8 +184,9 @@ Known limitations (frozen schema, owner-accepted):
   The schema has no place to record them. Settle such returns with `cash`, `upi` or `bank`.
 - A cash/UPI/bank refund on a credit purchase does not reduce what is still owed on it. If part of the purchase is unpaid, use
   `credit_adjust` for that part.
-- **No idempotency key.** Retrying a partial return request can create a second return, bounded by the quantity still left on the line.
-  The screen therefore never calls an unclear outcome "not posted"; it tells the user to check the returns list first.
+- **The server can only deduplicate requests that reuse the same idempotency key.** The browser retains pending return keys in the
+  current tab's session storage. If that storage is cleared or the operator moves to a different browser/tab session, inspect Posted
+  purchase returns before re-entering a return whose outcome was unclear.
 - Not part of the C3 backend milestone: stock adjustments, purchase screens (added later, see "Screen"), purchase orders.
 
 Status: implemented; full suite passed (213 passed, 0 failed) and schema guard passed (173 passed, 0 failed) on 2026-11-11. Released as `c3-purchase-returns`.

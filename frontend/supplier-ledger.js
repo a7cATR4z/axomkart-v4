@@ -3,6 +3,8 @@
   "use strict";
   const L = { pane: "bills", suppliers: [], balances: [], outstanding: [], unallocated: [], payments: [], purchases: [], items: [], returns: [], payment: null, selectedPurchase: null, busy: false };
   const pendingPaymentKeys = new Map();
+  const pendingPurchaseReturnKeys = new Map();
+  const PURCHASE_RETURN_KEY_STORAGE = "axomkart.purchase-return.pending-keys.v1";
   const $ = (s) => document.querySelector(s);
   const esc = (v) => String(v == null ? "" : v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
   const money = (n) => new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" }).format((Number(n) || 0) / 100);
@@ -15,7 +17,7 @@
     try { r = await window.fetch(path, config); }
     catch (lost) { lost.noResponse = true; throw lost; }   // no HTTP response: the server may or may not have acted
     let d = {}; try { d = await r.json(); } catch (_) { /* empty body */ }
-    if (!r.ok) throw new Error(errorText(d.detail, "Request failed (" + r.status + ")"));
+    if (!r.ok) { const error = new Error(errorText(d.detail, "Request failed (" + r.status + ")")); error.status = r.status; throw error; }
     return d;
   }
   function notify(message, ok) {
@@ -27,6 +29,30 @@
   }
   function freshPaymentKey() {
     return window.crypto && window.crypto.randomUUID ? window.crypto.randomUUID() : Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
+  }
+  function storedPurchaseReturnKeys() {
+    try {
+      const value = JSON.parse(window.sessionStorage.getItem(PURCHASE_RETURN_KEY_STORAGE) || "{}");
+      return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+    } catch (_) { return {}; }
+  }
+  function keyForPurchaseReturn(payload) {
+    const signature = JSON.stringify(payload);
+    let key = pendingPurchaseReturnKeys.get(signature);
+    if (!key) key = storedPurchaseReturnKeys()[signature];
+    if (!key) key = freshPaymentKey();
+    pendingPurchaseReturnKeys.set(signature, key);
+    const stored = storedPurchaseReturnKeys(); stored[signature] = key;
+    try { window.sessionStorage.setItem(PURCHASE_RETURN_KEY_STORAGE, JSON.stringify(stored)); } catch (_) { /* same-page retries still use the Map */ }
+    return { signature, key };
+  }
+  function clearPurchaseReturnKey(signature) {
+    pendingPurchaseReturnKeys.delete(signature);
+    const stored = storedPurchaseReturnKeys(); delete stored[signature];
+    try {
+      if (Object.keys(stored).length) window.sessionStorage.setItem(PURCHASE_RETURN_KEY_STORAGE, JSON.stringify(stored));
+      else window.sessionStorage.removeItem(PURCHASE_RETURN_KEY_STORAGE);
+    } catch (_) { /* key expires with this page if storage is unavailable */ }
   }
   function keyForPayment(payload) {
     const signature = JSON.stringify(payload);
@@ -198,22 +224,27 @@
   }
   async function savePurchaseReturn(event) {
     event.preventDefault(); if (L.busy) return;
-    const form = event.target;
+    const form = event.target; let pending = null;
     try {
       const body = returnPayload(form), p = L.selectedPurchase, supplierName = supplier(p.supplier_id)?.name || "supplier";
       const names = body.lines.map((line) => { const found = p.lines.find((x) => Number(x.id) === line.purchase_line_id), item = L.items.find((x) => Number(x.id) === Number(found.item_id)); return qtyText(line.qty_milli) + " " + (item ? item.name : "item"); }).join(", ");
       if (!window.confirm("Post a purchase return to " + supplierName + " for " + names + " using " + body.settlement_mode.replace("_", " ") + "? The server will calculate the return amount from the original bill, reduce stock, and post the accounting entry. This cannot be edited.")) return;
       L.busy = true;
-      const result = await api("/api/purchase-returns", { method: "POST", body: JSON.stringify(body) });
+      pending = keyForPurchaseReturn(body);
+      const result = await api("/api/purchase-returns", { method: "POST", headers: { "Idempotency-Key": pending.key }, body: JSON.stringify(body) });
+      clearPurchaseReturnKey(pending.signature);
       form.elements.reason.value = ""; form.elements.settlement_mode.value = "";
       await loadSupplierLedgerView(); await loadPurchaseLines(body.purchase_id);
       notify("Purchase return " + result.return_no + " posted · " + money(result.total), true);
     } catch (e) {
       if (e && e.noResponse) {
-        // Purchase returns have no idempotency key, so a retry could post a second return. Refresh and make the user look first.
+        // Keep the same key for this exact body; after reload the same intent can replay instead of posting twice.
         await loadSupplierLedgerView();
-        notify("Could not confirm whether the return was posted. Check Posted purchase returns before posting again.", false);
-      } else notify("Purchase return not posted: " + e.message, false);
+        notify("Could not confirm whether the return was posted. The same request can be retried safely; check Posted purchase returns before changing it.", false);
+      } else {
+        if (pending && Number(e && e.status) >= 400 && Number(e.status) < 500) clearPurchaseReturnKey(pending.signature);
+        notify("Purchase return not posted: " + e.message, false);
+      }
     }
     finally { L.busy = false; }
   }

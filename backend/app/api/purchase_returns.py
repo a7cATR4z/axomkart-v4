@@ -1,6 +1,6 @@
 from typing import Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Header, Response
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
@@ -28,10 +28,15 @@ class PurchaseReturnIn(BaseModel):
 
 
 @router.post("", status_code=201)
-def create_purchase_return(body: PurchaseReturnIn, user: Principal = Depends(require_user), db=Depends(get_db)):
+def create_purchase_return(body: PurchaseReturnIn, response: Response, idempotency_key: str | None = Header(default=None),
+                           user: Principal = Depends(require_user), db=Depends(get_db)):
     data = body.model_dump(mode="json")
     data["cashier_id"] = user.id
-    return purchase_returns.create_return(db, data)
+    document, replayed = purchase_returns.create_return(db, data, idempotency_key)
+    if replayed:
+        response.status_code = 200
+        response.headers["Idempotent-Replay"] = "true"
+    return document
 
 
 @router.get("")

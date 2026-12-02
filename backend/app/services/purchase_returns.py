@@ -14,6 +14,7 @@ Settlement mode is the way the SUPPLIER actually settles the return, not the way
 
 Rules that are not stated in the spec are recorded in docs/spec.md section 13 as owner decisions.
 """
+from app.services import c6_support as support
 from app.services.errors import ServiceError
 from app.services.ledger import MODE_ACCOUNT, atomic, next_document_no, now_ist, post_journal, require_active_user
 from app.services.money import div_half_up
@@ -22,6 +23,7 @@ RETURN_COLUMNS = ("id, return_no, return_at, purchase_id, supplier_id, settlemen
                   "reason, cashier_id, status")
 LINE_COLUMNS = "id, return_id, purchase_line_id, item_id, qty_milli, taxable, cgst, sgst, igst"
 AMOUNT_KEYS = ("taxable", "cgst", "sgst", "igst")
+CREATE_ENDPOINT = "POST /api/purchase-returns"
 
 
 def get_return(db, return_id: int) -> dict:
@@ -213,15 +215,23 @@ def _post(db, purchase: dict, computed: dict, *, return_no: str, settlement_mode
     return return_id
 
 
-def create_return(db, body: dict) -> dict:
+def create_return(db, body: dict, idempotency_key: str | None) -> tuple[dict, bool]:
+    key = support.require_key(idempotency_key)
+    digest = support.request_hash(body)
     with atomic(db, immediate=True):
         # Everything is read under the write lock, so two returns of the same line cannot both pass the quantity check.
         purchase = _get_purchase(db, body["purchase_id"])
         _check_cashier(db, body["cashier_id"])
+        prior = support.replay(db, key, CREATE_ENDPOINT, digest)
+        if prior is not None:
+            return prior, True
         computed = _compute(db, purchase, body["lines"])
         if body["settlement_mode"] == "credit_adjust":
             _check_credit_left(db, purchase, computed["total"])
         return_no = next_document_no(db, "purchase_return", "PR-")
         return_id = _post(db, purchase, computed, return_no=return_no, settlement_mode=body["settlement_mode"],
                           cashier_id=body["cashier_id"], reason=(body.get("reason") or "").strip() or None)
-    return get_return(db, return_id)
+        document = get_return(db, return_id)
+        support.finish(db, key=key, endpoint=CREATE_ENDPOINT, digest=digest, user_id=body["cashier_id"],
+                       action="purchase_return", reference=document["return_no"], document=document, amount=document["total"])
+        return document, False
