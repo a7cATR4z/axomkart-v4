@@ -92,12 +92,13 @@ def dal(qty=10000, cost=10000):
     return {"item_id": 1, "qty_milli": qty, "unit_cost": cost}      # 0% GST
 
 
-def pret(client, purchase, qtys, mode="cash", **over):
+def pret(client, purchase, qtys, mode="cash", *, idempotency_key=None, **over):
     """qtys = {line_no: qty_milli}; line_no counts from 1 in purchase order."""
     lines = [{"purchase_line_id": purchase["lines"][n - 1]["id"], "qty_milli": v} for n, v in qtys.items()]
     body = {"purchase_id": purchase["id"], "cashier_id": 2, "settlement_mode": mode, "lines": lines}
     body.update(over)
-    return client.post("/api/purchase-returns", json=body)
+    return client.post("/api/purchase-returns", json=body,
+                       headers={"Idempotency-Key": idempotency_key or f"pret-{uuid4()}"})
 
 
 def rjournal(db_path, return_id):
@@ -419,7 +420,8 @@ def test_later_payment_allocation_respects_an_earlier_credit_adjust_return(env):
 def test_unknown_and_draft_purchases_cannot_be_returned(env):
     client, db = env
     assert client.post("/api/purchase-returns", json={"purchase_id": 999, "cashier_id": 2, "settlement_mode": "cash",
-                                                      "lines": [{"purchase_line_id": 1, "qty_milli": 1000}]}).status_code == 404
+                                                      "lines": [{"purchase_line_id": 1, "qty_milli": 1000}]},
+                       headers={"Idempotency-Key": "pret-unknown-purchase"}).status_code == 404
     draft = client.post("/api/purchases", json={"supplier_id": 1, "bill_no": "D1", "bill_date": "2026-11-01", "supply_type": "intra",
                                                 "payment_mode": "cash", "lines": [tea(1000, 10000)]}).json()
     before = snapshot(db)
@@ -463,10 +465,12 @@ def test_a_line_of_another_purchase_is_refused(env):
     b = buy(client, [tea()], mode="cash", bill_no="B")
     before = snapshot(db)
     r = client.post("/api/purchase-returns", json={"purchase_id": a["id"], "cashier_id": 2, "settlement_mode": "cash",
-                                                   "lines": [{"purchase_line_id": b["lines"][0]["id"], "qty_milli": 1000}]})
+                                                   "lines": [{"purchase_line_id": b["lines"][0]["id"], "qty_milli": 1000}]},
+                    headers={"Idempotency-Key": "pret-wrong-line"})
     assert r.status_code == 400
     assert client.post("/api/purchase-returns", json={"purchase_id": a["id"], "cashier_id": 2, "settlement_mode": "cash",
-                                                      "lines": [{"purchase_line_id": 9999, "qty_milli": 1000}]}).status_code == 400
+                                                      "lines": [{"purchase_line_id": 9999, "qty_milli": 1000}]},
+                       headers={"Idempotency-Key": "pret-unknown-line"}).status_code == 400
     assert snapshot(db) == before
 
 
@@ -679,16 +683,65 @@ def test_route_validation_for_ids_and_filters(env):
     assert client.post("/api/purchase-returns", json={}).status_code == 422
 
 
-def test_retrying_a_partial_return_creates_a_second_return_bounded_by_the_remaining_quantity(env):
-    """Known limitation: no idempotency key (frozen schema, no project-wide mechanism). A retry is a new return."""
+def test_retrying_a_partial_return_with_the_same_key_replays_without_a_second_post(env):
     client, db = env
     p = buy(client, [tea()], mode="cash")                                  # 4 tea
-    assert pret(client, p, {1: 1000}).status_code == 201
-    assert pret(client, p, {1: 1000}).status_code == 201                   # the same request again: recorded twice
-    assert q(db, "SELECT COUNT(*) FROM purchase_returns") == [(2,)]
-    assert pret(client, p, {1: 3000}).status_code == 400                   # bounded by what is left (2 units)
+    first = pret(client, p, {1: 1000}, idempotency_key="pret-timeout-retry")
+    assert first.status_code == 201
+    replay = pret(client, p, {1: 1000}, idempotency_key="pret-timeout-retry")
+    assert replay.status_code == 200
+    assert replay.headers["Idempotent-Replay"] == "true"
+    assert replay.json() == first.json()
+    assert q(db, "SELECT COUNT(*) FROM purchase_returns") == [(1,)]
+    assert q(db, "SELECT COUNT(*) FROM stock_movements WHERE reason='purchase_return'") == [(1,)]
+    assert q(db, "SELECT COUNT(*) FROM journal_entries WHERE source_type='purchase_return'") == [(1,)]
+    assert q(db, "SELECT COUNT(*) FROM idempotency_keys WHERE endpoint='POST /api/purchase-returns'") == [(1,)]
+    # A genuinely new user action uses a fresh key and can create another partial return.
+    second = pret(client, p, {1: 1000}, idempotency_key="pret-new-action")
+    assert second.status_code == 201 and second.json()["id"] != first.json()["id"]
+    assert pret(client, p, {1: 3000}, idempotency_key="pret-over-return").status_code == 400
     assert q(db, "SELECT SUM(qty_milli) FROM purchase_return_lines") == [(2000,)]
     assert_books_ok(client)
+
+
+def test_purchase_return_key_reuse_for_a_changed_request_conflicts_without_posting_again(env):
+    client, db = env
+    p = buy(client, [tea()], mode="cash")
+    first = pret(client, p, {1: 1000}, idempotency_key="pret-changed-body")
+    assert first.status_code == 201
+    before = snapshot(db)
+    changed = pret(client, p, {1: 2000}, idempotency_key="pret-changed-body")
+    assert changed.status_code == 409
+    assert "different request" in changed.json()["detail"]
+    assert snapshot(db) == before
+    assert q(db, "SELECT COUNT(*) FROM idempotency_keys WHERE endpoint='POST /api/purchase-returns'") == [(1,)]
+
+
+def test_purchase_return_key_is_atomic_with_the_posting(env):
+    client, db = env
+    p = buy(client, [tea()], mode="cash")
+    before = snapshot(db)
+    con = sqlite3.connect(db)
+    con.execute("CREATE TRIGGER fail_purchase_return_key BEFORE INSERT ON idempotency_keys "
+                "WHEN NEW.endpoint='POST /api/purchase-returns' "
+                "BEGIN SELECT RAISE(ABORT,'forced purchase-return finish failure'); END")
+    con.commit(); con.close()
+    response = pret(client, p, {1: 1000}, idempotency_key="pret-rollback")
+    assert response.status_code == 400
+    assert snapshot(db) == before
+    assert q(db, "SELECT COUNT(*) FROM idempotency_keys WHERE endpoint='POST /api/purchase-returns'") == [(0,)]
+
+
+@pytest.mark.parametrize("key", [None, "   ", "x" * 201])
+def test_purchase_return_requires_a_valid_idempotency_key_without_writing(env, key):
+    client, db = env
+    p = buy(client, [tea()], mode="cash")
+    before = snapshot(db)
+    headers = {} if key is None else {"Idempotency-Key": key}
+    response = client.post("/api/purchase-returns", json={"purchase_id": p["id"], "settlement_mode": "cash",
+        "lines": [{"purchase_line_id": p["lines"][0]["id"], "qty_milli": 1000}]}, headers=headers)
+    assert response.status_code == 422
+    assert snapshot(db) == before
 
 
 # ---------- two people at once ----------
@@ -719,7 +772,7 @@ def test_two_simultaneous_returns_of_the_same_line_cannot_both_succeed(env, monk
     def attempt(_n):
         try:
             with engine.connect() as conn:
-                return service.create_return(Db(conn), body)["status"]
+                return service.create_return(Db(conn), body, f"pret-concurrent-{_n}")[0]["status"]
         except ServiceError as exc:
             return exc.status_code
 

@@ -593,7 +593,8 @@ def test_t10_t11_purchase_tax_and_same_period_return_are_per_books(gst_env, monk
         monkeypatch.setattr(purchase_returns, "now_ist", lambda: "2026-05-25 12:00:00")
         returned = client.post("/api/purchase-returns", json={"purchase_id": purchase_id,
             "settlement_mode": "credit_adjust",
-            "lines": [{"purchase_line_id": posted.json()["lines"][0]["id"], "qty_milli": 1000}]})
+            "lines": [{"purchase_line_id": posted.json()["lines"][0]["id"], "qty_milli": 1000}]},
+            headers={"Idempotency-Key": "gst-workings-pr-may-001"})
         assert returned.status_code == 201, returned.text
         assert (returned.json()["taxable"], returned.json()["cgst"], returned.json()["sgst"]) == (10000, 250, 250)
         assert journal_date(db_path, "purchase", purchase_id) == "2026-05-03"
@@ -913,7 +914,8 @@ def test_t04_t12_shared_sale_return_purchase_draft_fixture(gst_env, monkeypatch)
             "approved_by": 1, "lines": [{"bill_line_id": s102["lines"][0]["id"], "qty_milli": 1000}]})
         assert sr203.status_code == 201, sr203.text
         pr401 = client.post("/api/purchase-returns", json={"purchase_id": p302["id"],
-            "settlement_mode": "credit_adjust", "lines": [{"purchase_line_id": p302["lines"][0]["id"], "qty_milli": 1000}]})
+            "settlement_mode": "credit_adjust", "lines": [{"purchase_line_id": p302["lines"][0]["id"], "qty_milli": 1000}]},
+            headers={"Idempotency-Key": "gst-workings-pr-june-001"})
         assert pr401.status_code == 201, pr401.text
 
         # Validate every source document/journal pairing before the missing report route is reached.

@@ -1,7 +1,7 @@
 // Purchase returns tab (Purchases > Purchase returns). The server owns every amount; this screen only collects quantities,
 // a settlement mode and a reason, confirms, and posts once.
 // Part 1 pins behaviour that already exists. Part 2 pins four gaps found in the review of the master-reactivation baseline:
-//   1. a lost connection must not be reported as "not posted" (no idempotency key exists for purchase returns, spec 13);
+//   1. a lost connection must not be reported as "not posted"; the same intent must retain its idempotency key across reloads;
 //   2. settlement must be chosen, never preselected or silently switched to Cash (Cash posts a cash movement);
 //   3. reason and settlement must not carry over from one return to the next;
 //   4. the hint on a credit bill must say a cash/UPI/bank refund does not reduce what is owed (spec 13).
@@ -20,8 +20,8 @@ const settle = async () => { for (let i = 0; i < 12; i += 1) await tick(); };
 function shippedSettlement() {
   const select = INDEX.match(/<select name="settlement_mode"[^>]*>([\s\S]*?)<\/select>/);
   assert.ok(select, "settlement select not found in index.html");
-  const options = [...select[1].matchAll(/<option([^>]*)>/g)].map((m) => ({
-    value: (m[1].match(/value="([^"]*)"/) || [, ""])[1], selected: /\sselected\b/.test(m[1]),
+  const options = [...select[1].matchAll(/<option([^>]*)>([^<]*)<\/option>/g)].map((m) => ({
+    value: (m[1].match(/value="([^"]*)"/) || [, ""])[1], selected: /\sselected\b/.test(m[1]), text: m[2],
   }));
   const chosen = options.find((o) => o.selected) || options[0];
   return { initial: chosen.value, options, required: /<select name="settlement_mode"[^>]*\brequired\b/.test(INDEX) };
@@ -41,7 +41,7 @@ const DETAIL = {
   2: { ...PURCHASES[1], lines: [{ id: 20, item_id: 7, qty_milli: 1000, unit_cost: 5000 }] },
 };
 
-function load({ returns = [], outstanding = [{ purchase_id: 1, supplier_id: 1, bill_no: "B-CREDIT", outstanding: 5000 }], post } = {}) {
+function load({ returns = [], outstanding = [{ purchase_id: 1, supplier_id: 1, bill_no: "B-CREDIT", outstanding: 5000 }], post, session = {} } = {}) {
   const shipped = shippedSettlement();
   const handlers = {}, nodes = {}, calls = [], opened = [];
   const node = (selector) => {
@@ -67,9 +67,12 @@ function load({ returns = [], outstanding = [{ purchase_id: 1, supplier_id: 1, b
   const json = (body, status = 200) => ({ ok: status < 400, status, json: async () => body });
   const window = {
     confirm: () => true, open: (...args) => opened.push(args), AxomKartMoney: { parse: (v) => Math.round(Number(v) * 100) },
+    crypto: require("node:crypto").webcrypto,
+    sessionStorage: { getItem: (key) => Object.prototype.hasOwnProperty.call(session, key) ? session[key] : null,
+      setItem: (key, value) => { session[key] = String(value); }, removeItem: (key) => { delete session[key]; } },
     fetch: async (url, options = {}) => {
       const method = options.method || "GET";
-      calls.push({ url, method, body: options.body });
+      calls.push({ url, method, body: options.body, headers: { ...(options.headers || {}) } });
       if (method === "POST" && url === "/api/purchase-returns") return post ? post(options) : json({ id: 1, return_no: "PR-1", total: 2360 }, 201);
       const detail = url.match(/^\/api\/purchases\/(\d+)$/), retDetail = url.match(/^\/api\/purchase-returns\/(\d+)$/);
       if (detail) return json(DETAIL[detail[1]]);
@@ -183,6 +186,7 @@ test("GAP 1: a lost connection is not reported as 'not posted'; lists are refres
 
 test("GAP 2: settlement is never preselected, so Cash cannot be posted by default", async () => {
   assert.equal(shippedSettlement().initial, "", "index.html preselects a settlement mode");
+  assert.equal(shippedSettlement().options[0].text, "Choose settlement", "the empty choice is too long to fit the compact form column");
   assert.equal(shippedSettlement().required, true, "the settlement select must be required");
   const ui = load();
   await ui.openTab(); await ui.choosePurchase(1);
@@ -215,4 +219,23 @@ test("GAP 4: on a credit bill with a balance the hint says a cash, UPI or bank r
   await ui.openTab(); await ui.choosePurchase(1);
   assert.match(ui.hint(), /does not (reduce|change)/i);
   assert.match(ui.hint(), /credit adjust/i);
+});
+
+test("purchase-return idempotency key survives an unclear response and page reload, then clears after replay succeeds", async () => {
+  const session = {};
+  const uncertain = load({ session, post: () => { throw new Error("connection lost after submit"); } });
+  await uncertain.openTab(); await uncertain.choosePurchase(1);
+  uncertain.settlement.value = "cash"; uncertain.qty(10, "1");
+  await uncertain.submit();
+  const firstKey = uncertain.posts()[0].headers["Idempotency-Key"];
+  assert.ok(firstKey, "the POST did not carry an idempotency key");
+
+  // A full reload loses the in-memory form state, but re-entering the same intent must recover its key from sessionStorage.
+  const reloaded = load({ session, post: () => ({ ok: true, status: 200, json: async () => ({ id: 1, return_no: "PR-1", total: 2360 }) }) });
+  await reloaded.openTab(); await reloaded.choosePurchase(1);
+  reloaded.settlement.value = "cash"; reloaded.qty(10, "1");
+  await reloaded.submit();
+  assert.equal(reloaded.posts()[0].headers["Idempotency-Key"], firstKey);
+  assert.match(reloaded.notice(), /PR-1/);
+  assert.equal(Object.keys(session).length, 0, "successful replay left a stale pending key behind");
 });
