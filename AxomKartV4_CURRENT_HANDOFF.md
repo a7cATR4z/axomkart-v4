@@ -16,7 +16,7 @@
 - The owner confirmed the Expenses & P&L browser smoke test passed on disposable data, including the cash floor, owner reversal, manager API refusal, parser behavior, P&L reconciliation, and single-post double-click check.
 - Earlier tagged modules remain in history: C5 `c5-stock-adjustments`, C6 `c6-accounting-close`, C7 `c7-migration-reconciliation`, M3 `m3-authentication`, C8 `c8-backup-restore`, GST opening `regular-gst-opening`, M4 `m4-read-only-reports`, and combined candidate `combined-test-candidate-2026-11-21`.
 - The frozen schema hash remains `35E06272409417AF5C5EDFBB6179DA4D148874A937B8A7F0C6911B399D57B4C1`; the Expenses & P&L feature adds no schema, migration, or dependency change.
-- Supplier-payment creation now requires an idempotency key (`ba4be56`, `23f6f38`; tag `supplier-payment-idempotency-2026-11-22`). Allocations are unchanged and remain bounded by the unique payment/purchase pair constraint. Purchase-return retries remain a documented idempotency limitation.
+- Supplier-payment creation now requires an idempotency key (`ba4be56`, `23f6f38`; tag `supplier-payment-idempotency-2026-11-22`). Allocations are unchanged and remain bounded by the unique payment/purchase pair constraint. Purchase-return creation also requires an idempotency key; the browser retains pending retries in the current tab's session storage.
 - The pre-tag safety copy was removed after the tag was verified. This checkout still has untracked historical handoffs, audit notes, and GST draft material. Review paths explicitly; never stage them wholesale.
 - The app remains a single-shop, loopback-only system. The tag is a verified test candidate, not approval for live GST billing or filing. No new portable bundle for this tag is recorded here.
 

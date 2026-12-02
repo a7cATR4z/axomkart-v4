@@ -18,6 +18,7 @@
     catch (lost) { lost.noResponse = true; throw lost; }   // no HTTP response: the server may or may not have acted
     let d = {}; try { d = await r.json(); } catch (_) { /* empty body */ }
     if (!r.ok) { const error = new Error(errorText(d.detail, "Request failed (" + r.status + ")")); error.status = r.status; throw error; }
+    if (r.headers && r.headers.get && r.headers.get("Idempotent-Replay") === "true" && d && typeof d === "object") d._idempotentReplay = true;
     return d;
   }
   function notify(message, ok) {
@@ -235,7 +236,9 @@
       clearPurchaseReturnKey(pending.signature);
       form.elements.reason.value = ""; form.elements.settlement_mode.value = "";
       await loadSupplierLedgerView(); await loadPurchaseLines(body.purchase_id);
-      notify("Purchase return " + result.return_no + " posted · " + money(result.total), true);
+      notify(result._idempotentReplay
+        ? "This return was already posted as " + result.return_no + "; no new return was made · " + money(result.total)
+        : "Purchase return " + result.return_no + " posted · " + money(result.total), true);
     } catch (e) {
       if (e && e.noResponse) {
         // Keep the same key for this exact body; after reload the same intent can replay instead of posting twice.

@@ -135,12 +135,15 @@ Receivable readouts compare the `customer_balance` view with the posted 1200 led
 not used to block a receipt. `GET /api/bills/{id}` includes returned and returnable quantity per bill line.
 
 ## Purchase returns (prompt-pack C3; screen added later)
-Endpoints (see `/docs`): `POST /api/purchase-returns`, `GET /api/purchase-returns?purchase_id=&supplier_id=`,
+Endpoints (see `/docs`): `POST /api/purchase-returns` (requires `Idempotency-Key`), `GET /api/purchase-returns?purchase_id=&supplier_id=`,
 `GET /api/purchase-returns/{id}`. A return is created already posted, in one transaction. There are no update, delete or
 preview routes (PUT/PATCH/DELETE return 405). `GET /api/purchase-returns/{id}/debit-note` returns a printable debit note for a posted
-return. The browser screen is described under "Screen" below.
+return. The create request requires a unique `Idempotency-Key` of 1–200 characters. Reuse it only for an exact retry of the same
+request and authenticated user; the saved response replays with HTTP 200 and `Idempotent-Replay: true`. A different request or user
+with that key gets HTTP 409. The browser screen is described under "Screen" below.
 
-Example (send back 1 unit of the first line of purchase 7; the supplier refunds in cash; ids come from `GET /api/purchases/7`):
+Example (send back 1 unit of the first line of purchase 7; the supplier refunds in cash; ids come from `GET /api/purchases/7`;
+send the JSON body with a unique `Idempotency-Key` header, such as `purchase-return-7-001`):
 ```json
 {"purchase_id": 7, "settlement_mode": "cash", "reason": "Damaged",
  "lines": [{"purchase_line_id": 12, "qty_milli": 1000}]}
@@ -211,7 +214,7 @@ The setup forms now match the everyday Product_Master, Customers and Suppliers f
 - **Customer tax-identity lock (2026-11-28): branch `v4/customer-lock`, commits `7b74f1d`, `4f7935f`, `5b46750`.** GST invoice step 1. Full Windows run at `4f7935f`: backend **1,131 passed, 1 skipped**; schema contract **173 passed, 0 failed**; schema hash unchanged; frontend **99 passed** at `5b46750`. Independent audit: accept.
 - **Previous verified code (2026-11-27): commit `b0943c2`, tag `gst-screen-backlog-2026-11-27`, branch `gst-screen-backlog`.** Local full-suite run: frontend **92 passed**; backend **1,110 passed, 1 skipped, 1 deprecation warning**; schema contract check **173 passed, 0 failed**; frozen schema hash unchanged. Adds, since the 2026-11-21 candidate: supplier-payment and sale idempotency, P1a discounts and split tender, bank withdrawal, barcode scan, GST workings Slice A, Cash & bank screen and the GST screen. See `AxomKartV4_CURRENT_HANDOFF.md` and `docs/TEST_CANDIDATE_MANIFEST_2026-11-20.md`.
 - Earlier tagged candidate: `expenses-pnl-2026-11-21`, with tested code at `e04531645c95afcbbff8217ebd127e8523e025ed`. Fresh-clone results: **1,001 passed, 1 skipped**, 7 standalone Node tests passed, and 173 schema-guard checks passed. Browser smoke testing passed on disposable data. See `docs/TEST_CANDIDATE_MANIFEST_2026-11-20.md`.
-- Expenses & P&L uses the immutable journal as its source of truth; the legacy `expenses` table remains unused. Supplier-payment creation requires an idempotency key; the reload limitation and create-time replay snapshot are described under Module 3. Allocations remain unchanged and are bounded by the unique payment/purchase pair constraint. Purchase-return retries remain a documented idempotency limitation.
+- Expenses & P&L uses the immutable journal as its source of truth; the legacy `expenses` table remains unused. Supplier-payment creation requires an idempotency key; the reload limitation and create-time replay snapshot are described under Module 3. Allocations remain unchanged and are bounded by the unique payment/purchase pair constraint. Purchase-return retries use idempotency keys retained in the current tab's session storage; see "Purchase returns" above.
 - Purchase returns (prompt-pack C3): backend accounting rules accepted by the owner 2026-11-10; 213 tests and 173 schema checks passed; tagged `c3-purchase-returns`. The Purchases > Purchase returns screen (list, entry form, debit note print) was added later on the untagged `master-reactivation` branch; it changes no schema or accounting rule.
 - C5 stock adjustments, wastage, batches and expiry: backend and Stock & expiry UI; 269 tests and 173 schema checks passed; tagged `c5-stock-adjustments`.
 - C6 daily close, period lock, GST set-off/payment, year close and cash movements: backend only; 353 tests and 173 schema checks passed; tagged `c6-accounting-close`.
