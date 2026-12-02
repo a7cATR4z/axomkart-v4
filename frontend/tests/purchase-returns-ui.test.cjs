@@ -13,6 +13,8 @@ const vm = require("node:vm");
 
 const read = (f) => fs.readFileSync(path.join(__dirname, "..", f), "utf8");
 const SCRIPT = read("supplier-ledger.js"), INDEX = read("index.html");
+const response = (body, status = 200, responseHeaders = {}) => ({ ok: status < 400, status,
+  headers: { get: (name) => responseHeaders[name] || responseHeaders[name.toLowerCase()] || null }, json: async () => body });
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 const settle = async () => { for (let i = 0; i < 12; i += 1) await tick(); };
 
@@ -64,7 +66,7 @@ function load({ returns = [], outstanding = [{ purchase_id: 1, supplier_id: 1, b
       }) };
   const document = { querySelector: (s) => (s === "#purchase-return-form" ? form : node(s)), querySelectorAll: () => [],
     addEventListener(type, fn) { handlers[type] = fn; } };
-  const json = (body, status = 200) => ({ ok: status < 400, status, json: async () => body });
+  const json = response;
   const window = {
     confirm: () => true, open: (...args) => opened.push(args), AxomKartMoney: { parse: (v) => Math.round(Number(v) * 100) },
     crypto: require("node:crypto").webcrypto,
@@ -238,4 +240,71 @@ test("purchase-return idempotency key survives an unclear response and page relo
   assert.equal(reloaded.posts()[0].headers["Idempotency-Key"], firstKey);
   assert.match(reloaded.notice(), /PR-1/);
   assert.equal(Object.keys(session).length, 0, "successful replay left a stale pending key behind");
+});
+
+test("a replay response says the return was already posted and no new return was made", async () => {
+  const ui = load({ post: () => response({ id: 1, return_no: "PR-1", total: 2360 }, 200, { "Idempotent-Replay": "true" }) });
+  await ui.openTab(); await ui.choosePurchase(1);
+  ui.settlement.value = "cash"; ui.qty(10, "1"); ui.reason.value = "Damaged";
+  await ui.submit();
+  assert.match(ui.notice(), /already posted as PR-1/i);
+  assert.match(ui.notice(), /no new return was made/i);
+  assert.doesNotMatch(ui.notice(), /^Purchase return PR-1 posted/i);
+});
+
+test("a 5xx keeps the key for the same request across a reload", async () => {
+  const session = {};
+  const first = load({ session, post: () => response({ detail: "temporary server error" }, 503) });
+  await first.openTab(); await first.choosePurchase(1);
+  first.settlement.value = "cash"; first.qty(10, "1"); first.reason.value = "Damaged";
+  await first.submit();
+  const firstKey = first.posts()[0].headers["Idempotency-Key"];
+
+  const reloaded = load({ session, post: () => response({ id: 1, return_no: "PR-1", total: 2360 }, 201) });
+  await reloaded.openTab(); await reloaded.choosePurchase(1);
+  reloaded.settlement.value = "cash"; reloaded.qty(10, "1"); reloaded.reason.value = "Damaged";
+  await reloaded.submit();
+  assert.equal(reloaded.posts()[0].headers["Idempotency-Key"], firstKey);
+});
+
+test("a definite 4xx clears its key so an unchanged retry gets a new one", async () => {
+  const session = {};
+  let count = 0;
+  const ui = load({ session, post: () => ++count === 1
+    ? response({ detail: "request conflict" }, 409)
+    : response({ id: 2, return_no: "PR-2", total: 2360 }, 201) });
+  await ui.openTab(); await ui.choosePurchase(1);
+  ui.settlement.value = "cash"; ui.qty(10, "1"); ui.reason.value = "Damaged";
+  await ui.submit();
+  const firstKey = ui.posts()[0].headers["Idempotency-Key"];
+  await ui.submit();
+  assert.notEqual(ui.posts()[1].headers["Idempotency-Key"], firstKey);
+});
+
+test("changing the payload after an uncertain outcome gets a fresh key", async () => {
+  const session = {};
+  let count = 0;
+  const ui = load({ session, post: () => ++count === 1
+    ? Promise.reject(new Error("connection lost after submit"))
+    : response({ id: 2, return_no: "PR-2", total: 2360 }, 201) });
+  await ui.openTab(); await ui.choosePurchase(1);
+  ui.settlement.value = "cash"; ui.qty(10, "1"); ui.reason.value = "Damaged";
+  await ui.submit();
+  const firstKey = ui.posts()[0].headers["Idempotency-Key"];
+  ui.reason.value = "Different damaged item";
+  await ui.submit();
+  assert.notEqual(ui.posts()[1].headers["Idempotency-Key"], firstKey);
+});
+
+test("README documents the required purchase-return idempotency header and replay response", () => {
+  const readme = read("../README.md");
+  const section = readme.split("## Purchase returns")[1].split("\n## ")[0];
+  assert.match(section, /POST \/api\/purchase-returns[^\n]*Idempotency-Key/i);
+  assert.match(section, /Idempotent-Replay/i);
+  assert.match(section, /unique `Idempotency-Key`/i);
+  assert.match(section, /exact retry/i);
+  assert.match(section, /Example[\s\S]*?Idempotency-Key/i);
+  assert.doesNotMatch(readme, /Purchase-return retries remain a documented idempotency limitation/i);
+  const handoff = read("../AxomKartV4_CURRENT_HANDOFF.md");
+  assert.doesNotMatch(handoff, /Purchase-return retries remain a documented idempotency limitation/i);
 });
