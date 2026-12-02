@@ -98,7 +98,7 @@ def _measure(html, width_px=CONTENT_PX):
 
 def _pdf_pages(html):
     import io
-    from pypdf import PdfReader
+    PdfReader = pytest.importorskip("pypdf").PdfReader      # skip, like _browser_page, when pypdf is not installed
 
     manager, browser = _browser_page()
     try:
