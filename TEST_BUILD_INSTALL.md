@@ -42,6 +42,18 @@ From the extracted folder, run:
 
 The suite includes the frozen-schema contract check. The frozen schema SHA-256 is recorded in `FROZEN_SCHEMA_SHA256.txt`.
 
+### Optional: run the A5 layout tests for real
+
+Twelve of the 13 tests in `backend\tests\test_a5_invoice_layout.py` (18 lines on one landscape sheet, the 25- and 40-group HSN cases, a very long HSN summary, 60-line pagination) need a PDF reader and a browser. Without them they are **skipped**, not passed, so a normal run says nothing about the A5 print layout. To run them, install both into the same virtual environment (`requirements.txt` does not change):
+
+```powershell
+& .\.venv\Scripts\python.exe -m pip install pypdf playwright
+& .\.venv\Scripts\python.exe -m playwright install chromium
+& .\.venv\Scripts\python.exe -m pytest -q backend\tests\test_a5_invoice_layout.py -rs
+```
+
+The Chromium download is about 150 MB. Expected result: **13 passed, none skipped** (checked on Windows, Python 3.13, on 2 Dec 2026). A new virtual environment needs the same two installs again.
+
 ## Scope limits
 
 - Receipts are operational copies, not GST tax invoices.
