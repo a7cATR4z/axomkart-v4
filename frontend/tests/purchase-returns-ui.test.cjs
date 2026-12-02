@@ -308,3 +308,7 @@ test("README documents the required purchase-return idempotency header and repla
   const handoff = read("../AxomKartV4_CURRENT_HANDOFF.md");
   assert.doesNotMatch(handoff, /Purchase-return retries remain a documented idempotency limitation/i);
 });
+
+test("index.html bumps the supplier-ledger cache token for replay messaging", () => {
+  assert.match(INDEX, /supplier-ledger\.js\?v=purchase-return-replay-20261203/);
+});
