@@ -34,6 +34,10 @@ The database and authentication key are created under the extracted test folder 
 
 The tagged code was verified from a fresh clone on Python 3.13.17: backend suite **1,001 passed, 1 skipped**; standalone Node tests **7 passed**; standalone frozen-schema guard **173 passed**. The frozen schema SHA-256 remains `35e06272409417af5c5edfbb6179da4d148874a937b8a7f0c6911b399d57b4c1`. The Expenses & P&L browser smoke test passed on disposable data. The tag target differs from the verified code commit only in the manifest documentation.
 
+### Latest master-reactivation candidate verification (2026-12-02)
+
+The untagged `master-reactivation` branch was checked on Windows from a clean clone at `b6c1d92` (code commit `c49fd26`), Python 3.13.17: full backend suite **1,391 passed, 1 skipped**; standalone Node tests **140 passed**. `pypdf`, Playwright and Chromium were installed in the test venv, so the A5 layout tests ran as part of the full backend suite. The Data setup browser check passed: **Show inactive** displayed the inactive product and its Reactivate action. The screenshot confirmed the checkbox and row were visible and readable. This verification includes the master-record reactivation change; it does not create a release tag.
+
 From the extracted folder, run:
 
 ```powershell
