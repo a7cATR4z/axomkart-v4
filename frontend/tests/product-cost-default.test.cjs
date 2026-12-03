@@ -17,3 +17,9 @@ test("new product purchase cost starts empty with zero shown as a placeholder", 
 test("leaving the new product purchase cost blank still saves zero", () => {
   assert.match(masters, /masterMoney\(o\.cost_price\|\|"0"\)/);
 });
+
+test("index.html changes the masters.js cache token for the updated reset behavior", () => {
+  const match = html.match(/<script src="\/masters\.js\?v=([^"]+)"/);
+  assert.ok(match, "masters.js script tag exists");
+  assert.equal(match[1], "product-cost-input-20261203");
+});
