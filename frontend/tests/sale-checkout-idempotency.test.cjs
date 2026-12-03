@@ -50,14 +50,15 @@ test("a 4xx response clears the pending key so a corrected request gets a new on
   assert.notEqual(attempts.begin(body, JSON.stringify(body), "input").key, first.key);
 });
 
-test("checkout helper loads before app.js with the same cache version", () => {
+test("checkout helper loads before app.js while the print menu can cache-bust app.js independently", () => {
   const html = fs.readFileSync(path.join(frontend, "index.html"), "utf8");
   const checkoutTag = html.match(/<script src="\/sale-checkout\.js\?v=([^"]+)" defer><\/script>/);
   const appTag = html.match(/<script src="\/app\.js\?v=([^"]+)" defer><\/script>/);
   assert.ok(checkoutTag, "sale-checkout.js script tag exists");
   assert.ok(appTag, "app.js script tag exists");
   assert.ok(html.indexOf(checkoutTag[0]) < html.indexOf(appTag[0]), "checkout helper precedes app.js");
-  assert.equal(checkoutTag[1], appTag[1], "both scripts use the same cache version");
+  assert.equal(checkoutTag[1], "a5-tax-invoice-20261129");
+  assert.equal(appTag[1], "a5-invoice-orientation-20261203");
 });
 
 test("tender total sums the selected cash, non-cash, and credit remainder", () => {

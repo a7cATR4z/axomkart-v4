@@ -81,6 +81,44 @@ footer{margin-top:2px;border-top:1px dashed #555;padding-top:2px;text-align:cent
 @media print{[data-banner],.toolbar{display:none}body{print-color-adjust:exact}}
 """.strip()
 
+PORTRAIT_CSS = """
+@page{size:A5 portrait;margin:6mm}
+body.portrait{font:7.5px/1.15 Arial,"Segoe UI","Noto Sans",sans-serif}
+body.portrait .paper{width:136mm}
+body.portrait .title{font-size:12px}
+body.portrait .top{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:3px 8px}
+body.portrait .copy{font-size:7px}
+body.portrait .paper>table:not(.hsn){table-layout:fixed;font-size:6.5px;line-height:1.05}
+body.portrait .paper>table:not(.hsn)>thead>tr:not(.meta)>th{white-space:normal;overflow-wrap:anywhere;padding:2px 1px;font-size:6px}
+body.portrait .paper>table:not(.hsn)>tbody>tr:not(.lastrow)>td{padding:1px}
+body.portrait .paper>table:not(.hsn)>thead>tr:not(.meta)>th:nth-child(1),
+body.portrait .paper>table:not(.hsn)>tbody>tr:not(.lastrow)>td:nth-child(1){width:4%}
+body.portrait .paper>table:not(.hsn)>thead>tr:not(.meta)>th:nth-child(2),
+body.portrait .paper>table:not(.hsn)>tbody>tr:not(.lastrow)>td:nth-child(2){width:24%}
+body.portrait .paper>table:not(.hsn)>thead>tr:not(.meta)>th:nth-child(3),
+body.portrait .paper>table:not(.hsn)>tbody>tr:not(.lastrow)>td:nth-child(3){width:8%}
+body.portrait .paper>table:not(.hsn)>thead>tr:not(.meta)>th:nth-child(4),
+body.portrait .paper>table:not(.hsn)>tbody>tr:not(.lastrow)>td:nth-child(4){width:8%}
+body.portrait .paper>table:not(.hsn)>thead>tr:not(.meta)>th:nth-child(5),
+body.portrait .paper>table:not(.hsn)>tbody>tr:not(.lastrow)>td:nth-child(5){width:6%}
+body.portrait .paper>table:not(.hsn)>thead>tr:not(.meta)>th:nth-child(6),
+body.portrait .paper>table:not(.hsn)>tbody>tr:not(.lastrow)>td:nth-child(6){width:10%}
+body.portrait .paper>table:not(.hsn)>thead>tr:not(.meta)>th:nth-child(7),
+body.portrait .paper>table:not(.hsn)>tbody>tr:not(.lastrow)>td:nth-child(7){width:7%}
+body.portrait .paper>table:not(.hsn)>thead>tr:not(.meta)>th:nth-child(8),
+body.portrait .paper>table:not(.hsn)>tbody>tr:not(.lastrow)>td:nth-child(8){width:10%}
+body.portrait .paper>table:not(.hsn)>thead>tr:not(.meta)>th:nth-child(9),
+body.portrait .paper>table:not(.hsn)>tbody>tr:not(.lastrow)>td:nth-child(9){width:8%}
+body.portrait .paper>table:not(.hsn)>thead>tr:not(.meta)>th:nth-child(10),
+body.portrait .paper>table:not(.hsn)>tbody>tr:not(.lastrow)>td:nth-child(10){width:8%}
+body.portrait .paper>table:not(.hsn)>thead>tr:not(.meta)>th:nth-child(11),
+body.portrait .paper>table:not(.hsn)>tbody>tr:not(.lastrow)>td:nth-child(11){width:7%}
+body.portrait .foot.side{grid-template-columns:minmax(0,1fr);grid-template-areas:"arith" "after" "hsn" "sign" "foot";gap:2px}
+body.portrait .hsn th,body.portrait .hsn td{font-size:7px;line-height:1.1;padding:1px 3px}
+body.portrait .closing{margin-top:2px}
+body.portrait .signatory{margin-top:2mm}
+""".strip()
+
 
 def _seller(data) -> str:
     shop = data["shop"]
@@ -155,10 +193,16 @@ def _arithmetic(data) -> str:
     return f'<div class="arith" data-block="arithmetic">{body}</div>'
 
 
-def _hsn_summary(data, closing: str = "") -> str:
+def _hsn_summary(data, closing: str = "", repeat_invoice_meta: bool = False) -> str:
     """HSN-wise summary. With `closing`, the declaration, signatory and footer become the table's last row and the
     last rows of the summary are kept with it, so the closing block never prints alone on a sheet."""
-    head = ("<thead><tr><th>HSN</th><th>Taxable value</th><th>CGST</th><th>SGST</th><th>Total tax</th></tr></thead>")
+    invoice_meta = ""
+    if repeat_invoice_meta:
+        when = f'{_e(data["date"])} {_e(data["time"])}'.strip()
+        invoice_meta = (f'<tr class="meta"><th colspan="5">HSN summary · Invoice no. '
+                        f'{_e(data["invoice_no"])} · {when}</th></tr>')
+    head = (f"<thead>{invoice_meta}<tr><th>HSN</th><th>Taxable value</th><th>CGST</th><th>SGST</th>"
+            "<th>Total tax</th></tr></thead>")
     groups = data["hsn_groups"]
     keep_from = len(groups) - 3 if closing else len(groups) + 1     # the last three groups and the total row
     rows = "".join(
@@ -231,7 +275,11 @@ def _last_row(data, inline_tail: bool) -> str:
     return f'<tr class="lastrow"><td colspan="{COLUMNS}">{block}</td></tr>'
 
 
-def render_invoice_a5(data: dict) -> str:
+def render_invoice_a5(data: dict, orientation: str = "landscape") -> str:
+    if orientation not in ("landscape", "portrait"):
+        raise ValueError("orientation must be landscape or portrait")
+    css = CSS if orientation == "landscape" else CSS + "\n" + PORTRAIT_CSS
+    body_class = "portrait" if orientation == "portrait" else "landscape"
     rate_note = "(incl. GST)" if data["tax_mode"] == "inclusive" else "(excl. GST)"
     when = f'{_e(data["date"])} {_e(data["time"])}'.strip()
     banners = ""
@@ -254,11 +302,11 @@ def render_invoice_a5(data: dict) -> str:
     count = len(data["lines"])
     body = "".join(_line_row(line, keep=n >= count - 3) for n, line in enumerate(data["lines"]))
     inline_tail = len(data["hsn_groups"]) <= HSN_INLINE_MAX
-    outside = "" if inline_tail else _hsn_summary(data, _closing(data))
+    outside = "" if inline_tail else _hsn_summary(data, _closing(data), repeat_invoice_meta=orientation == "portrait")
     return (
         '<!doctype html>\n<html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
-        f'<title>{_e(data["title"])} · {_e(data["invoice_no"])}</title><style>\n{CSS}\n</style></head><body>'
+        f'<title>{_e(data["title"])} · {_e(data["invoice_no"])}</title><style>\n{css}\n</style></head><body class="{body_class}">'
         '<div class="toolbar"><button type="button" onclick="window.print()">Print</button>'
         '<button type="button" onclick="window.close()">Close</button></div>'
         f'{banners}<main class="paper">'

@@ -75,12 +75,14 @@ def get_bill(bill_id: int, db=Depends(get_db)):
 
 
 @router.get("/{bill_id}/print", response_class=HTMLResponse)
-def print_bill(bill_id: int, format: Literal["80mm", "a5", "invoice_a5"] = "80mm",
+def print_bill(bill_id: int, format: Literal["80mm", "a5", "invoice_a5", "invoice_a5_portrait"] = "80mm",
                copy: Literal["original", "duplicate"] = "duplicate", db=Depends(get_db)):
     try:
         bill = billing.get_bill(db, bill_id)
-        if format == "invoice_a5":
-            return HTMLResponse(invoice_a5_render.render_invoice_a5(invoice_data.build_invoice(db, bill, copy)))
+        if format in ("invoice_a5", "invoice_a5_portrait"):
+            orientation = "portrait" if format == "invoice_a5_portrait" else "landscape"
+            return HTMLResponse(invoice_a5_render.render_invoice_a5(
+                invoice_data.build_invoice(db, bill, copy), orientation=orientation))
         return HTMLResponse(receipt_render.render_posted_bill(bill, format))
     except ServiceError as exc:
         if exc.status_code in (404, 409):
