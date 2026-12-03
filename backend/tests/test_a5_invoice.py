@@ -504,6 +504,12 @@ def test_no_return_banner_and_no_operational_copy_text_even_after_a_partial_retu
         assert text not in html
 
 
+# ---------- G3: the tax invoice never carries the receipt's disclaimer ----------
+def test_tax_invoice_does_not_say_not_a_tax_invoice(env):
+    html, _ = get_invoice(env, env["bills"]["plain"])
+    assert "NOT A TAX INVOICE" not in html.upper()
+
+
 # ---------- 24. no hard-coded identity ----------
 def test_no_hard_coded_shop_identity_in_output_or_source(env):
     html, _ = get_invoice(env, env["bills"]["plain"])

@@ -10,7 +10,8 @@ const read = (name) => fs.readFileSync(path.join(frontend, name), "utf8");
 const html = read("index.html");
 const app = read("app.js");
 const bills = read("bills.js");
-const NEW_TOKEN = "a5-tax-invoice-20261129";
+const NEW_TOKEN = "a5-tax-invoice-20261129";      // sale-checkout.js (unchanged by G3)
+const G3_TOKEN = "g3-tax-invoice-primary-20261203"; // app.js and bills.js (changed by G3)
 
 function panel() {
   const start = html.indexOf('id="print-last-sale"');
@@ -24,11 +25,11 @@ const buttonsIn = (fragment) =>
   [...fragment.matchAll(/<button\b([^>]*)>([^<]*)<\/button>/g)].map((m) => ({ attrs: m[1], label: m[2].trim() }));
 
 // ---------- 36. buttons ----------
-test("POS panel holds the 80 mm slip, the A5 receipt and the A5 tax invoice, in that order", () => {
+test("POS panel holds the A5 tax invoice first, then the 80 mm slip and the A5 receipt (G3 order)", () => {
   const found = buttonsIn(panel()).filter((b) => /data-print-format=/.test(b.attrs));
   assert.deepEqual(
     found.map((b) => [b.attrs.match(/data-print-format="([^"]+)"/)[1], b.label]),
-    [["80mm", "Print 80 mm slip"], ["a5", "Print A5 receipt"], ["invoice_a5", "Print A5 tax invoice"]],
+    [["invoice_a5", "Print A5 tax invoice"], ["80mm", "Print 80 mm slip"], ["a5", "Print A5 receipt"]],
   );
 });
 
@@ -74,16 +75,15 @@ test("bill history builds the copy parameter only for the invoice format", () =>
 });
 
 // ---------- 37. cache tokens ----------
-test("app.js and sale-checkout.js share one new token and bills.js has a new token", () => {
+test("sale-checkout.js keeps the A5 tax-invoice token; app.js and bills.js carry the G3 token", () => {
   const checkout = html.match(/<script src="\/sale-checkout\.js\?v=([^"]+)"/);
   const appTag = html.match(/<script src="\/app\.js\?v=([^"]+)"/);
   const billsTag = html.match(/<script src="\/bills\.js\?v=([^"]+)"/);
   assert.ok(checkout && appTag && billsTag);
   assert.equal(checkout[1], NEW_TOKEN);
-  assert.equal(appTag[1], NEW_TOKEN);
-  assert.equal(checkout[1], appTag[1]);
+  assert.equal(appTag[1], G3_TOKEN);
+  assert.equal(billsTag[1], G3_TOKEN);
   assert.notEqual(billsTag[1], "credit-note-print-20261120");
-  assert.equal(billsTag[1], NEW_TOKEN);
 });
 
 // ---------- 38. Company screen wording ----------

@@ -211,6 +211,23 @@ def test_saved_sale_renders_required_receipt_fields_without_writes(sale_client, 
     assert _snapshot(db_path) == before
 
 
+@pytest.mark.parametrize("print_format", ["80mm", "a5"])
+def test_sales_receipt_visibly_says_not_a_tax_invoice(sale_client, print_format):
+    """G3: both sales receipts carry a visible NOT A TAX INVOICE statement in the header block."""
+    client, _db_path, saved = sale_client
+    response = client.get(f"/api/bills/{saved['id']}/print?format={print_format}")
+    assert response.status_code == 200, response.text
+    html = response.text
+    header = html[html.index("<header>"):html.index("</header>")]
+    assert "NOT A TAX INVOICE" in header
+    assert header.index("SALES RECEIPT") < header.index("NOT A TAX INVOICE")
+    assert html.count("NOT A TAX INVOICE") == 1          # visible text only: not in title, style or script
+    visible_before_meta = html[html.index("<body"):html.index('<section class="meta">')]
+    assert "NOT A TAX INVOICE" in visible_before_meta
+    style = html[html.index("<style>"):html.index("</style>")]
+    assert "not-tax-invoice" in style and "display:none" not in style.split("not-tax-invoice")[1].split("}")[0]
+
+
 def test_print_endpoint_requires_login_and_rejects_other_formats(sale_client):
     client, db_path, saved = sale_client
     with client.anonymous():
