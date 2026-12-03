@@ -25,7 +25,7 @@ const buttonsIn = (fragment) =>
 
 function detailActions() {
   const detail = bills.slice(bills.indexOf("bill-detail-actions"));
-  return buttonsIn(detail.slice(0, detail.indexOf("</div>") + 6));
+  return buttonsIn(detail.slice(0, detail.indexOf("</div>") + 6)).filter((b) => /data-bill-print=/.test(b.attrs));
 }
 
 test("POS: the A5 tax invoice action comes before every receipt action after a sale", () => {
@@ -75,9 +75,10 @@ test("POS and bill history use the same tax-invoice-first order", () => {
   assert.deepEqual(pos.filter((f) => f !== "invoice_a5"), hist.filter((f) => f !== "invoice_a5"));
 });
 
-test("changed scripts carry a new cache token; unchanged sale-checkout.js keeps its token", () => {
-  const tag = (name) => html.match(new RegExp('<script src="/' + name.replace(".", "\\.") + '\\?v=([^"]+)"'))[1];
-  assert.equal(tag("app.js"), G3_TOKEN);
+test("changed files (bills.js, app.css) carry the new cache token; untouched scripts keep theirs", () => {
+  const tag = (name) => html.match(new RegExp('(?:src|href)="/' + name.replace(".", "\\.") + '\\?v=([^"]+)"'))[1];
   assert.equal(tag("bills.js"), G3_TOKEN);
+  assert.equal(tag("app.css"), G3_TOKEN);
+  assert.equal(tag("app.js"), "a5-tax-invoice-20261129");
   assert.equal(tag("sale-checkout.js"), "a5-tax-invoice-20261129");
 });

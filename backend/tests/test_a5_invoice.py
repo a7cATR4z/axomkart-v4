@@ -579,7 +579,8 @@ def _lf_sha256(path):
 
 def test_m6_renderers_are_byte_for_byte_unchanged():
     services = BACKEND / "app" / "services"
-    assert _lf_sha256(services / "receipt_render.py") == "e74c12ec70d765fd8c45a5ad9190869f9014258d838fe56b8a04c4842b6fcd97"
+    # receipt_render.py: pin deliberately updated by G3 (adds the NOT A TAX INVOICE line); was e74c12ec...fcd97.
+    assert _lf_sha256(services / "receipt_render.py") == "bab57187e728669127b0d7c04ce90e81d80bef715cd3e8321f891849970aa0d1"
     assert _lf_sha256(services / "return_note_render.py") == "dc324fb26982474eeef9d53a5ddaf35ba82266df8104f5f4966f7527ee64e108"
 
 

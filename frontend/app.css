@@ -55,3 +55,4 @@ html[data-theme="dark"] .day-close-preview>div{border-color:#34445b}html[data-th
 
 #gst-view>.day-close-layout,#gst-view>#gst-co-panel{margin-top:18px}
 #gst-wk-result .master-table th.amount,#gst-wk-result .master-table td.amount{text-align:right;white-space:nowrap}
+.print-last-sale button.print-primary{background:#168b68;color:#fff;font-weight:650}

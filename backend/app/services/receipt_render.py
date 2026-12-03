@@ -122,11 +122,11 @@ h1{{font-size:{'18px' if print_format == '80mm' else '24px'};margin:0 0 4px}} h2
 .payments{{border-top:1px dashed #555;margin-top:8px;padding-top:5px}} .payment-row{{display:grid;grid-template-columns:1fr auto;gap:3px;padding:4px 0}}
 .payment-row small{{grid-column:1/-1}} footer{{text-align:center;border-top:1px dashed #555;margin-top:12px;padding-top:8px;font-size:10px;line-height:1.4;break-inside:avoid;page-break-inside:avoid}}
 .return-banner{{padding:6px;border:1px solid #111;text-align:center;font-weight:bold;margin:8px 0}} .return-note{{font-size:10px;font-weight:bold;margin:3px 0}}
-.fine{{color:#444}}
+.fine{{color:#444}} .not-tax-invoice{{display:inline-block;margin:2px 0 6px;padding:3px 8px;border:2px solid #111;font-size:13px;font-weight:bold;letter-spacing:.5px}}
 @media print{{body{{print-color-adjust:exact}} .toolbar{{display:none}} .paper{{width:100%;margin:0}}}}
 </style></head><body class="{body_class}">
 <div class="toolbar"><button type="button" onclick="window.print()">Print</button><button type="button" onclick="window.close()">Close</button></div>
-<main class="paper"><header><h1>AxomKart</h1><h2>SALES RECEIPT</h2><div class="shop-details">Operational copy from the saved sale</div></header>
+<main class="paper"><header><h1>AxomKart</h1><h2>SALES RECEIPT</h2><div class="not-tax-invoice">NOT A TAX INVOICE</div><div class="shop-details">Operational copy from the saved sale</div></header>
 <section class="meta"><div><b>Bill no.</b><span>{_text(bill['invoice_no'])}</span></div><div><b>Date</b><span>{_text(bill['bill_at'])}</span></div>
 <div><b>Customer</b><span>{_text(customer)}</span></div><div><b>Cashier ID</b><span>{_text(bill['cashier_id'])}</span></div></section>
 {return_notice}<section class="items">{item_html}</section><section class="amounts">{totals}</section>

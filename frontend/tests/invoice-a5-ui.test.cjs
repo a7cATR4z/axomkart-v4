@@ -10,8 +10,8 @@ const read = (name) => fs.readFileSync(path.join(frontend, name), "utf8");
 const html = read("index.html");
 const app = read("app.js");
 const bills = read("bills.js");
-const NEW_TOKEN = "a5-tax-invoice-20261129";      // sale-checkout.js (unchanged by G3)
-const G3_TOKEN = "g3-tax-invoice-primary-20261203"; // app.js and bills.js (changed by G3)
+const NEW_TOKEN = "a5-tax-invoice-20261129";        // app.js and sale-checkout.js (unchanged by G3)
+const G3_TOKEN = "g3-tax-invoice-primary-20261203"; // bills.js (changed by G3)
 
 function panel() {
   const start = html.indexOf('id="print-last-sale"');
@@ -75,13 +75,14 @@ test("bill history builds the copy parameter only for the invoice format", () =>
 });
 
 // ---------- 37. cache tokens ----------
-test("sale-checkout.js keeps the A5 tax-invoice token; app.js and bills.js carry the G3 token", () => {
+test("app.js and sale-checkout.js share one token; bills.js carries the G3 token", () => {
   const checkout = html.match(/<script src="\/sale-checkout\.js\?v=([^"]+)"/);
   const appTag = html.match(/<script src="\/app\.js\?v=([^"]+)"/);
   const billsTag = html.match(/<script src="\/bills\.js\?v=([^"]+)"/);
   assert.ok(checkout && appTag && billsTag);
   assert.equal(checkout[1], NEW_TOKEN);
-  assert.equal(appTag[1], G3_TOKEN);
+  assert.equal(appTag[1], NEW_TOKEN);
+  assert.equal(checkout[1], appTag[1]);
   assert.equal(billsTag[1], G3_TOKEN);
   assert.notEqual(billsTag[1], "credit-note-print-20261120");
 });
