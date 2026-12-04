@@ -4,8 +4,8 @@ All figures come from invoice_data (saved values). No shop identity is written h
 passed in and escaped by one function. The page is A5 landscape with 8 mm margins (content 194 mm wide): seller, buyer
 and invoice details across the top, a full-width item table with a repeating column header, and one closing block on
 the last sheet. Up to HSN_INLINE_MAX HSN groups the closing block is a single row of three side-by-side parts (HSN
-summary | words, payment and signatory | totals); longer summaries print as their own table. Either way the last
-three item rows travel with the closing block, so it never prints alone on a sheet.
+summary | words, payment and signatory | totals); longer summaries print as their own table with the totals and
+closing block, so the item rows and final tax summary each stay with the relevant closing details.
 """
 from html import escape
 
@@ -54,6 +54,8 @@ td[data-col="sl"],td[data-col="hsn"],td[data-col="unit"],td[data-col="h_hsn"]{wh
 thead{display:table-header-group}
 tr{break-inside:avoid;page-break-inside:avoid}
 tr.keep{break-after:avoid;page-break-after:avoid}
+tr.item-page-break{break-after:page;page-break-after:always}
+.hsn tr.hsn-page-break{break-after:page;page-break-after:always}
 .meta th{text-align:left;border:0;padding:0 0 1px;font-weight:normal}
 .lastrow>td{border:0;padding:1px 0 0}
 .foot{display:grid;gap:3px 10px;align-items:start}
@@ -85,18 +87,20 @@ PORTRAIT_CSS = """
 @page{size:A5 portrait;margin:6mm}
 body.portrait{font:7.5px/1.15 Arial,"Segoe UI","Noto Sans",sans-serif}
 body.portrait .paper{width:136mm}
+body.portrait .paper{min-height:198mm;display:flex;flex-direction:column}
+body.portrait .paper>table:not(.hsn){flex:1}
 body.portrait .title{font-size:12px}
 body.portrait .top{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:3px 8px}
 body.portrait .copy{font-size:7px}
 body.portrait .paper>table:not(.hsn){table-layout:fixed;font-size:6.5px;line-height:1.05}
 body.portrait .paper>table:not(.hsn)>thead>tr:not(.meta)>th{white-space:normal;overflow-wrap:anywhere;padding:2px 1px;font-size:6px}
-body.portrait .paper>table:not(.hsn)>tbody>tr:not(.lastrow)>td{padding:1px}
+body.portrait .paper>table:not(.hsn)>tbody>tr:not(.lastrow)>td{padding:4px 1px}
 body.portrait .foot.side{grid-template-columns:minmax(0,1fr);grid-template-areas:"arith" "after" "hsn" "sign" "foot";gap:2px}
 body.portrait .paper>table:not(.hsn) td[data-col="cgst"],body.portrait .paper>table:not(.hsn) td[data-col="sgst"]{white-space:normal}
 body.portrait .nb{white-space:nowrap}
 body.portrait .foot.side .after{grid-area:after}
 body.portrait .foot.side .arith{width:50%;justify-self:end}
-body.portrait .hsn th,body.portrait .hsn td{font-size:7px;line-height:1.1;padding:1px 3px}
+body.portrait .hsn th,body.portrait .hsn td{font-size:7px;line-height:1.1;padding:2.5px 3px}
 body.portrait .closing{margin-top:2px}
 body.portrait .signatory{margin-top:2mm}
 """.strip()
@@ -107,6 +111,70 @@ PORTRAIT_COL_PCT = (3.5, 22.5, 7, 6.5, 5.5, 9, 8, 10, 9, 9, 10)     # sums to 10
 
 def _portrait_colgroup() -> str:
     return "<colgroup>" + "".join(f'<col style="width:{w}%">' for w in PORTRAIT_COL_PCT) + "</colgroup>"
+
+
+def _item_table_css(orientation: str, count: int, lines: list[dict]) -> str:
+    """Use available room for larger type, with fixed readable sizes for long bills."""
+    if orientation == "portrait":
+        if count <= 8:
+            size, heading, leading = 8.5, 7.5, 1.12
+        elif count <= 15:
+            size, heading, leading = 7.5, 6.5, 1.08
+        elif count < 30:
+            size, heading, leading = 7, 6, 1.05
+        else:
+            size, heading, leading = 8, 7, 1.1
+        has_wide_content = any(
+            len(str(line.get("product") or "")) > 80
+            or any(len(str(line.get(key) or "")) >= 9
+                   for key in ("unit_price", "discount", "taxable", "line_total"))
+            for line in lines
+        )
+        if has_wide_content:
+            size, heading, leading = 6.5, 6, 1.05
+        return (f"body.portrait .paper>table:not(.hsn){{font-size:{size}px;line-height:{leading}}}\n"
+                f"body.portrait .paper>table:not(.hsn)>thead>tr:not(.meta)>th{{font-size:{heading}px}}")
+    size = 10 if count <= 8 else 9
+    return f"body:not(.portrait) .paper>table:not(.hsn){{font-size:{size}px}}"
+
+
+def _item_page_breaks(count: int, limit: int) -> set[int]:
+    """Balance item rows across the minimum number of sheets allowed by the per-format cap."""
+    pages = (count + limit - 1) // limit
+    if pages <= 1:
+        return set()
+    rows, remainder = divmod(count, pages)
+    breaks = set()
+    boundary = 0
+    for page in range(pages - 1):
+        boundary += rows + (1 if page < remainder else 0)
+        breaks.add(boundary)
+    return breaks
+
+
+def _item_page_row_heights(count: int, limit: int, orientation: str, inline_tail: bool) -> list[int]:
+    """Expand multi-page item rows to use more of each A5 sheet without reducing type size."""
+    # Keep just-over-one-sheet bills on the original packing rules; their closing block needs the room.
+    if orientation != "portrait" or count <= limit or count < 30:
+        return []
+    portrait = orientation == "portrait"
+    page_area = 748 if portrait else 499
+    first_header = 128 if portrait else 88
+    repeat_header = 28 if portrait else 20
+    closing = (170 if portrait else 110) if inline_tail else 0
+    max_row_height = 36
+    ends = sorted(_item_page_breaks(count, limit)) + [count]
+    heights = []
+    first = 0
+    for page_index, end in enumerate(ends):
+        rows = end - first
+        reserved = (first_header if page_index == 0 else repeat_header) + repeat_header
+        if page_index == len(ends) - 1:
+            reserved += closing
+        row_height = max(16, min(max_row_height, (page_area - reserved) // rows))
+        heights.extend([row_height] * rows)
+        first = end
+    return heights
 
 
 def _seller(data) -> str:
@@ -151,13 +219,17 @@ def _buyer(data) -> str:
     return f'<div class="buyer" data-block="buyer">{"".join(rows)}</div>'
 
 
-def _line_row(line, keep: bool = False, portrait: bool = False) -> str:
+def _line_row(line, keep: bool = False, portrait: bool = False, page_break: bool = False,
+              row_height: int | None = None) -> str:
     rate = half_rate_text(line["gst_rate_bp"])
     # Portrait: rate and amount are two no-break pieces, so a narrow cell wraps between them, never inside a number.
     cgst = f'<span class="nb">{rate}</span> <span class="nb">{plain_money(line["cgst"])}</span>' if portrait else f'{rate} {plain_money(line["cgst"])}'
     sgst = f'<span class="nb">{rate}</span> <span class="nb">{plain_money(line["sgst"])}</span>' if portrait else f'{rate} {plain_money(line["sgst"])}'
+    classes = " ".join(name for name, enabled in (("keep", keep), ("item-page-break", page_break)) if enabled)
+    class_attr = f' class="{classes}"' if classes else ""
+    height_attr = f' data-row-height="{row_height}" style="height:{row_height}px"' if row_height else ""
     return (
-        f'<tr data-line="{int(line["line_no"])}"{" class=keep" if keep else ""}>'
+        f'<tr data-line="{int(line["line_no"])}"{class_attr}{height_attr}>'
         f'<td class="c" data-col="sl">{int(line["line_no"])}</td>'
         f'<td data-col="desc">{_e(line["product"])}</td>'
         f'<td data-col="hsn">{_e(clean_hsn(line.get("hsn")))}</td>'
@@ -185,7 +257,8 @@ def _arithmetic(data) -> str:
     return f'<div class="arith" data-block="arithmetic">{body}</div>'
 
 
-def _hsn_summary(data, closing: str = "", repeat_invoice_meta: bool = False) -> str:
+def _hsn_summary(data, closing: str = "", repeat_invoice_meta: bool = False,
+                 page_breaks: set[int] | None = None) -> str:
     """HSN-wise summary. With `closing`, the declaration, signatory and footer become the table's last row and the
     last rows of the summary are kept with it, so the closing block never prints alone on a sheet."""
     invoice_meta = ""
@@ -196,9 +269,10 @@ def _hsn_summary(data, closing: str = "", repeat_invoice_meta: bool = False) -> 
     head = (f"<thead>{invoice_meta}<tr><th>HSN</th><th>Taxable value</th><th>CGST</th><th>SGST</th>"
             "<th>Total tax</th></tr></thead>")
     groups = data["hsn_groups"]
+    page_breaks = page_breaks or set()
     keep_from = len(groups) - 3 if closing else len(groups) + 1     # the last three groups and the total row
     rows = "".join(
-        f'<tr data-hsn-row{" class=keep" if n >= keep_from else ""}><td data-col="h_hsn">{_e(g["hsn"])}</td>'
+        f'<tr data-hsn-row{" class=\"" + " ".join(c for c, enabled in (("keep", n >= keep_from), ("hsn-page-break", n + 1 in page_breaks)) if enabled) + "\"" if n >= keep_from or n + 1 in page_breaks else ""}><td data-col="h_hsn">{_e(g["hsn"])}</td>'
         f'<td class="n" data-col="h_taxable">{plain_money(g["taxable"])}</td>'
         f'<td class="n" data-col="h_cgst">{half_rate_text(g["rate_bp"])} {plain_money(g["cgst"])}</td>'
         f'<td class="n" data-col="h_sgst">{half_rate_text(g["rate_bp"])} {plain_money(g["sgst"])}</td>'
@@ -272,6 +346,7 @@ def render_invoice_a5(data: dict, orientation: str = "landscape") -> str:
         raise ValueError("orientation must be landscape or portrait")
     css = CSS if orientation == "landscape" else CSS + "\n" + PORTRAIT_CSS
     body_tag = '<body class="portrait">' if orientation == "portrait" else "<body>"
+    portrait = orientation == "portrait"
     rate_note = "(incl. GST)" if data["tax_mode"] == "inclusive" else "(excl. GST)"
     when = f'{_e(data["date"])} {_e(data["time"])}'.strip()
     banners = ""
@@ -292,14 +367,27 @@ def render_invoice_a5(data: dict, orientation: str = "landscape") -> str:
         '<th>CGST</th><th>SGST</th><th>Total</th></tr>'
     )
     count = len(data["lines"])
-    body = "".join(_line_row(line, keep=n >= count - 3, portrait=orientation == "portrait") for n, line in enumerate(data["lines"]))
+    item_limit = 20 if portrait else 15
+    page_breaks = _item_page_breaks(count, item_limit)
     inline_tail = len(data["hsn_groups"]) <= HSN_INLINE_MAX
-    portrait = orientation == "portrait"
+    row_heights = _item_page_row_heights(count, item_limit, orientation, inline_tail)
+    body = "".join(
+        _line_row(line, keep=n >= count - 3, portrait=portrait,
+                  page_break=n + 1 in page_breaks,
+                  row_height=row_heights[n] if row_heights else None)
+        for n, line in enumerate(data["lines"])
+    )
+    css += "\n" + _item_table_css(orientation, count, data["lines"])
+    if not inline_tail:
+        css += "\n.paper>table.hsn{break-before:page;page-break-before:always}"
     closing = _closing(data)
-    if portrait and not inline_tail:       # totals, words and closing travel with the end of the HSN summary
+    if not inline_tail:                    # totals, words and closing travel with the HSN summary
         closing = f'<div class="foot stack">{_arithmetic(data)}{_summary_lines(data)}</div>' + closing
-    outside = "" if inline_tail else _hsn_summary(data, closing, repeat_invoice_meta=portrait)
-    last_row = "" if portrait and not inline_tail else _last_row(data, inline_tail)
+    summary_breaks = _item_page_breaks(len(data["hsn_groups"]), 20) if orientation == "landscape" else set()
+    outside = "" if inline_tail else _hsn_summary(
+        data, closing, repeat_invoice_meta=portrait, page_breaks=summary_breaks
+    )
+    last_row = "" if not inline_tail else _last_row(data, inline_tail)
     colgroup = _portrait_colgroup() if portrait else ""
     return (
         '<!doctype html>\n<html lang="en"><head><meta charset="utf-8">'

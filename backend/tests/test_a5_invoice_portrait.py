@@ -112,9 +112,11 @@ def _geometry(html):
                 return {left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width}; };
             const q = (s) => document.querySelector(s);
             const heads = [...q('.paper>table').querySelectorAll(':scope>thead>tr:not(.meta)>th')];
+            const item = q('.paper>table:not(.hsn) tbody tr[data-line] td[data-col=desc]');
             return {paper: box(q('.paper')), arith: box(q('[data-block=arithmetic]')), after: box(q('.after')),
                     hsn: box(q('table.hsn')), footer: box(q('[data-block=footer]')),
-                    cols: heads.map((h) => h.getBoundingClientRect().width)};
+                    cols: heads.map((h) => h.getBoundingClientRect().width),
+                    itemFontPx: item ? parseFloat(getComputedStyle(item).fontSize) : 0};
         }""")
     finally:
         browser.close()
@@ -129,7 +131,7 @@ def test_portrait_pdf_pages_are_real_a5_portrait_and_landscape_stays_a5_landscap
     assert all(abs(w - 595.3) < 2 and abs(h - 419.5) < 2 for w, h in land), land
 
 
-def test_landscape_output_is_unchanged_by_the_portrait_work(env):
+def test_landscape_output_does_not_receive_portrait_only_markup(env):
     html = _print(env, env["bills"]["plain"], "invoice_a5")
     assert "body.portrait" not in html
     assert "<body>" in html and "<colgroup" not in html and 'class="rt"' not in html
@@ -177,10 +179,71 @@ def test_portrait_multi_page_invoices_carry_every_row_and_close_once_on_the_last
 def test_portrait_totals_follow_the_hsn_summary_when_it_prints_as_its_own_table(env):
     bill = _make_bill(env, 40)
     pages, _, _ = _pdf(_print(env, bill))
+    item_counts = [len(re.findall(r"Item \d{3}", page)) for page in pages]
+    hsn_counts = [len(list(HSN_ROW.finditer(page))) for page in pages]
+
+    assert item_counts == [20, 20, 0], item_counts
+    assert hsn_counts == [0, 0, 40], hsn_counts
+    assert len(pages) == 3
     last = pages[-1]
     last_hsn = list(HSN_ROW.finditer(last))[-1]
     assert last.index("Net total") > last_hsn.end() - 1
     assert last.index("Authorised Signatory") > last.index("Net total")
+
+
+def test_large_landscape_hsn_summary_starts_on_its_own_final_sheet(env):
+    bill = _make_bill(env, 40)
+    pages, sizes, _ = _pdf(_print(env, bill, "invoice_a5"))
+    item_counts = [len(re.findall(r"Item \d{3}", page)) for page in pages]
+    hsn_counts = [len(list(HSN_ROW.finditer(page))) for page in pages]
+
+    assert item_counts == [14, 13, 13, 0, 0], item_counts
+    assert hsn_counts == [0, 0, 0, 20, 20], hsn_counts
+    assert all(abs(w - A5_PORTRAIT_PT[1]) < 2 and abs(h - A5_PORTRAIT_PT[0]) < 2 for w, h in sizes)
+    assert "Net total" in pages[-1] and "Authorised Signatory" in pages[-1]
+
+
+def test_item_table_uses_larger_type_for_short_bills_in_both_orientations(env):
+    short = _make_bill(env, 5, groups=3)
+    typical = _make_bill(env, 15, groups=10)
+    portrait_short = _geometry(_print(env, short))
+    portrait_typical = _geometry(_print(env, typical))
+    landscape_short = _geometry(_print(env, short, "invoice_a5"))
+    landscape_typical = _geometry(_print(env, typical, "invoice_a5"))
+
+    assert portrait_short["itemFontPx"] > portrait_typical["itemFontPx"]
+    assert landscape_short["itemFontPx"] > landscape_typical["itemFontPx"]
+
+
+@pytest.mark.parametrize("n_lines,expected", [(20, [20]), (21, [11, 10]), (40, [20, 20])])
+def test_portrait_limits_and_balances_item_rows_per_sheet(env, n_lines, expected):
+    bill = _make_bill(env, n_lines, groups=3)
+    pages, sizes, _ = _pdf(_print(env, bill))
+    counts = [len(re.findall(r"Item \d{3}", page)) for page in pages]
+
+    assert counts == expected, counts
+    assert all(abs(w - A5_PORTRAIT_PT[0]) < 2 and abs(h - A5_PORTRAIT_PT[1]) < 2 for w, h in sizes)
+    _check_pages(pages, sizes, bill, n_lines, 3)
+
+
+def test_40_line_portrait_invoice_expands_rows_to_use_both_sheets(env):
+    bill = _make_bill(env, 40, groups=3)
+    html = _print(env, bill)
+    row_heights = [int(value) for value in re.findall(r'data-row-height="(\d+)"', html)]
+
+    assert row_heights == [29] * 20 + [26] * 20
+
+
+@pytest.mark.parametrize("n_lines,expected", [(15, [15]), (16, [8, 8]), (40, [14, 13, 13])])
+def test_landscape_limits_item_rows_to_fifteen_per_sheet(env, n_lines, expected):
+    bill = _make_bill(env, n_lines, groups=3)
+    pages, sizes, _ = _pdf(_print(env, bill, "invoice_a5"))
+    counts = [len(re.findall(r"Item \d{3}", page)) for page in pages]
+
+    assert counts == expected, counts
+    assert all(abs(w - 595.3) < 2 and abs(h - 419.5) < 2 for w, h in sizes)
+    assert all(bill["invoice_no"] in page and "Description" in page for page in pages)
+    assert "Authorised Signatory" in pages[-1]
 
 
 def test_portrait_large_amounts_and_long_descriptions_do_not_clip_or_split_numbers(env, monkeypatch):

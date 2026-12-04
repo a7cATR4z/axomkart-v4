@@ -229,12 +229,9 @@ def test_a_bill_just_over_one_sheet_keeps_its_last_item_rows_with_the_closing_bl
     assert result["bad"] == [], result["bad"]
 
 
-@pytest.mark.parametrize("count", [15, 18])
-def test_a_bill_of_up_to_eighteen_lines_with_ten_hsn_groups_prints_on_one_landscape_sheet(env, count):
-    """Owner's samples: a 15-line mixed-grocery bill with 10 HSN groups printed its totals and HSN summary alone on a
-    second sheet, and an 18-line one still spilled its last three rows. Seller, buyer and invoice details run across
-    the top, the item table is full width, and the HSN summary, words, payment, signatory and totals sit side by side
-    in one closing row, the footer under the signatory column: one sheet, nothing dropped."""
+@pytest.mark.parametrize("count,expected_pages", [(15, 1), (18, 2)])
+def test_landscape_item_row_limit_and_closing_for_ten_hsn_groups(env, count, expected_pages):
+    """The landscape format allows at most 15 item rows per sheet and keeps its close with the final rows."""
     client = env["client"]
     ids = list(env["ids"].values())
     for key, value in (("shop_tagline", "Your daily needs partner"), ("shop_phone", "0000000000"),
@@ -250,13 +247,13 @@ def test_a_bill_of_up_to_eighteen_lines_with_ten_hsn_groups_prints_on_one_landsc
     html, doc = get_invoice(env, bill)
     assert len(doc.cells("desc")) == count and len(doc.cells("h_hsn")) == 10
     pages = _pdf_pages(html)
-    assert len(pages) == 1, f"printed on {len(pages)} sheets"
-    page = pages[0]
-    assert len(SUMMARY_ROW.findall(page)) == 10
-    assert "Total tax" in page and "Authorised Signatory" in page and "Thank you for shopping" in page
-    assert page.count("Authorised Signatory") == 1
-    assert _squash(doc.row("words")[0]["text"]) in _squash(page)
-    assert _squash(_money(bill["net_total"])) in _squash(page), "the net total prints with the rupee symbol"
+    assert len(pages) == expected_pages, f"printed on {len(pages)} sheets"
+    assert len(SUMMARY_ROW.findall(pages[-1])) == 10
+    assert "Total tax" in pages[-1] and "Authorised Signatory" in pages[-1]
+    assert "Thank you for shopping" in pages[-1]
+    assert sum(page.count("Authorised Signatory") for page in pages) == 1
+    assert _squash(doc.row("words")[0]["text"]) in _squash(pages[-1])
+    assert _squash(_money(bill["net_total"])) in _squash(pages[-1]), "the net total prints with the rupee symbol"
     result = _measure(html)
     assert result["bad"] == [], result["bad"]
 
