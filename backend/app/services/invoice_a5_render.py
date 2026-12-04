@@ -91,33 +91,22 @@ body.portrait .copy{font-size:7px}
 body.portrait .paper>table:not(.hsn){table-layout:fixed;font-size:6.5px;line-height:1.05}
 body.portrait .paper>table:not(.hsn)>thead>tr:not(.meta)>th{white-space:normal;overflow-wrap:anywhere;padding:2px 1px;font-size:6px}
 body.portrait .paper>table:not(.hsn)>tbody>tr:not(.lastrow)>td{padding:1px}
-body.portrait .paper>table:not(.hsn)>thead>tr:not(.meta)>th:nth-child(1),
-body.portrait .paper>table:not(.hsn)>tbody>tr:not(.lastrow)>td:nth-child(1){width:4%}
-body.portrait .paper>table:not(.hsn)>thead>tr:not(.meta)>th:nth-child(2),
-body.portrait .paper>table:not(.hsn)>tbody>tr:not(.lastrow)>td:nth-child(2){width:24%}
-body.portrait .paper>table:not(.hsn)>thead>tr:not(.meta)>th:nth-child(3),
-body.portrait .paper>table:not(.hsn)>tbody>tr:not(.lastrow)>td:nth-child(3){width:8%}
-body.portrait .paper>table:not(.hsn)>thead>tr:not(.meta)>th:nth-child(4),
-body.portrait .paper>table:not(.hsn)>tbody>tr:not(.lastrow)>td:nth-child(4){width:8%}
-body.portrait .paper>table:not(.hsn)>thead>tr:not(.meta)>th:nth-child(5),
-body.portrait .paper>table:not(.hsn)>tbody>tr:not(.lastrow)>td:nth-child(5){width:6%}
-body.portrait .paper>table:not(.hsn)>thead>tr:not(.meta)>th:nth-child(6),
-body.portrait .paper>table:not(.hsn)>tbody>tr:not(.lastrow)>td:nth-child(6){width:10%}
-body.portrait .paper>table:not(.hsn)>thead>tr:not(.meta)>th:nth-child(7),
-body.portrait .paper>table:not(.hsn)>tbody>tr:not(.lastrow)>td:nth-child(7){width:7%}
-body.portrait .paper>table:not(.hsn)>thead>tr:not(.meta)>th:nth-child(8),
-body.portrait .paper>table:not(.hsn)>tbody>tr:not(.lastrow)>td:nth-child(8){width:10%}
-body.portrait .paper>table:not(.hsn)>thead>tr:not(.meta)>th:nth-child(9),
-body.portrait .paper>table:not(.hsn)>tbody>tr:not(.lastrow)>td:nth-child(9){width:8%}
-body.portrait .paper>table:not(.hsn)>thead>tr:not(.meta)>th:nth-child(10),
-body.portrait .paper>table:not(.hsn)>tbody>tr:not(.lastrow)>td:nth-child(10){width:8%}
-body.portrait .paper>table:not(.hsn)>thead>tr:not(.meta)>th:nth-child(11),
-body.portrait .paper>table:not(.hsn)>tbody>tr:not(.lastrow)>td:nth-child(11){width:7%}
 body.portrait .foot.side{grid-template-columns:minmax(0,1fr);grid-template-areas:"arith" "after" "hsn" "sign" "foot";gap:2px}
+body.portrait .paper>table:not(.hsn) td[data-col="cgst"],body.portrait .paper>table:not(.hsn) td[data-col="sgst"]{white-space:normal}
+body.portrait .nb{white-space:nowrap}
+body.portrait .foot.side .after{grid-area:after}
+body.portrait .foot.side .arith{width:50%;justify-self:end}
 body.portrait .hsn th,body.portrait .hsn td{font-size:7px;line-height:1.1;padding:1px 3px}
 body.portrait .closing{margin-top:2px}
 body.portrait .signatory{margin-top:2mm}
 """.strip()
+
+
+PORTRAIT_COL_PCT = (3.5, 22.5, 7, 6.5, 5.5, 9, 8, 10, 9, 9, 10)     # sums to 100; set on <col> because the first header row is colspan
+
+
+def _portrait_colgroup() -> str:
+    return "<colgroup>" + "".join(f'<col style="width:{w}%">' for w in PORTRAIT_COL_PCT) + "</colgroup>"
 
 
 def _seller(data) -> str:
@@ -162,8 +151,11 @@ def _buyer(data) -> str:
     return f'<div class="buyer" data-block="buyer">{"".join(rows)}</div>'
 
 
-def _line_row(line, keep: bool = False) -> str:
+def _line_row(line, keep: bool = False, portrait: bool = False) -> str:
     rate = half_rate_text(line["gst_rate_bp"])
+    # Portrait: rate and amount are two no-break pieces, so a narrow cell wraps between them, never inside a number.
+    cgst = f'<span class="nb">{rate}</span> <span class="nb">{plain_money(line["cgst"])}</span>' if portrait else f'{rate} {plain_money(line["cgst"])}'
+    sgst = f'<span class="nb">{rate}</span> <span class="nb">{plain_money(line["sgst"])}</span>' if portrait else f'{rate} {plain_money(line["sgst"])}'
     return (
         f'<tr data-line="{int(line["line_no"])}"{" class=keep" if keep else ""}>'
         f'<td class="c" data-col="sl">{int(line["line_no"])}</td>'
@@ -174,8 +166,8 @@ def _line_row(line, keep: bool = False) -> str:
         f'<td class="n" data-col="rate">{plain_money(line["unit_price"])}</td>'
         f'<td class="n" data-col="discount">{plain_money(line["discount"])}</td>'
         f'<td class="n" data-col="taxable">{plain_money(line["taxable"])}</td>'
-        f'<td class="n" data-col="cgst">{rate} {plain_money(line["cgst"])}</td>'
-        f'<td class="n" data-col="sgst">{rate} {plain_money(line["sgst"])}</td>'
+        f'<td class="n" data-col="cgst">{cgst}</td>'
+        f'<td class="n" data-col="sgst">{sgst}</td>'
         f'<td class="n" data-col="total">{plain_money(line["line_total"])}</td></tr>'
     )
 
@@ -279,7 +271,7 @@ def render_invoice_a5(data: dict, orientation: str = "landscape") -> str:
     if orientation not in ("landscape", "portrait"):
         raise ValueError("orientation must be landscape or portrait")
     css = CSS if orientation == "landscape" else CSS + "\n" + PORTRAIT_CSS
-    body_class = "portrait" if orientation == "portrait" else "landscape"
+    body_tag = '<body class="portrait">' if orientation == "portrait" else "<body>"
     rate_note = "(incl. GST)" if data["tax_mode"] == "inclusive" else "(excl. GST)"
     when = f'{_e(data["date"])} {_e(data["time"])}'.strip()
     banners = ""
@@ -300,13 +292,19 @@ def render_invoice_a5(data: dict, orientation: str = "landscape") -> str:
         '<th>CGST</th><th>SGST</th><th>Total</th></tr>'
     )
     count = len(data["lines"])
-    body = "".join(_line_row(line, keep=n >= count - 3) for n, line in enumerate(data["lines"]))
+    body = "".join(_line_row(line, keep=n >= count - 3, portrait=orientation == "portrait") for n, line in enumerate(data["lines"]))
     inline_tail = len(data["hsn_groups"]) <= HSN_INLINE_MAX
-    outside = "" if inline_tail else _hsn_summary(data, _closing(data), repeat_invoice_meta=orientation == "portrait")
+    portrait = orientation == "portrait"
+    closing = _closing(data)
+    if portrait and not inline_tail:       # totals, words and closing travel with the end of the HSN summary
+        closing = f'<div class="foot stack">{_arithmetic(data)}{_summary_lines(data)}</div>' + closing
+    outside = "" if inline_tail else _hsn_summary(data, closing, repeat_invoice_meta=portrait)
+    last_row = "" if portrait and not inline_tail else _last_row(data, inline_tail)
+    colgroup = _portrait_colgroup() if portrait else ""
     return (
         '<!doctype html>\n<html lang="en"><head><meta charset="utf-8">'
         '<meta name="viewport" content="width=device-width,initial-scale=1">'
-        f'<title>{_e(data["title"])} · {_e(data["invoice_no"])}</title><style>\n{css}\n</style></head><body class="{body_class}">'
+        f'<title>{_e(data["title"])} · {_e(data["invoice_no"])}</title><style>\n{css}\n</style></head>{body_tag}'
         '<div class="toolbar"><button type="button" onclick="window.print()">Print</button>'
         '<button type="button" onclick="window.close()">Close</button></div>'
         f'{banners}<main class="paper">'
@@ -314,6 +312,6 @@ def render_invoice_a5(data: dict, orientation: str = "landscape") -> str:
         f'<div class="copy" data-block="copy">{_e(data["copy_label"])}</div>'
         '<div class="accent"></div>'
         f'<section class="top">{_seller(data)}{_buyer(data)}{_details(data)}</section><div class="rule"></div>'
-        f'<table><thead>{head}</thead><tbody>{body}{_last_row(data, inline_tail)}</tbody></table>{outside}'
+        f'<table>{colgroup}<thead>{head}</thead><tbody>{body}{last_row}</tbody></table>{outside}'
         '</main></body></html>'
     )
