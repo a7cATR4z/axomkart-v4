@@ -592,6 +592,49 @@ def test_wrong_approver_pin_refuses_without_storing_key_then_same_key_can_succee
     assert q(db, "SELECT COUNT(*) FROM idempotency_keys WHERE idempotency_key=?", (key,))[0][0] == 1
 
 
+@pytest.mark.parametrize("kind", ["return", "void"])
+@pytest.mark.parametrize("pin_case", ["missing", "wrong", "someone_else"])
+def test_returns_and_voids_reject_missing_wrong_and_wrong_person_approver_pins(env, kind, pin_case):
+    client, db = env
+    bill = tea_bill(client)
+    key = f"m6-{kind}-pin-case-{pin_case}"
+    from authkit import pin_for
+    approver_pin = {"missing": None, "wrong": "incorrect", "someone_else": pin_for(1)}[pin_case]
+    body = {"refund_mode": "cash", "approved_by": 4, "approver_pin": approver_pin, "reason": "PIN test"}
+    path = f"/api/bills/{bill['id']}/void"
+    if kind == "return":
+        path = "/api/returns"
+        body.update({"bill_id": bill["id"], "lines": [{"bill_line_id": bill["lines"][0]["id"], "qty_milli": 1000}]})
+    with client.raw():
+        response = client.post(path, headers={"Idempotency-Key": key, "X-AxomKart-Request": "1",
+            "Cookie": f"axomkart_session={client.token_for(2)}"}, json=body)
+    assert response.status_code == 403, response.text
+    assert q(db, "SELECT COUNT(*) FROM idempotency_keys WHERE idempotency_key=?", (key,))[0][0] == 0
+    assert q(db, "SELECT COUNT(*) FROM sales_returns")[0][0] == 0
+    assert q(db, "SELECT COUNT(*) FROM bill_voids")[0][0] == 0
+    assert '"fails": 1' in q(db, "SELECT value FROM settings WHERE key='auth:lock:4'")[0][0]
+
+
+@pytest.mark.parametrize("kind", ["return", "void"])
+def test_returns_and_voids_lock_out_on_the_fifth_wrong_approver_pin(env, kind):
+    client, db = env
+    bill = tea_bill(client)
+    key = f"m6-{kind}-pin-lockout"
+    body = {"refund_mode": "cash", "approved_by": 4, "approver_pin": "incorrect", "reason": "PIN lockout test"}
+    path = f"/api/bills/{bill['id']}/void"
+    if kind == "return":
+        path = "/api/returns"
+        body.update({"bill_id": bill["id"], "lines": [{"bill_line_id": bill["lines"][0]["id"], "qty_milli": 1000}]})
+    statuses = []
+    with client.raw():
+        headers = {"Idempotency-Key": key, "X-AxomKart-Request": "1", "Cookie": f"axomkart_session={client.token_for(2)}"}
+        statuses = [client.post(path, headers=headers, json=body).status_code for _ in range(5)]
+    assert statuses == [403, 403, 403, 403, 429]
+    assert q(db, "SELECT COUNT(*) FROM idempotency_keys WHERE idempotency_key=?", (key,))[0][0] == 0
+    assert q(db, "SELECT COUNT(*) FROM sales_returns")[0][0] == 0
+    assert q(db, "SELECT COUNT(*) FROM bill_voids")[0][0] == 0
+
+
 def test_committed_void_replays_and_key_is_bound_to_bill_id(env):
     client, db = env
     first_bill = tea_bill(client)

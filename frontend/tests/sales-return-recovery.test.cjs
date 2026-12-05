@@ -85,6 +85,32 @@ test("unclear sales return survives reload, exposes a per-action recovery button
   assert.ok(signature);
 });
 
+test("unclear bill void retries the exact void URL with the same key and reports replay clearly", async () => {
+  const session = { [keyStorage]: JSON.stringify({
+    pending: { key: "void-retry-key", path: "/api/bills/1/void", kind: "void", bill_id: 1, actor_id: 2,
+      body: { refund_mode: "cash", reason: "Customer changed mind", approved_by: 2 } },
+  }) };
+  const posts = [];
+  const api = async (url, options = {}) => {
+    if (options.method === "POST") {
+      posts.push({ url, options });
+      return { return: { return_no: "VD-1001-1" }, _idempotentReplay: true };
+    }
+    if (url === "/api/bills/1") return bill;
+    if (url === "/api/returns?bill_id=1" || url === "/api/bills?limit=100") return [];
+    return [];
+  };
+  const ui = load(session, api);
+  await ui.click("[data-bill-open]", { billOpen: "1" });
+  await ui.click("[data-retry-return-void]", { retryReturnVoid: "0" });
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].url, "/api/bills/1/void");
+  assert.equal(posts[0].options.headers["Idempotency-Key"], "void-retry-key");
+  assert.equal(JSON.parse(posts[0].options.body).approver_pin, undefined);
+  assert.match(ui.notices.at(-1), /already posted as VD-1001-1; no new void was made/);
+  assert.equal(Object.hasOwn(session, keyStorage), false);
+});
+
 test("one bill detail lists every pending action and prevents retry as another signed-in user", async () => {
   const session = { [keyStorage]: JSON.stringify({
     a: { key: "k-a", path: "/api/returns", kind: "return", bill_id: 1, actor_id: 2, body: { bill_id: 1 } },
