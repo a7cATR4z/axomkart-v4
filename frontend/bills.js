@@ -27,11 +27,16 @@
   function keyForReturnVoid(path, body, kind, billId) {
     const signature = returnVoidSignature(path, body);
     const prior = pendingKeysFromStorage()[signature];
-    let key = pendingReturnVoidKeys.get(signature) || (typeof prior === "string" ? prior : prior && prior.key);
+    const actorId = Number(window.axomUser && window.axomUser.id) || null;
+    const memory = pendingReturnVoidKeys.get(signature);
+    const saved = memory || (prior && typeof prior === "object" ? prior : (typeof prior === "string" ? { key: prior, actor_id: actorId } : null));
+    if (saved && saved.actor_id && saved.actor_id !== actorId) { const error = new Error("This saved action belongs to a different signed-in user. Sign in as that user to retry it."); error.status = 403; throw error; }
+    let key = saved && saved.key;
     if (!key) key = window.crypto && window.crypto.randomUUID ? window.crypto.randomUUID() : Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
-    pendingReturnVoidKeys.set(signature, key);
+    const entry = { key, path: path.replace(/^POST\s+/, ""), kind, bill_id: billId, actor_id: actorId };
+    pendingReturnVoidKeys.set(signature, entry);
     const savedBody = {}; Object.keys(body).forEach((name) => { if (name !== "approver_pin") savedBody[name] = body[name]; });
-    const stored = pendingKeysFromStorage(); stored[signature] = { key, path, kind, bill_id: billId, body: savedBody };
+    const stored = pendingKeysFromStorage(); stored[signature] = { ...entry, body: savedBody, pin_needed: Boolean(prior && prior.pin_needed) };
     try { window.sessionStorage.setItem(RETURN_VOID_KEY_STORAGE, JSON.stringify(stored)); } catch (_) { /* in-memory retries remain available */ }
     return { signature, key };
   }
@@ -95,7 +100,16 @@
     const lines = b.lines.map((x) => '<tr><td>' + esc(x.product) + '<div class="mini">' + esc(x.hsn || "") + '</div></td><td>' + qtext(x.qty_milli) + ' ' + esc(x.unit || "") + '</td><td>' + moneyText(x.line_total) + '</td><td>' + qtext(x.returned_qty_milli) + '</td><td>' + qtext(x.returnable_qty_milli) + '</td></tr>').join("");
     const methods = b.payments.map((p) => '<div><span>' + esc(p.mode) + '</span><b>' + moneyText(p.amount) + '</b></div>').join("");
     H.pendingActions = pendingActionsForBill(b.id);
-    const pendingHtml = H.pendingActions.length ? '<div class="notice"><b>Unconfirmed action saved in this tab.</b> Check the return history and bill status below. If it is absent, retry the exact saved request here.<button type="button" class="secondary" data-retry-return-void="0">Retry saved action</button></div>' : "";
+    const pendingHtml = H.pendingActions.map(([signature, entry], index) => {
+      const label = entry.kind === "void" ? "Void" : "Sales return";
+      const isCurrentActor = Number(entry.actor_id) === Number(window.axomUser && window.axomUser.id);
+      const approverDiffers = Number(entry.body && entry.body.approved_by) > 0 && Number(entry.body.approved_by) !== Number(entry.actor_id);
+      const retry = isCurrentActor
+        ? '<button type="button" class="secondary" data-retry-return-void="' + index + '">Retry saved ' + label.toLowerCase() + '</button>' +
+          (entry.pin_needed && approverDiffers ? '<label class="field">Approver PIN<input type="password" inputmode="numeric" autocomplete="off" data-retry-pin="' + index + '"></label>' : "")
+        : '<small>Sign in as the user who started this action to retry it.</small>';
+      return '<div class="notice"><b>Unconfirmed ' + label.toLowerCase() + ' saved in this tab.</b> Check the return history and bill status first. ' + retry + '</div>';
+    }).join("");
     $("#bill-detail").hidden = false;
     $("#bill-detail").innerHTML = '<div class="panel-head"><div><h2>Bill ' + esc(b.invoice_no) + (isVoided ? ' <span class="badge bad">Voided</span>' : "") + '</h2><p>' + esc(fmtDate(b.bill_at)) + ' · ' + esc(who(b.customer_id)) + '</p></div><button type="button" class="link" data-bill-close>Close</button></div>' +
       pendingHtml +
@@ -208,22 +222,26 @@
   async function retryPendingAction(index) {
     const pair = H.pendingActions[Number(index)]; if (!pair || H.busy) return;
     const [signature, pending] = pair, body = { ...pending.body };
-    const approverId = Number(body.approved_by) || null;
-    if (approverId && window.axomUser && approverId !== Number(window.axomUser.id)) {
-      const pin = window.prompt("Enter the approving manager's PIN to retry this saved action.");
-      if (!pin) return;
-      body.approver_pin = pin;
-    }
+    if (Number(pending.actor_id) !== Number(window.axomUser && window.axomUser.id)) { notice("Sign in as the user who started this saved action to retry it."); return; }
+    const pinInput = document.querySelector('[data-retry-pin="' + Number(index) + '"]');
+    if (pinInput && pinInput.value) body.approver_pin = String(pinInput.value);
     H.busy = true;
     try {
       const result = await api(pending.path, { method: "POST", headers: { "Idempotency-Key": pending.key }, body: JSON.stringify(body) });
       clearReturnVoidKey(signature);
       notice(result._idempotentReplay
-        ? "This " + pending.kind + " was already posted as " + (pending.kind === "return" ? result.return_no : result.return.return_no) + "; no new posting was made."
+        ? (pending.kind === "return"
+          ? "This return was already posted as " + result.return_no + "; no new return was made."
+          : "This void was already posted as " + result.return.return_no + "; no new void was made.")
         : (pending.kind === "return" ? "Return " + result.return_no + " recorded." : "Bill voided · reversal " + result.return.return_no), true);
       await loadBills(); await openBill(pending.bill_id);
     } catch (e) {
       if (shouldClearRequestKey(e.status)) clearReturnVoidKey(signature);
+      else if (e.status === 403 && Number(pending.body.approved_by) !== Number(pending.actor_id)) {
+        const stored = pendingKeysFromStorage(); stored[signature] = { ...pending, body: pending.body, pin_needed: true };
+        try { window.sessionStorage.setItem(RETURN_VOID_KEY_STORAGE, JSON.stringify(stored)); } catch (_) { /* key remains available in memory */ }
+        H.pendingActions = pendingActionsForBill(pending.bill_id); renderDetail();
+      }
       if (!e.status || e.status >= 500) notice("The saved action's outcome is still unclear. Check bill history before another action.");
       else notice("Saved action not posted: " + e.message);
     } finally { H.busy = false; }

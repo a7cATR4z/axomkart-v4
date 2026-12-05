@@ -459,6 +459,32 @@ def test_concurrent_returns_use_current_rounding_remainder(env, monkeypatch):
     assert q(db, "SELECT SUM(qty_milli) FROM sales_return_lines") == [(2000,)]
 
 
+def test_concurrent_same_key_posts_one_return_and_replays_the_other(env):
+    client, db = env
+    bill = tea_bill(client)
+    from app.db.engine import build_engine
+    from app.services.db import Db
+    import app.services.sales_returns as returns_service
+    from authkit import pin_for
+
+    engine = build_engine(f"sqlite:///{db.as_posix()}")
+    body = {"bill_id": bill["id"], "cashier_id": 2, "approved_by": 4, "approver_pin": pin_for(4), "refund_mode": "cash",
+            "lines": [{"bill_line_id": bill["lines"][0]["id"], "qty_milli": 1000}]}
+
+    def post_return(_):
+        with engine.connect() as conn:
+            return returns_service.create_return(Db(conn), body, "m6-concurrent-same-key")
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(post_return, range(2)))
+    finally:
+        engine.dispose()
+    assert sorted(replayed for _document, replayed in results) == [False, True]
+    assert q(db, "SELECT COUNT(*) FROM sales_returns")[0][0] == 1
+    assert q(db, "SELECT COUNT(*) FROM idempotency_keys WHERE idempotency_key='m6-concurrent-same-key'")[0][0] == 1
+
+
 def test_return_requires_an_idempotency_key_and_writes_nothing(env):
     client, db = env
     bill = tea_bill(client)
@@ -485,12 +511,56 @@ def test_committed_return_replays_after_approver_is_deactivated(env):
     con.commit()
     con.close()
 
-    replay = ret(client, bill, {1: 1000}, idempotency_key=key)
+    body = {"bill_id": bill["id"], "refund_mode": "cash", "approved_by": 4,
+            "lines": [{"bill_line_id": bill["lines"][0]["id"], "qty_milli": 1000}]}
+    with client.raw():
+        replay = client.post("/api/returns", headers={"Idempotency-Key": key, "X-AxomKart-Request": "1",
+                                "Cookie": f"axomkart_session={client.token_for(2)}"}, json=body)
     assert replay.status_code == 200, replay.text
     assert replay.headers.get("Idempotent-Replay") == "true"
     assert replay.json() == first.json()
     assert q(db, "SELECT COUNT(*) FROM sales_returns")[0][0] == 1
     assert q(db, "SELECT COUNT(*) FROM idempotency_keys WHERE idempotency_key=?", (key,))[0][0] == 1
+    assert "approver_pin" not in "".join(str(row) for row in q(db, "SELECT details FROM audit_log"))
+
+
+def test_return_key_is_bound_to_the_authenticated_actor(env):
+    client, db = env
+    bill = tea_bill(client)
+    key = "m6-return-actor-binding"
+    first = ret(client, bill, {1: 1000}, idempotency_key=key, approved_by=2)
+    assert first.status_code == 201, first.text
+    with client.acting_as(1):
+        replay_as_other_user = ret(client, bill, {1: 1000}, idempotency_key=key, approved_by=2)
+    assert replay_as_other_user.status_code == 409
+    assert q(db, "SELECT COUNT(*) FROM sales_returns")[0][0] == 1
+
+
+def test_missing_bill_is_reported_before_approver_pin_is_checked(env):
+    client, db = env
+    bill = tea_bill(client)
+    missing_id = bill["id"] + 1000
+    body = {"bill_id": missing_id, "refund_mode": "cash", "approved_by": 4, "approver_pin": "wrong-pin",
+            "lines": [{"bill_line_id": bill["lines"][0]["id"], "qty_milli": 1000}]}
+    with client.raw():
+        response = client.post("/api/returns", headers={"Idempotency-Key": "m6-missing-before-pin",
+            "X-AxomKart-Request": "1", "Cookie": f"axomkart_session={client.token_for(2)}"}, json=body)
+    assert response.status_code == 404, response.text
+    assert q(db, "SELECT COUNT(*) FROM settings WHERE key='auth:lock:4'")[0][0] == 0
+    assert q(db, "SELECT COUNT(*) FROM idempotency_keys WHERE idempotency_key='m6-missing-before-pin'")[0][0] == 0
+
+
+def test_missing_void_bill_is_reported_before_approver_pin_is_checked(env):
+    client, db = env
+    bill = tea_bill(client)
+    missing_id = bill["id"] + 1000
+    with client.raw():
+        response = client.post(f"/api/bills/{missing_id}/void", headers={"Idempotency-Key": "m6-void-missing-before-pin",
+            "X-AxomKart-Request": "1", "Cookie": f"axomkart_session={client.token_for(2)}"},
+            json={"refund_mode": "cash", "approved_by": 4, "approver_pin": "wrong-pin", "reason": "test"})
+    assert response.status_code == 404, response.text
+    assert q(db, "SELECT COUNT(*) FROM settings WHERE key='auth:lock:4'")[0][0] == 0
+    assert q(db, "SELECT COUNT(*) FROM idempotency_keys WHERE idempotency_key='m6-void-missing-before-pin'")[0][0] == 0
 
 
 def test_return_key_rejects_changed_request_without_a_second_post(env):
@@ -502,6 +572,24 @@ def test_return_key_rejects_changed_request_without_a_second_post(env):
     changed = ret(client, bill, {1: 1000}, idempotency_key=key, reason="Changed intent")
     assert changed.status_code == 409
     assert q(db, "SELECT COUNT(*) FROM sales_returns")[0][0] == 1
+
+
+def test_wrong_approver_pin_refuses_without_storing_key_then_same_key_can_succeed(env):
+    client, db = env
+    bill = tea_bill(client)
+    key = "m6-return-wrong-pin-then-retry"
+    body = {"bill_id": bill["id"], "refund_mode": "cash", "approved_by": 4, "approver_pin": "wrong-pin",
+            "reason": None, "lines": [{"bill_line_id": bill["lines"][0]["id"], "qty_milli": 1000}]}
+    with client.raw():
+        refused = client.post("/api/returns", headers={"Idempotency-Key": key, "X-AxomKart-Request": "1",
+            "Cookie": f"axomkart_session={client.token_for(2)}"}, json=body)
+    assert refused.status_code == 403
+    assert q(db, "SELECT COUNT(*) FROM idempotency_keys WHERE idempotency_key=?", (key,))[0][0] == 0
+    assert q(db, "SELECT COUNT(*) FROM sales_returns")[0][0] == 0
+    assert '"fails": 1' in q(db, "SELECT value FROM settings WHERE key='auth:lock:4'")[0][0]
+    success = ret(client, bill, {1: 1000}, idempotency_key=key, approved_by=4)
+    assert success.status_code == 201, success.text
+    assert q(db, "SELECT COUNT(*) FROM idempotency_keys WHERE idempotency_key=?", (key,))[0][0] == 1
 
 
 def test_committed_void_replays_and_key_is_bound_to_bill_id(env):

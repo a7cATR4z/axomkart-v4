@@ -1,0 +1,153 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const test = require("node:test");
+const vm = require("node:vm");
+
+const script = fs.readFileSync(path.join(__dirname, "..", "bills.js"), "utf8");
+const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
+async function settle() { for (let i = 0; i < 20; i += 1) await tick(); }
+
+function load(session, api, actor = { id: 2, role: "cashier", name: "Cashier" }) {
+  const listeners = {}, nodes = new Map(), notices = [];
+  const qtyInput = { value: "1", dataset: { max: "1000", lineId: "11" } };
+  const saveButton = { disabled: true };
+  const returnForm = { id: "bill-return-submit", querySelectorAll: () => [qtyInput],
+    querySelector: () => saveButton };
+  const node = (selector) => {
+    if (!nodes.has(selector)) nodes.set(selector, { id: selector.slice(1), value: "", textContent: "", innerHTML: "", hidden: false,
+      className: "", dataset: {}, disabled: false, classList: { toggle() {}, add() {}, remove() {} },
+      scrollIntoView() {}, querySelector: () => saveButton, querySelectorAll: () => [] });
+    return nodes.get(selector);
+  };
+  const document = { querySelector: (selector) => selector === "#bill-return-submit" ? returnForm : node(selector),
+    querySelectorAll: () => [], addEventListener: (type, fn) => { listeners[type] = fn; } };
+  const window = { axomUser: actor, crypto: { randomUUID: () => "sales-return-key-1" }, sessionStorage: {
+    getItem: (key) => Object.hasOwn(session, key) ? session[key] : null,
+    setItem: (key, value) => { session[key] = String(value); }, removeItem: (key) => { delete session[key]; },
+  }, confirm: () => true, open() {} };
+  class FormDataMock { get(name) { return ({ refund_mode: "cash", reason: "Customer return", approved_by: "2", approver_pin: "" })[name] || ""; } }
+  const context = { window, document, S: { receiptCustomers: [], users: [] }, api, notice: (message) => notices.push(message),
+    esc: (value) => String(value || ""), money: (value) => String(value), qtext: (value) => String(value),
+    parseQty: (value) => Math.round(Number(value) * 1000), FormData: FormDataMock,
+    Intl, Date, Math, String, Number, Object, Array, Map, Promise, URLSearchParams, Error, setTimeout, console };
+  vm.runInNewContext(script, context);
+  const target = (selector, dataset = {}) => ({ closest: (wanted) => wanted === selector ? { dataset } : null });
+  return { nodes, notices, async click(selector, dataset = {}) { listeners.click({ target: target(selector, dataset) }); await settle(); },
+    async preview() { listeners.click({ target: target("[data-return-preview]") }); await settle(); },
+    async submit() { listeners.submit({ target: returnForm, preventDefault() {} }); await settle(); } };
+}
+
+const bill = { id: 1, invoice_no: "1001", status: "posted", voided: false, customer_id: null, net_total: 10000, credit_due: 0,
+  lines: [{ id: 11, product: "Rice", hsn: "1006", qty_milli: 1000, returned_qty_milli: 0, returnable_qty_milli: 1000, line_total: 10000, unit: "kg", igst: 0 }], payments: [] };
+const keyStorage = "axomkart.sales-return-void.pending-keys.v1";
+
+test("unclear sales return survives reload, exposes a per-action recovery button, and clears after replay", async () => {
+  const session = {}, postedRequests = [];
+  let loseFirstResponse = true;
+  const api = async (url, options = {}) => {
+    if (url === "/api/bills/1") return bill;
+    if (url === "/api/returns?bill_id=1") return [];
+    if (url === "/api/bills?limit=100") return [];
+    if (url === "/api/returns/preview") return { refund_amount: 10000, taxable: 9524, cgst: 238, sgst: 238 };
+    if (url === "/api/returns" && options.method === "POST") {
+      postedRequests.push(options);
+      if (loseFirstResponse) { loseFirstResponse = false; throw new Error("connection lost"); }
+      return { return_no: "SR-1", refund_amount: 10000, _idempotentReplay: true };
+    }
+    return [];
+  };
+  const first = load(session, api);
+  await first.click("[data-bill-open]", { billOpen: "1" });
+  await first.click("[data-return-open]");
+  await first.preview();
+  await first.submit();
+  assert.match(first.notices.at(-1), /Could not confirm/);
+  const saved = JSON.parse(session[keyStorage]);
+  const [signature, entry] = Object.entries(saved)[0];
+  assert.equal(entry.actor_id, 2);
+  assert.equal(entry.kind, "return");
+  assert.equal("approver_pin" in entry.body, false);
+  assert.equal(postedRequests[0].headers["Idempotency-Key"], "sales-return-key-1");
+
+  const afterReload = load(session, api);
+  await afterReload.click("[data-bill-open]", { billOpen: "1" });
+  const detail = afterReload.nodes.get("#bill-detail").innerHTML;
+  assert.match(detail, /Unconfirmed sales return/);
+  assert.match(detail, /data-retry-return-void="0"/);
+  assert.match(detail, /Retry saved sales return/);
+  await afterReload.click("[data-retry-return-void]", { retryReturnVoid: "0" });
+  assert.equal(postedRequests.length, 2, afterReload.notices.join(" | "));
+  assert.equal(postedRequests[1].headers["Idempotency-Key"], "sales-return-key-1");
+  assert.equal(JSON.parse(postedRequests[1].body).approver_pin, undefined);
+  assert.match(afterReload.notices.at(-1), /already posted as SR-1; no new return was made/);
+  assert.equal(Object.hasOwn(session, keyStorage), false);
+  assert.ok(signature);
+});
+
+test("one bill detail lists every pending action and prevents retry as another signed-in user", async () => {
+  const session = { [keyStorage]: JSON.stringify({
+    a: { key: "k-a", path: "/api/returns", kind: "return", bill_id: 1, actor_id: 2, body: { bill_id: 1 } },
+    b: { key: "k-b", path: "/api/bills/1/void", kind: "void", bill_id: 1, actor_id: 2, body: { reason: "test" } },
+  }) };
+  let posts = 0;
+  const api = async (url, options = {}) => {
+    if (options.method === "POST") { posts += 1; return {}; }
+    if (url === "/api/bills/1") return bill;
+    if (url === "/api/returns?bill_id=1" || url === "/api/bills?limit=100") return [];
+    return [];
+  };
+  const ui = load(session, api, { id: 3, role: "manager", name: "Other" });
+  await ui.click("[data-bill-open]", { billOpen: "1" });
+  const detail = ui.nodes.get("#bill-detail").innerHTML;
+  assert.match(detail, /Unconfirmed sales return/);
+  assert.match(detail, /Unconfirmed void/);
+  assert.match(detail, /Sign in as the user who started this action/);
+  assert.equal((detail.match(/data-retry-return-void=/g) || []).length, 0);
+  assert.equal(posts, 0);
+});
+
+test("every same-user pending action gets its own retry control", async () => {
+  const session = { [keyStorage]: JSON.stringify({
+    a: { key: "k-a", path: "/api/returns", kind: "return", bill_id: 1, actor_id: 2, body: { bill_id: 1 } },
+    b: { key: "k-b", path: "/api/bills/1/void", kind: "void", bill_id: 1, actor_id: 2, body: { reason: "test" } },
+  }) };
+  const api = async (url) => url === "/api/bills/1" ? bill : [];
+  const ui = load(session, api);
+  await ui.click("[data-bill-open]", { billOpen: "1" });
+  const detail = ui.nodes.get("#bill-detail").innerHTML;
+  assert.match(detail, /data-retry-return-void="0"/);
+  assert.match(detail, /data-retry-return-void="1"/);
+  assert.match(detail, /Retry saved sales return/);
+  assert.match(detail, /Retry saved void/);
+});
+
+test("approver PIN is requested only after an uncommitted retry is refused and uses a password field", async () => {
+  const session = { [keyStorage]: JSON.stringify({
+    pending: { key: "pin-retry-key", path: "/api/returns", kind: "return", bill_id: 1, actor_id: 2,
+      body: { bill_id: 1, approved_by: 4, refund_mode: "cash", reason: "return", lines: [{ bill_line_id: 11, qty_milli: 1000 }] } },
+  }) };
+  const posts = [];
+  const api = async (url, options = {}) => {
+    if (options.method === "POST") {
+      const body = JSON.parse(options.body); posts.push(body);
+      if (!body.approver_pin) { const error = new Error("Approver PIN required"); error.status = 403; throw error; }
+      return { return_no: "SR-2", refund_amount: 10000 };
+    }
+    if (url === "/api/bills/1") return bill;
+    if (url === "/api/returns?bill_id=1" || url === "/api/bills?limit=100") return [];
+    return [];
+  };
+  const ui = load(session, api);
+  await ui.click("[data-bill-open]", { billOpen: "1" });
+  await ui.click("[data-retry-return-void]", { retryReturnVoid: "0" });
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].approver_pin, undefined);
+  assert.match(ui.nodes.get("#bill-detail").innerHTML, /type="password"[^>]*data-retry-pin="0"/);
+  assert.equal(JSON.parse(session[keyStorage]).pending.body.approver_pin, undefined);
+  ui.nodes.get('[data-retry-pin="0"]').value = "123456";
+  await ui.click("[data-retry-return-void]", { retryReturnVoid: "0" });
+  assert.equal(posts[1].approver_pin, "123456");
+  assert.equal(Object.hasOwn(session, keyStorage), false);
+  assert.equal(ui.notices.at(-1), "Return SR-2 recorded.");
+});

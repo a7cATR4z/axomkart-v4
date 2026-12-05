@@ -215,10 +215,10 @@ def create_return(db, body: dict, idempotency_key: str | None) -> tuple[dict, bo
         prior = support.replay(db, key, CREATE_RETURN_ENDPOINT, digest)
         if prior is not None:
             return prior, True
+        bill = _get_bill(db, body["bill_id"])
         _check_staff(db, body.get("approved_by"))
         refusal = _verify_approver(db, body["cashier_id"], body.get("approved_by"), body.get("approver_pin"))
         if refusal is None:
-            bill = _get_bill(db, body["bill_id"])
             _check_refund_mode(bill, body["refund_mode"])
             computed = _compute(db, bill, body["lines"])
             return_no = next_document_no(db, "sales_return", "SR-")
@@ -246,10 +246,10 @@ def void_bill(db, bill_id: int, body: dict, idempotency_key: str | None) -> tupl
         prior = support.replay(db, key, VOID_ENDPOINT, digest)
         if prior is not None:
             return prior, True
+        bill = _get_bill(db, bill_id)
         _check_staff(db, body.get("approved_by"))
         refusal = _verify_approver(db, body["voided_by"], body.get("approved_by"), body.get("approver_pin"))
         if refusal is None:
-            bill = _get_bill(db, bill_id)
             reason = (body.get("reason") or "").strip()
             if not reason:
                 raise ServiceError(422, "A void needs a reason")
