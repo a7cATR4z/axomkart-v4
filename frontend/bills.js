@@ -50,6 +50,12 @@
     } catch (_) { /* the key expires with the tab if storage is unavailable */ }
   }
 
+  function updateReturnVoidKey(signature, patch) {
+    const stored = pendingKeysFromStorage(); if (!stored[signature]) return;
+    stored[signature] = { ...stored[signature], ...patch };
+    try { window.sessionStorage.setItem(RETURN_VOID_KEY_STORAGE, JSON.stringify(stored)); } catch (_) { /* key remains available in memory */ }
+  }
+
   function pendingActionsForBill(billId) {
     return Object.entries(pendingKeysFromStorage()).filter(([, entry]) => entry && typeof entry === "object" && Number(entry.bill_id) === Number(billId));
   }
@@ -108,7 +114,10 @@
         ? '<button type="button" class="secondary" data-retry-return-void="' + index + '">Retry saved ' + label.toLowerCase() + '</button>' +
           (entry.pin_needed && approverDiffers ? '<label class="field">Approver PIN<input type="password" inputmode="numeric" autocomplete="off" data-retry-pin="' + index + '"></label>' : "")
         : '<small>Sign in as the user who started this action to retry it.</small>';
-      return '<div class="notice"><b>Unconfirmed ' + label.toLowerCase() + ' saved in this tab.</b> Check the return history and bill status first. ' + retry + '</div>';
+      const heading = entry.refused
+        ? '<b>' + label + ' refused and not posted.</b> The approval was refused, so nothing was recorded. Correct it and retry. '
+        : '<b>Unconfirmed ' + label.toLowerCase() + ' saved in this tab.</b> Check the return history and bill status first. ';
+      return '<div class="notice">' + heading + retry + '</div>';
     }).join("");
     $("#bill-detail").hidden = false;
     $("#bill-detail").innerHTML = '<div class="panel-head"><div><h2>Bill ' + esc(b.invoice_no) + (isVoided ? ' <span class="badge bad">Voided</span>' : "") + '</h2><p>' + esc(fmtDate(b.bill_at)) + ' · ' + esc(who(b.customer_id)) + '</p></div><button type="button" class="link" data-bill-close>Close</button></div>' +
@@ -183,6 +192,9 @@
       if (!e.status || e.status >= 500) {
         await loadBills(); await openBill(billId);
         notice("Could not confirm whether the return was posted. Check the bill's return history. The exact request is saved above if it needs retrying.");
+      } else if (pending && e.status === 403) {
+        updateReturnVoidKey(pending.signature, { refused: true, pin_needed: true });
+        notice("Return refused and not posted: " + e.message + ". Correct the approver PIN, preview again and confirm.");
       } else notice("Return not recorded: " + e.message);
     }
     finally { H.busy = false; }
@@ -214,6 +226,9 @@
       if (!e.status || e.status >= 500) {
         await loadBills(); await openBill(billId);
         notice("Could not confirm whether the bill was voided. Check the bill's status. The exact request is saved above if it needs retrying.");
+      } else if (pending && e.status === 403) {
+        updateReturnVoidKey(pending.signature, { refused: true, pin_needed: true });
+        notice("Void refused and not posted: " + e.message + ". Correct the approver PIN and submit again.");
       } else notice("Bill not voided: " + e.message);
     }
     finally { H.busy = false; }
@@ -242,8 +257,11 @@
         try { window.sessionStorage.setItem(RETURN_VOID_KEY_STORAGE, JSON.stringify(stored)); } catch (_) { /* key remains available in memory */ }
         H.pendingActions = pendingActionsForBill(pending.bill_id); renderDetail();
       }
-      if (!e.status || e.status >= 500) notice("The saved action's outcome is still unclear. Check bill history before another action.");
-      else notice("Saved action not posted: " + e.message);
+      if (!e.status || e.status >= 500) {
+        updateReturnVoidKey(signature, { refused: false });
+        await loadBills(); await openBill(pending.bill_id);
+        notice("The saved action's outcome is still unclear. The bill was reloaded; check its current state before another action. The saved request is kept for a safe retry.");
+      } else notice("Saved action not posted: " + e.message);
     } finally { H.busy = false; }
   }
 

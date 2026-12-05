@@ -8,8 +8,9 @@ const script = fs.readFileSync(path.join(__dirname, "..", "bills.js"), "utf8");
 const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
 async function settle() { for (let i = 0; i < 20; i += 1) await tick(); }
 
-function load(session, api, actor = { id: 2, role: "cashier", name: "Cashier" }) {
-  const listeners = {}, nodes = new Map(), notices = [];
+function load(session, api, actor = { id: 2, role: "cashier", name: "Cashier" }, formValues = {}) {
+  const listeners = {}, nodes = new Map(), notices = [], form = { refund_mode: "cash", reason: "Customer return", approved_by: "2", approver_pin: "", ...formValues };
+  let keyCount = 0;
   const qtyInput = { value: "1", dataset: { max: "1000", lineId: "11" } };
   const saveButton = { disabled: true };
   const returnForm = { id: "bill-return-submit", querySelectorAll: () => [qtyInput],
@@ -22,20 +23,21 @@ function load(session, api, actor = { id: 2, role: "cashier", name: "Cashier" })
   };
   const document = { querySelector: (selector) => selector === "#bill-return-submit" ? returnForm : node(selector),
     querySelectorAll: () => [], addEventListener: (type, fn) => { listeners[type] = fn; } };
-  const window = { axomUser: actor, crypto: { randomUUID: () => "sales-return-key-1" }, sessionStorage: {
+  const window = { axomUser: actor, crypto: { randomUUID: () => "sales-return-key-" + (keyCount += 1) }, sessionStorage: {
     getItem: (key) => Object.hasOwn(session, key) ? session[key] : null,
     setItem: (key, value) => { session[key] = String(value); }, removeItem: (key) => { delete session[key]; },
   }, confirm: () => true, open() {} };
-  class FormDataMock { get(name) { return ({ refund_mode: "cash", reason: "Customer return", approved_by: "2", approver_pin: "" })[name] || ""; } }
+  class FormDataMock { get(name) { return form[name] || ""; } }
   const context = { window, document, S: { receiptCustomers: [], users: [] }, api, notice: (message) => notices.push(message),
     esc: (value) => String(value || ""), money: (value) => String(value), qtext: (value) => String(value),
     parseQty: (value) => Math.round(Number(value) * 1000), FormData: FormDataMock,
     Intl, Date, Math, String, Number, Object, Array, Map, Promise, URLSearchParams, Error, setTimeout, console };
   vm.runInNewContext(script, context);
   const target = (selector, dataset = {}) => ({ closest: (wanted) => wanted === selector ? { dataset } : null });
-  return { nodes, notices, async click(selector, dataset = {}) { listeners.click({ target: target(selector, dataset) }); await settle(); },
+  return { nodes, notices, form, async click(selector, dataset = {}) { listeners.click({ target: target(selector, dataset) }); await settle(); },
     async preview() { listeners.click({ target: target("[data-return-preview]") }); await settle(); },
-    async submit() { listeners.submit({ target: returnForm, preventDefault() {} }); await settle(); } };
+    async submit() { listeners.submit({ target: returnForm, preventDefault() {} }); await settle(); },
+    async submitVoid() { listeners.submit({ target: { id: "bill-void-submit" }, preventDefault() {} }); await settle(); } };
 }
 
 const bill = { id: 1, invoice_no: "1001", status: "posted", voided: false, customer_id: null, net_total: 10000, credit_due: 0,
@@ -177,3 +179,122 @@ test("approver PIN is requested only after an uncommitted retry is refused and u
   assert.equal(Object.hasOwn(session, keyStorage), false);
   assert.equal(ui.notices.at(-1), "Return SR-2 recorded.");
 });
+
+const refusedPin = () => { const error = new Error("Incorrect approver PIN"); error.status = 403; return error; };
+
+test("a first return refused with 403 for a wrong approver PIN is shown as refused, not unconfirmed, and retries with the same key", async () => {
+  const session = {}, posts = [];
+  const api = async (url, options = {}) => {
+    if (url === "/api/returns/preview") return { refund_amount: 10000, taxable: 9524, cgst: 238, sgst: 238 };
+    if (url === "/api/returns" && options.method === "POST") {
+      const body = JSON.parse(options.body); posts.push({ key: options.headers["Idempotency-Key"], pin: body.approver_pin });
+      if (body.approver_pin !== "123456") throw refusedPin();
+      return { return_no: "SR-3", refund_amount: 10000 };
+    }
+    return url === "/api/bills/1" ? bill : [];
+  };
+  const ui = load(session, api, { id: 2, role: "cashier", name: "Cashier" }, { approved_by: "4", approver_pin: "000000" });
+  await ui.click("[data-bill-open]", { billOpen: "1" });
+  await ui.click("[data-return-open]");
+  await ui.preview();
+  await ui.submit();
+  assert.match(ui.notices.at(-1), /refused/i);
+  assert.match(ui.notices.at(-1), /not posted/i);
+  assert.doesNotMatch(ui.notices.at(-1), /unconfirmed|could not confirm/i);
+  const [, entry] = Object.entries(JSON.parse(session[keyStorage]))[0];
+  assert.equal(entry.key, "sales-return-key-1");
+  assert.equal("approver_pin" in entry.body, false);
+
+  const reloaded = load(session, api, { id: 2, role: "cashier", name: "Cashier" }, { approved_by: "4" });
+  await reloaded.click("[data-bill-open]", { billOpen: "1" });
+  const detail = reloaded.nodes.get("#bill-detail").innerHTML;
+  assert.doesNotMatch(detail, /unconfirmed/i);
+  assert.match(detail, /refused and not posted/i);
+
+  ui.form.approver_pin = "123456";
+  await ui.preview();
+  await ui.submit();
+  assert.equal(posts.length, 2);
+  assert.equal(posts[1].key, "sales-return-key-1");
+  assert.equal(posts[1].pin, "123456");
+  assert.equal(Object.hasOwn(session, keyStorage), false);
+  assert.match(ui.notices.at(-1), /Return SR-3 recorded/);
+});
+
+test("a first void refused with 403 for a wrong approver PIN is shown as refused, not unconfirmed, and retries with the same key", async () => {
+  const session = {}, posts = [];
+  const api = async (url, options = {}) => {
+    if (options.method === "POST") {
+      const body = JSON.parse(options.body); posts.push({ url, key: options.headers["Idempotency-Key"], pin: body.approver_pin });
+      if (body.approver_pin !== "123456") throw refusedPin();
+      return { return: { return_no: "VD-1001-1" } };
+    }
+    return url === "/api/bills/1" ? bill : [];
+  };
+  const ui = load(session, api, { id: 2, role: "cashier", name: "Cashier" }, { reason: "Wrong item", approved_by: "4", approver_pin: "000000" });
+  await ui.click("[data-bill-open]", { billOpen: "1" });
+  await ui.submitVoid();
+  assert.match(ui.notices.at(-1), /refused/i);
+  assert.match(ui.notices.at(-1), /not posted/i);
+  assert.doesNotMatch(ui.notices.at(-1), /unconfirmed|could not confirm/i);
+  assert.equal(Object.values(JSON.parse(session[keyStorage]))[0].key, "sales-return-key-1");
+
+  const reloaded = load(session, api, { id: 2, role: "cashier", name: "Cashier" }, { approved_by: "4" });
+  await reloaded.click("[data-bill-open]", { billOpen: "1" });
+  assert.doesNotMatch(reloaded.nodes.get("#bill-detail").innerHTML, /unconfirmed/i);
+
+  ui.form.approver_pin = "123456";
+  await ui.submitVoid();
+  assert.equal(posts.length, 2);
+  assert.equal(posts[1].url, "/api/bills/1/void");
+  assert.equal(posts[1].key, "sales-return-key-1");
+  assert.equal(posts[1].pin, "123456");
+  assert.equal(Object.hasOwn(session, keyStorage), false);
+  assert.match(ui.notices.at(-1), /Bill voided/);
+});
+
+test("a refused saved action that is then retried with an unclear result is unconfirmed again", async () => {
+  const session = {}; let mode = "refuse";
+  const api = async (url, options = {}) => {
+    if (options.method === "POST") {
+      if (mode === "refuse") throw refusedPin();
+      const error = new Error("Server error"); error.status = 503; throw error;
+    }
+    return url === "/api/bills/1" ? bill : [];
+  };
+  const ui = load(session, api, { id: 2, role: "cashier", name: "Cashier" }, { reason: "Wrong item", approved_by: "4", approver_pin: "000000" });
+  await ui.click("[data-bill-open]", { billOpen: "1" });
+  await ui.submitVoid();
+  mode = "unclear";
+  await ui.click("[data-bill-open]", { billOpen: "1" });
+  await ui.click("[data-retry-return-void]", { retryReturnVoid: "0" });
+  assert.match(ui.nodes.get("#bill-detail").innerHTML, /Unconfirmed void/);
+  assert.doesNotMatch(ui.nodes.get("#bill-detail").innerHTML, /refused and not posted/i);
+});
+
+for (const [name, status, entry, billOnly] of [
+  ["return with HTTP 503", 503, { key: "k-503", path: "/api/returns", kind: "return", bill_id: 1, actor_id: 2, body: { bill_id: 1, approved_by: 2, refund_mode: "cash", lines: [{ bill_line_id: 11, qty_milli: 1000 }] } }],
+  ["void with no response", undefined, { key: "k-lost", path: "/api/bills/1/void", kind: "void", bill_id: 1, actor_id: 2, body: { refund_mode: "cash", reason: "Wrong item", approved_by: 2 } }],
+]) {
+  test("saved " + name + " keeps its key and reloads the bill details", async () => {
+    const session = { [keyStorage]: JSON.stringify({ pending: entry }) }, reads = { bill: 0, returns: 0, list: 0 }, keys = [];
+    const api = async (url, options = {}) => {
+      if (options.method === "POST") { keys.push(options.headers["Idempotency-Key"]); const error = new Error(status ? "Server error" : "connection lost"); error.status = status; throw error; }
+      if (url === "/api/bills/1") { reads.bill += 1; return bill; }
+      if (url === "/api/returns?bill_id=1") { reads.returns += 1; return []; }
+      if (url === "/api/bills?limit=100") { reads.list += 1; return []; }
+      return [];
+    };
+    const ui = load(session, api);
+    await ui.click("[data-bill-open]", { billOpen: "1" });
+    assert.deepEqual(reads, { bill: 1, returns: 1, list: 0 });
+    await ui.click("[data-retry-return-void]", { retryReturnVoid: "0" });
+    assert.deepEqual(keys, [entry.key]);
+    assert.deepEqual(reads, { bill: 2, returns: 2, list: 1 });
+    assert.equal(JSON.parse(session[keyStorage]).pending.key, entry.key);
+    assert.match(ui.notices.at(-1), /still unclear/);
+    assert.match(ui.nodes.get("#bill-detail").innerHTML, /data-retry-return-void="0"/);
+    await ui.click("[data-retry-return-void]", { retryReturnVoid: "0" });
+    assert.deepEqual(keys, [entry.key, entry.key]);
+  });
+}
