@@ -612,7 +612,13 @@ def test_returns_and_voids_reject_missing_wrong_and_wrong_person_approver_pins(e
     assert q(db, "SELECT COUNT(*) FROM idempotency_keys WHERE idempotency_key=?", (key,))[0][0] == 0
     assert q(db, "SELECT COUNT(*) FROM sales_returns")[0][0] == 0
     assert q(db, "SELECT COUNT(*) FROM bill_voids")[0][0] == 0
-    assert '"fails": 1' in q(db, "SELECT value FROM settings WHERE key='auth:lock:4'")[0][0]
+    lock = q(db, "SELECT value FROM settings WHERE key='auth:lock:4'")
+    if pin_case == "missing":
+        # An absent PIN is refused, but it is not a failed PIN attempt and must not
+        # contribute to the approver's lockout counter.
+        assert lock == []
+    else:
+        assert '"fails": 1' in lock[0][0]
 
 
 @pytest.mark.parametrize("kind", ["return", "void"])
