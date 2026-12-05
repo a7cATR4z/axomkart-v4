@@ -88,7 +88,7 @@ test("changed print scripts carry the orientation token; checkout keeps its exis
   assert.ok(checkout && appTag && billsTag);
   assert.equal(checkout[1], NEW_TOKEN);
   assert.equal(appTag[1], "return-idempotent-replay-20261205");
-  assert.equal(billsTag[1], "sales-return-recovery-20261205");
+  assert.equal(billsTag[1], "sales-return-refusal-20261205");
   assert.notEqual(billsTag[1], "credit-note-print-20261120");
 });
 
