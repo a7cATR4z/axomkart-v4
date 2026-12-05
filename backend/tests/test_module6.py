@@ -101,18 +101,20 @@ def assert_books_ok(client, db_path):
 
 
 # ---------- helpers (return side) ----------
-def ret(client, bill, qtys, mode="cash", approved_by=4, **over):
+def ret(client, bill, qtys, mode="cash", approved_by=4, idempotency_key=None, **over):
     """qtys = {line_no: qty_milli}; line_no counts from 1 in bill order."""
     lines = [{"bill_line_id": bill["lines"][n - 1]["id"], "qty_milli": q_} for n, q_ in qtys.items()]
     body = {"bill_id": bill["id"], "cashier_id": 2, "refund_mode": mode, "approved_by": approved_by, "lines": lines}
     body.update(over)
-    return client.post("/api/returns", json=body)
+    key = idempotency_key or f"m6-return-{uuid4()}"
+    return client.post("/api/returns", json=body, headers={"Idempotency-Key": key})
 
 
-def void(client, bill, mode="cash", **over):
+def void(client, bill, mode="cash", idempotency_key=None, **over):
     body = {"voided_by": 2, "refund_mode": mode, "approved_by": 4, "reason": "Customer changed mind"}
     body.update(over)
-    return client.post(f"/api/bills/{bill['id']}/void", json=body)
+    key = idempotency_key or f"m6-void-{uuid4()}"
+    return client.post(f"/api/bills/{bill['id']}/void", json=body, headers={"Idempotency-Key": key})
 
 
 def rjournal(db_path, return_id):
@@ -438,12 +440,13 @@ def test_concurrent_returns_use_current_rounding_remainder(env, monkeypatch):
 
     monkeypatch.setattr(returns_service, "return_line_amounts", synchronized_math)
     engine = build_engine(f"sqlite:///{db.as_posix()}")
-    body = {"bill_id": bill["id"], "cashier_id": 2, "approved_by": 4, "refund_mode": "cash",
+    from authkit import pin_for
+    body = {"bill_id": bill["id"], "cashier_id": 2, "approved_by": 4, "approver_pin": pin_for(4), "refund_mode": "cash",
             "lines": [{"bill_line_id": bill["lines"][0]["id"], "qty_milli": 1000}]}
 
     def post_return():
         with engine.connect() as conn:
-            return returns_service.create_return(Db(conn), body)
+            return returns_service.create_return(Db(conn), body, f"m6-concurrent-{uuid4()}")
 
     try:
         with ThreadPoolExecutor(max_workers=2) as pool:
@@ -451,9 +454,71 @@ def test_concurrent_returns_use_current_rounding_remainder(env, monkeypatch):
     finally:
         engine.dispose()
 
-    assert [r["status"] for r in results] == ["posted", "posted"]
+    assert [document["status"] for document, _replayed in results] == ["posted", "posted"]
     assert q(db, "SELECT SUM(taxable+cgst+sgst+igst) FROM sales_return_lines") == [(27997,)]
     assert q(db, "SELECT SUM(qty_milli) FROM sales_return_lines") == [(2000,)]
+
+
+def test_return_requires_an_idempotency_key_and_writes_nothing(env):
+    client, db = env
+    bill = tea_bill(client)
+    before_keys = q(db, "SELECT COUNT(*) FROM idempotency_keys")[0][0]
+    with client.raw():
+        response = client.post("/api/returns", headers={"X-AxomKart-Request": "1",
+            "Cookie": f"axomkart_session={client.token_for(1)}"}, json={
+        "bill_id": bill["id"], "refund_mode": "cash", "approved_by": 4,
+        "lines": [{"bill_line_id": bill["lines"][0]["id"], "qty_milli": 1000}],
+        })
+    assert response.status_code == 422
+    assert q(db, "SELECT COUNT(*) FROM sales_returns")[0][0] == 0
+    assert q(db, "SELECT COUNT(*) FROM idempotency_keys")[0][0] == before_keys
+
+
+def test_committed_return_replays_after_approver_is_deactivated(env):
+    client, db = env
+    bill = tea_bill(client)
+    key = "m6-return-replay-after-approver-deactivated"
+    first = ret(client, bill, {1: 1000}, idempotency_key=key)
+    assert first.status_code == 201, first.text
+    con = sqlite3.connect(db)
+    con.execute("UPDATE users SET active=0 WHERE id=4")
+    con.commit()
+    con.close()
+
+    replay = ret(client, bill, {1: 1000}, idempotency_key=key)
+    assert replay.status_code == 200, replay.text
+    assert replay.headers.get("Idempotent-Replay") == "true"
+    assert replay.json() == first.json()
+    assert q(db, "SELECT COUNT(*) FROM sales_returns")[0][0] == 1
+    assert q(db, "SELECT COUNT(*) FROM idempotency_keys WHERE idempotency_key=?", (key,))[0][0] == 1
+
+
+def test_return_key_rejects_changed_request_without_a_second_post(env):
+    client, db = env
+    bill = tea_bill(client)
+    key = "m6-return-changed-request"
+    first = ret(client, bill, {1: 1000}, idempotency_key=key, reason="First intent")
+    assert first.status_code == 201, first.text
+    changed = ret(client, bill, {1: 1000}, idempotency_key=key, reason="Changed intent")
+    assert changed.status_code == 409
+    assert q(db, "SELECT COUNT(*) FROM sales_returns")[0][0] == 1
+
+
+def test_committed_void_replays_and_key_is_bound_to_bill_id(env):
+    client, db = env
+    first_bill = tea_bill(client)
+    second_bill = sale(client, [{"item_id": 3, "qty_milli": 1000}], [{"mode": "cash", "amount": 22000}]).json()
+    key = "m6-void-replay-bill-id"
+    first = void(client, first_bill, idempotency_key=key)
+    assert first.status_code == 201, first.text
+    replay = void(client, first_bill, idempotency_key=key)
+    assert replay.status_code == 200, replay.text
+    assert replay.headers.get("Idempotent-Replay") == "true"
+    assert replay.json() == first.json()
+    reused = void(client, second_bill, idempotency_key=key)
+    assert reused.status_code == 409
+    assert q(db, "SELECT COUNT(*) FROM bill_voids")[0][0] == 1
+    assert q(db, "SELECT COUNT(*) FROM sales_returns")[0][0] == 1
 
 
 # ---------- request validation (FastAPI) ----------

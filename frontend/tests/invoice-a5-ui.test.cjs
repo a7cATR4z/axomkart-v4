@@ -11,7 +11,7 @@ const html = read("index.html");
 const app = read("app.js");
 const bills = read("bills.js");
 const NEW_TOKEN = "a5-tax-invoice-20261129";        // sale-checkout.js (unchanged)
-const PRINT_TOKEN = "a5-invoice-orientation-20261203"; // app.js and bills.js
+const PRINT_TOKEN = "a5-invoice-orientation-20261203"; // app.css
 
 function panel() {
   const start = html.indexOf('id="print-last-sale"');
@@ -87,8 +87,8 @@ test("changed print scripts carry the orientation token; checkout keeps its exis
   const billsTag = html.match(/<script src="\/bills\.js\?v=([^"]+)"/);
   assert.ok(checkout && appTag && billsTag);
   assert.equal(checkout[1], NEW_TOKEN);
-  assert.equal(appTag[1], PRINT_TOKEN);
-  assert.equal(billsTag[1], PRINT_TOKEN);
+  assert.equal(appTag[1], "return-idempotent-replay-20261205");
+  assert.equal(billsTag[1], "sales-return-idempotency-20261205");
   assert.notEqual(billsTag[1], "credit-note-print-20261120");
 });
 

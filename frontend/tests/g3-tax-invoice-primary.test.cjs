@@ -74,10 +74,10 @@ test("POS and bill history use the same tax-invoice-first order", () => {
   assert.deepEqual(hist, ["invoice_a5", "invoice_a5", "invoice_a5_portrait", "invoice_a5_portrait", "80mm", "a5"]);
 });
 
-test("changed print scripts carry the orientation cache token; untouched files keep theirs", () => {
+test("invoice CSS keeps its orientation token and changed scripts have fresh tokens", () => {
   const tag = (name) => html.match(new RegExp('(?:src|href)="/' + name.replace(".", "\\.") + '\\?v=([^"]+)"'))[1];
-  assert.equal(tag("bills.js"), PRINT_TOKEN);
+  assert.equal(tag("bills.js"), "sales-return-idempotency-20261205");
   assert.equal(tag("app.css"), PRINT_TOKEN);
-  assert.equal(tag("app.js"), PRINT_TOKEN);
+  assert.equal(tag("app.js"), "return-idempotent-replay-20261205");
   assert.equal(tag("sale-checkout.js"), "a5-tax-invoice-20261129");
 });

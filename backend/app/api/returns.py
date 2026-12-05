@@ -1,11 +1,11 @@
 from typing import Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Header, Response
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from app.db.deps import get_db
-from app.api.security import Principal, check_approver, require_user
+from app.api.security import Principal, require_user
 from app.services import billing, sales_returns
 from app.services.errors import ServiceError
 from app.services.return_note_render import render_return_note
@@ -46,11 +46,15 @@ def preview_return(body: ReturnIn, user: Principal = Depends(require_user), db=D
 
 
 @router.post("/returns", status_code=201)
-def create_return(body: ReturnIn, user: Principal = Depends(require_user), db=Depends(get_db)):
+def create_return(body: ReturnIn, response: Response, idempotency_key: str | None = Header(default=None),
+                  user: Principal = Depends(require_user), db=Depends(get_db)):
     data = body.model_dump(mode="json")
-    check_approver(db, user, data["approved_by"], data.pop("approver_pin"))
     data["cashier_id"] = user.id
-    return sales_returns.create_return(db, data)
+    document, replayed = sales_returns.create_return(db, data, idempotency_key)
+    if replayed:
+        response.status_code = 200
+        response.headers["Idempotent-Replay"] = "true"
+    return document
 
 
 @router.get("/returns")
@@ -84,8 +88,12 @@ def print_credit_note(return_id: int, db=Depends(get_db)):
 
 
 @router.post("/bills/{bill_id}/void", status_code=201)
-def void_bill(bill_id: int, body: VoidIn, user: Principal = Depends(require_user), db=Depends(get_db)):
+def void_bill(bill_id: int, body: VoidIn, response: Response, idempotency_key: str | None = Header(default=None),
+              user: Principal = Depends(require_user), db=Depends(get_db)):
     data = body.model_dump(mode="json")
-    check_approver(db, user, data["approved_by"], data.pop("approver_pin"))
     data["voided_by"] = user.id
-    return sales_returns.void_bill(db, bill_id, data)
+    document, replayed = sales_returns.void_bill(db, bill_id, data, idempotency_key)
+    if replayed:
+        response.status_code = 200
+        response.headers["Idempotent-Replay"] = "true"
+    return document

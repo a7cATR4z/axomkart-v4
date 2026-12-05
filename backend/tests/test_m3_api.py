@@ -7,6 +7,7 @@ import os
 import sqlite3
 import sys
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 
@@ -63,6 +64,8 @@ def call(client, user_id, method, url, **kwargs):
     """Send the request exactly as given, as `user_id` (None = no cookie at all)."""
     headers = dict(CSRF)
     headers.update(kwargs.pop("headers", {}))
+    if method.upper() == "POST" and (url == "/api/returns" or (url.startswith("/api/bills/") and url.endswith("/void"))):
+        headers.setdefault("Idempotency-Key", f"m3-return-void-{uuid4()}")
     if user_id is not None:
         headers["Cookie"] = f"axomkart_session={client.token_for(user_id)}"
     with client.raw():

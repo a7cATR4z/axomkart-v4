@@ -74,6 +74,6 @@ test("app.js renders the box, clears it on customer change and after a sale, and
   assert.match(app, /function resetSaleDraft\(\)\{clearPlaceOfSupplyApproval\(\);/);
   assert.match(app, /addEventListener\("change",\(\)=>\{if\(saleAttempts\.current\(\)\|\|S\.salePosting\)return;clearPlaceOfSupplyApproval\(\);/);
   assert.match(app, /applyPlaceOfSupplyApproval\(body,p,/);
-  assert.match(html, /app\.js\?v=a5-invoice-orientation-20261203/);
+  assert.match(html, /app\.js\?v=return-idempotent-replay-20261205/);
   assert.match(html, /sale-checkout\.js\?v=a5-tax-invoice-20261129/);
 });

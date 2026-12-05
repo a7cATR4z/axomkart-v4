@@ -13,6 +13,7 @@ import os
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
+from uuid import uuid4
 
 from fastapi.testclient import TestClient
 
@@ -122,6 +123,8 @@ class AuthClient(TestClient):
         if self._raw:
             return super().request(method, url, **kwargs)
         headers = {**CSRF, **dict(kwargs.pop("headers", None) or {})}
+        if method.upper() == "POST" and (url == "/api/returns" or (url.startswith("/api/bills/") and url.endswith("/void"))):
+            headers.setdefault("Idempotency-Key", f"test-return-void-{uuid4()}")
         actor = self._forced
         body = kwargs.get("json")
         if isinstance(body, dict):

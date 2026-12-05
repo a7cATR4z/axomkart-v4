@@ -5,6 +5,7 @@ posted return of everything still unreturned, plus a bill_voids row (spec 5 rule
 as returns reduce the eligible amount paid on the bill.
 """
 from app.services.errors import ServiceError
+from app.services import auth, c6_support as support
 from app.services.ledger import atomic, next_document_no, now_ist, post_journal, require_active_user
 from app.services.sales_math import return_line_amounts
 
@@ -12,6 +13,8 @@ REFUND_ACCOUNT = {"cash": "1000", "upi": "1010", "card": "1010"}
 RETURN_COLUMNS = ("id, return_no, return_at, bill_id, customer_id, refund_mode, refund_amount, taxable, cgst, sgst, igst, "
                   "cogs, reason, cashier_id, approved_by, loyalty_points_reversed, status")
 LINE_COLUMNS = "id, return_id, bill_line_id, item_id, qty_milli, taxable, cgst, sgst, igst, cogs"
+CREATE_RETURN_ENDPOINT = "POST /api/returns"
+VOID_ENDPOINT = "POST /api/bills/{bill_id}/void"
 
 
 def get_return(db, return_id: int) -> dict:
@@ -43,11 +46,15 @@ def _role(db, user_id: int) -> str:
     return db.one("SELECT role FROM users WHERE id = :id", {"id": user_id})["role"]
 
 
-def _check_staff(db, user_id: int, approved_by: int | None, label: str) -> None:
-    """Who handles the return, and who approves it (setting require_pin_returns). PIN checks are not built yet."""
+def _check_actor(db, user_id: int, label: str) -> None:
+    """Actor authorization runs before idempotency replay; viewers may not handle returns or voids."""
     require_active_user(db, user_id, label)
     if _role(db, user_id) == "viewer":
         raise ServiceError(400, "A viewer cannot handle returns")
+
+
+def _check_staff(db, approved_by: int | None) -> None:
+    """Check approval policy and approver standing on first execution, after replay lookup."""
     needs_approval = str(db.one("SELECT value FROM settings WHERE key = 'require_pin_returns'")["value"]).strip().lower() == "yes"
     if approved_by is None:
         if needs_approval:
@@ -56,6 +63,12 @@ def _check_staff(db, user_id: int, approved_by: int | None, label: str) -> None:
     require_active_user(db, approved_by, "Approver")
     if _role(db, approved_by) not in ("manager", "owner"):
         raise ServiceError(400, "Only a manager or owner can approve")
+
+
+def _verify_approver(db, user_id: int, approved_by: int | None, approver_pin: str | None) -> tuple[int, str] | None:
+    if approved_by is None or approved_by == user_id:
+        return None
+    return auth.verify_approver_in_transaction(db, approver_id=approved_by, pin=approver_pin)
 
 
 def _check_refund_mode(bill: dict, refund_mode: str) -> None:
@@ -191,44 +204,79 @@ def _post(db, bill: dict, computed: dict, *, return_no: str, refund_mode: str, c
     return return_id
 
 
-def create_return(db, body: dict) -> dict:
+def create_return(db, body: dict, idempotency_key: str | None) -> tuple[dict, bool]:
+    key = support.require_key(idempotency_key)
+    digest_body = {k: v for k, v in body.items() if k != "approver_pin"}
+    digest = support.request_hash(digest_body)
+    refusal = None
+    document = None
     with atomic(db, immediate=True):
-        bill = _get_bill(db, body["bill_id"])
-        _check_staff(db, body["cashier_id"], body.get("approved_by"), "Cashier")
-        _check_refund_mode(bill, body["refund_mode"])
-        computed = _compute(db, bill, body["lines"])
-        return_no = next_document_no(db, "sales_return", "SR-")
-        return_id = _post(db, bill, computed, return_no=return_no, refund_mode=body["refund_mode"],
-                          cashier_id=body["cashier_id"], approved_by=body.get("approved_by"), reason=body.get("reason"))
-    return get_return(db, return_id)
+        _check_actor(db, body["cashier_id"], "Cashier")
+        prior = support.replay(db, key, CREATE_RETURN_ENDPOINT, digest)
+        if prior is not None:
+            return prior, True
+        _check_staff(db, body.get("approved_by"))
+        refusal = _verify_approver(db, body["cashier_id"], body.get("approved_by"), body.get("approver_pin"))
+        if refusal is None:
+            bill = _get_bill(db, body["bill_id"])
+            _check_refund_mode(bill, body["refund_mode"])
+            computed = _compute(db, bill, body["lines"])
+            return_no = next_document_no(db, "sales_return", "SR-")
+            return_id = _post(db, bill, computed, return_no=return_no, refund_mode=body["refund_mode"],
+                              cashier_id=body["cashier_id"], approved_by=body.get("approved_by"), reason=body.get("reason"))
+            document = get_return(db, return_id)
+            support.finish(db, key=key, endpoint=CREATE_RETURN_ENDPOINT, digest=digest,
+                           user_id=body["cashier_id"], action="sales_return", reference=document["return_no"],
+                           document=document, amount=document["refund_amount"])
+    if refusal is not None:
+        raise ServiceError(*refusal)
+    return document, False
 
 
-def void_bill(db, bill_id: int, body: dict) -> dict:
+def void_bill(db, bill_id: int, body: dict, idempotency_key: str | None) -> tuple[dict, bool]:
     """Void = a posted return of everything not yet returned, plus a bill_voids row."""
+    key = support.require_key(idempotency_key)
+    digest_body = {k: v for k, v in body.items() if k != "approver_pin"}
+    digest_body["bill_id"] = bill_id
+    digest = support.request_hash(digest_body)
+    refusal = None
+    document = None
     with atomic(db, immediate=True):
-        bill = _get_bill(db, bill_id)
-        reason = (body.get("reason") or "").strip()
-        if not reason:
-            raise ServiceError(422, "A void needs a reason")
-        _check_staff(db, body["voided_by"], body.get("approved_by"), "User")
-        _check_refund_mode(bill, body["refund_mode"])
-        if db.one("SELECT id FROM bill_voids WHERE bill_id = :b", {"b": bill_id}) is not None:
-            raise ServiceError(409, "Bill is already voided")
-        left = db.all(
-            "SELECT bl.id AS bill_line_id, bl.qty_milli - COALESCE((SELECT SUM(qty_milli) FROM sales_return_lines "
-            "WHERE bill_line_id = bl.id), 0) AS qty_milli FROM bill_lines bl WHERE bl.bill_id = :b ORDER BY bl.line_no", {"b": bill_id})
-        lines = [l for l in left if l["qty_milli"] > 0]
-        if not lines:
-            raise ServiceError(400, "Nothing is left to return on this bill")
-        computed = _compute(db, bill, lines)
-        return_id = _post(db, bill, computed, return_no=f"VD-{bill['invoice_no']}-1", refund_mode=body["refund_mode"],
-                          cashier_id=body["voided_by"], approved_by=body.get("approved_by"), reason=reason)
-        voided_at = now_ist()
-        db.execute(
-            "INSERT INTO bill_voids(bill_id, return_id, voided_at, voided_by, approved_by, reason, amount_reversed) "
-            "VALUES (:b, :r, :at, :by, :ap, :reason, :amt)",
-            {"b": bill_id, "r": return_id, "at": voided_at, "by": body["voided_by"], "ap": body.get("approved_by"),
-             "reason": reason, "amt": computed["refund_amount"]})
-    return {"bill_id": bill_id, "voided_at": voided_at, "voided_by": body["voided_by"],
-            "approved_by": body.get("approved_by"), "reason": reason, "amount_reversed": computed["refund_amount"],
-            "return": get_return(db, return_id)}
+        _check_actor(db, body["voided_by"], "User")
+        prior = support.replay(db, key, VOID_ENDPOINT, digest)
+        if prior is not None:
+            return prior, True
+        _check_staff(db, body.get("approved_by"))
+        refusal = _verify_approver(db, body["voided_by"], body.get("approved_by"), body.get("approver_pin"))
+        if refusal is None:
+            bill = _get_bill(db, bill_id)
+            reason = (body.get("reason") or "").strip()
+            if not reason:
+                raise ServiceError(422, "A void needs a reason")
+            _check_refund_mode(bill, body["refund_mode"])
+            if db.one("SELECT id FROM bill_voids WHERE bill_id = :b", {"b": bill_id}) is not None:
+                raise ServiceError(409, "Bill is already voided")
+            left = db.all(
+                "SELECT bl.id AS bill_line_id, bl.qty_milli - COALESCE((SELECT SUM(qty_milli) FROM sales_return_lines "
+                "WHERE bill_line_id = bl.id), 0) AS qty_milli FROM bill_lines bl WHERE bl.bill_id = :b ORDER BY bl.line_no", {"b": bill_id})
+            lines = [l for l in left if l["qty_milli"] > 0]
+            if not lines:
+                raise ServiceError(400, "Nothing is left to return on this bill")
+            computed = _compute(db, bill, lines)
+            return_id = _post(db, bill, computed, return_no=f"VD-{bill['invoice_no']}-1", refund_mode=body["refund_mode"],
+                              cashier_id=body["voided_by"], approved_by=body.get("approved_by"), reason=reason)
+            voided_at = now_ist()
+            db.execute(
+                "INSERT INTO bill_voids(bill_id, return_id, voided_at, voided_by, approved_by, reason, amount_reversed) "
+                "VALUES (:b, :r, :at, :by, :ap, :reason, :amt)",
+                {"b": bill_id, "r": return_id, "at": voided_at, "by": body["voided_by"], "ap": body.get("approved_by"),
+                 "reason": reason, "amt": computed["refund_amount"]})
+            document = {"bill_id": bill_id, "voided_at": voided_at, "voided_by": body["voided_by"],
+                        "approved_by": body.get("approved_by"), "reason": reason, "amount_reversed": computed["refund_amount"],
+                        "return": get_return(db, return_id)}
+            support.finish(db, key=key, endpoint=VOID_ENDPOINT, digest=digest, user_id=body["voided_by"],
+                           action="bill_void", reference=bill["invoice_no"], document=document,
+                           amount=document["amount_reversed"])
+    if refusal is not None:
+        raise ServiceError(*refusal)
+    return document, False

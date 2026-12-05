@@ -1,13 +1,57 @@
 /* Saved bill history and the existing return/void workflows. */
 (function () {
   "use strict";
-  const H = { rows: [], bill: null, returns: [], preview: null, busy: false };
+  const H = { rows: [], bill: null, returns: [], preview: null, busy: false, pendingActions: [] };
   const $ = (s) => document.querySelector(s);
+  const RETURN_VOID_KEY_STORAGE = "axomkart.sales-return-void.pending-keys.v1";
+  const pendingReturnVoidKeys = new Map();
   const fmtDate = (s) => String(s || "").replace("T", " ");
   const who = (id) => { const c = S.receiptCustomers.find((x) => Number(x.id) === Number(id)); return c ? c.name : (id ? "Customer" : "Walk-in customer"); };
   const canAct = () => window.axomUser && window.axomUser.role !== "viewer";
   const approverOptions = () => S.users.filter((u) => ["owner", "manager"].includes(u.role));
   const moneyText = (n) => money(Number(n || 0));
+
+  function pendingKeysFromStorage() {
+    try {
+      const value = JSON.parse(window.sessionStorage.getItem(RETURN_VOID_KEY_STORAGE) || "{}");
+      return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+    } catch (_) { return {}; }
+  }
+
+  function returnVoidSignature(path, body) {
+    const request = {};
+    Object.keys(body).forEach((key) => { if (key !== "approver_pin") request[key] = body[key]; });
+    return path + "\n" + JSON.stringify(request);
+  }
+
+  function keyForReturnVoid(path, body, kind, billId) {
+    const signature = returnVoidSignature(path, body);
+    const prior = pendingKeysFromStorage()[signature];
+    let key = pendingReturnVoidKeys.get(signature) || (typeof prior === "string" ? prior : prior && prior.key);
+    if (!key) key = window.crypto && window.crypto.randomUUID ? window.crypto.randomUUID() : Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
+    pendingReturnVoidKeys.set(signature, key);
+    const savedBody = {}; Object.keys(body).forEach((name) => { if (name !== "approver_pin") savedBody[name] = body[name]; });
+    const stored = pendingKeysFromStorage(); stored[signature] = { key, path, kind, bill_id: billId, body: savedBody };
+    try { window.sessionStorage.setItem(RETURN_VOID_KEY_STORAGE, JSON.stringify(stored)); } catch (_) { /* in-memory retries remain available */ }
+    return { signature, key };
+  }
+
+  function clearReturnVoidKey(signature) {
+    pendingReturnVoidKeys.delete(signature);
+    const stored = pendingKeysFromStorage(); delete stored[signature];
+    try {
+      if (Object.keys(stored).length) window.sessionStorage.setItem(RETURN_VOID_KEY_STORAGE, JSON.stringify(stored));
+      else window.sessionStorage.removeItem(RETURN_VOID_KEY_STORAGE);
+    } catch (_) { /* the key expires with the tab if storage is unavailable */ }
+  }
+
+  function pendingActionsForBill(billId) {
+    return Object.entries(pendingKeysFromStorage()).filter(([, entry]) => entry && typeof entry === "object" && Number(entry.bill_id) === Number(billId));
+  }
+
+  function shouldClearRequestKey(status) {
+    return Number.isInteger(status) && status >= 400 && status < 500 && ![401, 403, 429].includes(status);
+  }
 
   function historyRows() {
     const q = $("#bill-history-search").value.trim().toLowerCase();
@@ -50,8 +94,11 @@
     const returnsHtml = H.returns.length ? '<div class="bill-return-history"><h3>Credit notes · recorded sales returns</h3>' + H.returns.map((r) => '<p><b>' + esc(r.return_no) + '</b> · ' + esc(fmtDate(r.return_at)) + ' · ' + moneyText(r.refund_amount) + (r.reason ? ' · ' + esc(r.reason) : "") + ' <button type="button" class="purchase-action" data-credit-note="' + Number(r.id) + '">Print credit note</button></p>').join("") + '</div>' : "";
     const lines = b.lines.map((x) => '<tr><td>' + esc(x.product) + '<div class="mini">' + esc(x.hsn || "") + '</div></td><td>' + qtext(x.qty_milli) + ' ' + esc(x.unit || "") + '</td><td>' + moneyText(x.line_total) + '</td><td>' + qtext(x.returned_qty_milli) + '</td><td>' + qtext(x.returnable_qty_milli) + '</td></tr>').join("");
     const methods = b.payments.map((p) => '<div><span>' + esc(p.mode) + '</span><b>' + moneyText(p.amount) + '</b></div>').join("");
+    H.pendingActions = pendingActionsForBill(b.id);
+    const pendingHtml = H.pendingActions.length ? '<div class="notice"><b>Unconfirmed action saved in this tab.</b> Check the return history and bill status below. If it is absent, retry the exact saved request here.<button type="button" class="secondary" data-retry-return-void="0">Retry saved action</button></div>' : "";
     $("#bill-detail").hidden = false;
     $("#bill-detail").innerHTML = '<div class="panel-head"><div><h2>Bill ' + esc(b.invoice_no) + (isVoided ? ' <span class="badge bad">Voided</span>' : "") + '</h2><p>' + esc(fmtDate(b.bill_at)) + ' · ' + esc(who(b.customer_id)) + '</p></div><button type="button" class="link" data-bill-close>Close</button></div>' +
+      pendingHtml +
       '<div class="bill-detail-actions"><details class="invoice-print-menu"><summary class="secondary">Print A5 tax invoice</summary><div class="invoice-print-options"><div><b>Landscape</b><button type="button" class="secondary" data-bill-print="' + b.id + '" data-format="invoice_a5" data-copy="original">Original</button><button type="button" class="secondary" data-bill-print="' + b.id + '" data-format="invoice_a5" data-copy="duplicate">Duplicate</button></div><div><b>Portrait</b><button type="button" class="secondary" data-bill-print="' + b.id + '" data-format="invoice_a5_portrait" data-copy="original">Original</button><button type="button" class="secondary" data-bill-print="' + b.id + '" data-format="invoice_a5_portrait" data-copy="duplicate">Duplicate</button></div></div></details><button type="button" class="secondary" data-bill-print="' + b.id + '" data-format="80mm">Print 80 mm</button><button type="button" class="secondary" data-bill-print="' + b.id + '" data-format="a5">Print A5 receipt</button>' +
       (canAct() && b.status === "posted" && !isVoided && returnable > 0 && returnsSupported ? '<button type="button" class="secondary" data-return-open>Record return</button><button type="button" class="secondary danger" data-void-open>Void bill</button>' : "") + '</div>' +
       (canAct() && !returnsSupported ? '<p class="form-hint">Returns and voids for inter-state sales are not supported yet.</p>' : "") +
@@ -105,15 +152,25 @@
 
   async function saveReturn(event) {
     event.preventDefault(); if (H.busy) return;
-    const form = event.target;
+    const form = event.target; let pending = null; const billId = Number(H.bill.id);
     try {
       const body = returnBody(form);
       if (!H.preview || H.preview !== JSON.stringify(body)) { notice("Preview this return again before confirming."); form.querySelector("[data-return-save]").disabled = true; return; }
       H.busy = true; form.querySelector("[data-return-save]").disabled = true;
-      const r = await api("/api/returns", { method: "POST", body: JSON.stringify(body) });
-      notice("Return " + r.return_no + " recorded · " + moneyText(r.refund_amount), true);
-      await loadBills(); await openBill(H.bill.id);
-    } catch (e) { notice("Return not recorded: " + e.message); }
+      pending = keyForReturnVoid("POST /api/returns", body, "return", billId);
+      const r = await api("/api/returns", { method: "POST", headers: { "Idempotency-Key": pending.key }, body: JSON.stringify(body) });
+      clearReturnVoidKey(pending.signature);
+      notice(r._idempotentReplay
+        ? "This return was already posted as " + r.return_no + "; no new return was made · " + moneyText(r.refund_amount)
+        : "Return " + r.return_no + " recorded · " + moneyText(r.refund_amount), true);
+      await loadBills(); await openBill(billId);
+    } catch (e) {
+      if (pending && shouldClearRequestKey(e.status)) clearReturnVoidKey(pending.signature);
+      if (!e.status || e.status >= 500) {
+        await loadBills(); await openBill(billId);
+        notice("Could not confirm whether the return was posted. Check the bill's return history. The exact request is saved above if it needs retrying.");
+      } else notice("Return not recorded: " + e.message);
+    }
     finally { H.busy = false; }
   }
 
@@ -127,14 +184,49 @@
     const form = event.target, data = new FormData(form), reason = String(data.get("reason") || "").trim();
     if (!reason) { notice("Enter a reason for the void."); return; }
     if (!window.confirm("Void bill " + H.bill.invoice_no + "? This posts a reversal for all remaining quantities.")) return;
-    const body = { refund_mode: data.get("refund_mode"), reason, approved_by: Number(data.get("approved_by")) || null, approver_pin: String(data.get("approver_pin") || "") || null };
+    const billId = Number(H.bill.id), body = { refund_mode: data.get("refund_mode"), reason, approved_by: Number(data.get("approved_by")) || null, approver_pin: String(data.get("approver_pin") || "") || null };
+    const path = "/api/bills/" + billId + "/void"; let pending = null;
     H.busy = true;
     try {
-      const result = await api("/api/bills/" + Number(H.bill.id) + "/void", { method: "POST", body: JSON.stringify(body) });
-      notice("Bill voided · reversal " + result.return.return_no, true);
-      await loadBills(); await openBill(H.bill.id);
-    } catch (e) { notice("Bill not voided: " + e.message); }
+      pending = keyForReturnVoid("POST " + path, body, "void", billId);
+      const result = await api(path, { method: "POST", headers: { "Idempotency-Key": pending.key }, body: JSON.stringify(body) });
+      clearReturnVoidKey(pending.signature);
+      notice(result._idempotentReplay
+        ? "This void was already posted as " + result.return.return_no + "; no new void was made"
+        : "Bill voided · reversal " + result.return.return_no, true);
+      await loadBills(); await openBill(billId);
+    } catch (e) {
+      if (pending && shouldClearRequestKey(e.status)) clearReturnVoidKey(pending.signature);
+      if (!e.status || e.status >= 500) {
+        await loadBills(); await openBill(billId);
+        notice("Could not confirm whether the bill was voided. Check the bill's status. The exact request is saved above if it needs retrying.");
+      } else notice("Bill not voided: " + e.message);
+    }
     finally { H.busy = false; }
+  }
+
+  async function retryPendingAction(index) {
+    const pair = H.pendingActions[Number(index)]; if (!pair || H.busy) return;
+    const [signature, pending] = pair, body = { ...pending.body };
+    const approverId = Number(body.approved_by) || null;
+    if (approverId && window.axomUser && approverId !== Number(window.axomUser.id)) {
+      const pin = window.prompt("Enter the approving manager's PIN to retry this saved action.");
+      if (!pin) return;
+      body.approver_pin = pin;
+    }
+    H.busy = true;
+    try {
+      const result = await api(pending.path, { method: "POST", headers: { "Idempotency-Key": pending.key }, body: JSON.stringify(body) });
+      clearReturnVoidKey(signature);
+      notice(result._idempotentReplay
+        ? "This " + pending.kind + " was already posted as " + (pending.kind === "return" ? result.return_no : result.return.return_no) + "; no new posting was made."
+        : (pending.kind === "return" ? "Return " + result.return_no + " recorded." : "Bill voided · reversal " + result.return.return_no), true);
+      await loadBills(); await openBill(pending.bill_id);
+    } catch (e) {
+      if (shouldClearRequestKey(e.status)) clearReturnVoidKey(signature);
+      if (!e.status || e.status >= 500) notice("The saved action's outcome is still unclear. Check bill history before another action.");
+      else notice("Saved action not posted: " + e.message);
+    } finally { H.busy = false; }
   }
 
   document.addEventListener("click", (event) => {
@@ -156,6 +248,7 @@
     if (event.target.closest("[data-void-open]")) { openVoidForm(); return; }
     if (event.target.closest("[data-action-cancel]")) { event.target.closest(".bill-action-form").hidden = true; H.preview = null; return; }
     if (event.target.closest("[data-return-preview]")) { previewReturn(); return; }
+    const retry = event.target.closest("[data-retry-return-void]"); if (retry) { retryPendingAction(retry.dataset.retryReturnVoid); return; }
   });
   document.addEventListener("input", (event) => {
     if (event.target.matches("#bill-history-search")) historyRows();
