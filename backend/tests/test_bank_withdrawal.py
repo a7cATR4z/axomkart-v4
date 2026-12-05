@@ -181,7 +181,11 @@ def test_day_close_cash_tracks_withdrawal_deposit_and_owner_drawing_in_preview_a
     assert withdrawal.status_code == 201, withdrawal.text
     preview(10_000)
     pnl_after_withdrawal = client.get("/api/reports/profit-and-loss", params={"start_date": TODAY, "end_date": TODAY})
-    assert pnl_after_withdrawal.json() == pnl_before.json()
+    # The report timestamp can cross a second boundary between requests; compare the P&L data itself.
+    before_payload, after_payload = pnl_before.json(), pnl_after_withdrawal.json()
+    before_payload.pop("generated_at", None)
+    after_payload.pop("generated_at", None)
+    assert after_payload == before_payload
 
     deposit = move(client, "bank_deposit", 2_000, user=4, k="day-close-bank-deposit")
     assert deposit.status_code == 201, deposit.text

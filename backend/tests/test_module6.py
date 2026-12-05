@@ -528,10 +528,10 @@ def test_return_key_is_bound_to_the_authenticated_actor(env):
     client, db = env
     bill = tea_bill(client)
     key = "m6-return-actor-binding"
-    first = ret(client, bill, {1: 1000}, idempotency_key=key, approved_by=2)
+    first = ret(client, bill, {1: 1000}, idempotency_key=key, approved_by=4)
     assert first.status_code == 201, first.text
     with client.acting_as(1):
-        replay_as_other_user = ret(client, bill, {1: 1000}, idempotency_key=key, approved_by=2)
+        replay_as_other_user = ret(client, bill, {1: 1000}, idempotency_key=key, approved_by=4)
     assert replay_as_other_user.status_code == 409
     assert q(db, "SELECT COUNT(*) FROM sales_returns")[0][0] == 1
 
