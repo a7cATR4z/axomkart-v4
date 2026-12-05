@@ -253,7 +253,7 @@
     } catch (e) {
       if (shouldClearRequestKey(e.status)) clearReturnVoidKey(signature);
       else if (e.status === 403 && Number(pending.body.approved_by) !== Number(pending.actor_id)) {
-        const stored = pendingKeysFromStorage(); stored[signature] = { ...pending, body: pending.body, pin_needed: true };
+        const stored = pendingKeysFromStorage(); stored[signature] = { ...pending, body: pending.body, pin_needed: true, refused: true };
         try { window.sessionStorage.setItem(RETURN_VOID_KEY_STORAGE, JSON.stringify(stored)); } catch (_) { /* key remains available in memory */ }
         H.pendingActions = pendingActionsForBill(pending.bill_id); renderDetail();
       }

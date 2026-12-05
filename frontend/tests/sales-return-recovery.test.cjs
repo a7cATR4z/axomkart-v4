@@ -298,3 +298,52 @@ for (const [name, status, entry, billOnly] of [
     assert.deepEqual(keys, [entry.key, entry.key]);
   });
 }
+
+for (const [name, entry] of [
+  ["return", { key: "k-ret", path: "/api/returns", kind: "return", bill_id: 1, actor_id: 2, body: { bill_id: 1, approved_by: 4, refund_mode: "cash", reason: "return", lines: [{ bill_line_id: 11, qty_milli: 1000 }] } }],
+  ["void", { key: "k-void", path: "/api/bills/1/void", kind: "void", bill_id: 1, actor_id: 2, body: { refund_mode: "cash", reason: "Wrong item", approved_by: 4 } }],
+]) {
+  test("saved " + name + " retried and refused with 403 is shown as refused, keeps its key, asks for the PIN, then follows later outcomes", async () => {
+    const session = { [keyStorage]: JSON.stringify({ pending: entry }) }, posts = []; let outcome = "refuse";
+    const api = async (url, options = {}) => {
+      if (options.method === "POST") {
+        const body = JSON.parse(options.body); posts.push({ key: options.headers["Idempotency-Key"], pin: body.approver_pin });
+        if (outcome === "refuse") throw refusedPin();
+        if (outcome === "unclear") { const error = new Error("Server error"); error.status = 503; throw error; }
+        return name === "return" ? { return_no: "SR-9", refund_amount: 10000 } : { return: { return_no: "VD-1001-2" } };
+      }
+      return url === "/api/bills/1" ? bill : [];
+    };
+    const ui = load(session, api);
+    const html = () => ui.nodes.get("#bill-detail").innerHTML;
+    await ui.click("[data-bill-open]", { billOpen: "1" });
+    assert.match(html(), /Unconfirmed/);
+    await ui.click("[data-retry-return-void]", { retryReturnVoid: "0" });
+    assert.equal(posts.length, 1);
+    assert.equal(posts[0].pin, undefined);
+    assert.doesNotMatch(html(), /unconfirmed/i);
+    assert.match(html(), /refused and not posted/i);
+    assert.match(html(), /type="password"[^>]*data-retry-pin="0"/);
+    assert.equal(JSON.parse(session[keyStorage]).pending.key, entry.key);
+    assert.equal(JSON.stringify(session[keyStorage]).includes("approver_pin"), false);
+    assert.match(ui.notices.at(-1), /not posted/i);
+
+    ui.nodes.get('[data-retry-pin="0"]').value = "000000";
+    await ui.click("[data-retry-return-void]", { retryReturnVoid: "0" });
+    assert.deepEqual(posts.map((p) => p.key), [entry.key, entry.key]);
+    assert.match(html(), /refused and not posted/i);
+    assert.equal(session[keyStorage].includes("000000"), false);
+
+    outcome = "unclear";
+    await ui.click("[data-retry-return-void]", { retryReturnVoid: "0" });
+    assert.match(html(), /Unconfirmed/);
+    assert.doesNotMatch(html(), /refused and not posted/i);
+    assert.equal(JSON.parse(session[keyStorage]).pending.key, entry.key);
+
+    outcome = "ok"; ui.nodes.get('[data-retry-pin="0"]').value = "123456";
+    await ui.click("[data-retry-return-void]", { retryReturnVoid: "0" });
+    assert.equal(posts.at(-1).key, entry.key);
+    assert.equal(posts.at(-1).pin, "123456");
+    assert.equal(Object.hasOwn(session, keyStorage), false);
+  });
+}
