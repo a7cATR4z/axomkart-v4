@@ -245,6 +245,33 @@ def test_the_last_active_owner_cannot_be_deactivated(env):
     assert q(db, "SELECT active FROM users WHERE id=?", (OWNER,)) == [(1,)]
 
 
+def test_owner_reactivates_a_deactivated_user_with_existing_pin_and_audits_only_a_real_change(env):
+    client, db = env
+    assert as_user(client, OWNER, "POST", f"/api/users/{CASHIER}/deactivate").status_code == 200
+    assert login(client, "Cashier", "593803").status_code == 401
+
+    restored = as_user(client, OWNER, "POST", f"/api/users/{CASHIER}/reactivate")
+    assert restored.status_code == 200 and restored.json()["active"] == 1
+    assert login(client, "Cashier", "593803").status_code == 200
+    [entry] = audit(db, "user_reactivated")
+    assert entry["user"] == OWNER and entry["details"] == {"by": OWNER} and entry["ref"] == f"user:{CASHIER}"
+
+    repeated = as_user(client, OWNER, "POST", f"/api/users/{CASHIER}/reactivate")
+    assert repeated.status_code == 200 and repeated.json()["active"] == 1
+    assert len(audit(db, "user_reactivated")) == 1
+
+
+@pytest.mark.parametrize("uid", [MANAGER, CASHIER, VIEWER])
+def test_only_the_owner_can_reactivate_users(env, uid):
+    client, db = env
+    target = MANAGER if uid == CASHIER else CASHIER
+    assert as_user(client, OWNER, "POST", f"/api/users/{target}/deactivate").status_code == 200
+    refused = as_user(client, uid, "POST", f"/api/users/{target}/reactivate")
+    assert refused.status_code == 403
+    assert q(db, "SELECT active FROM users WHERE id=?", (target,)) == [(0,)]
+    assert audit(db, "user_reactivated") == []
+
+
 # ---------- PIN set / reset ----------
 def test_owner_resets_a_pin_old_pin_stops_new_pin_works_sessions_end_no_pin_is_logged(env):
     client, db = env

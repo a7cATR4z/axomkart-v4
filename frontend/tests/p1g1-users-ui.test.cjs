@@ -92,7 +92,7 @@ test("names are escaped", async () => {
   assert.match(ui.rows(), /&lt;b&gt;M&lt;\/b&gt;/);
 });
 
-test("only a locked user gets Unlock, only an active user gets Deactivate, an inactive one gets neither", async () => {
+test("locked users get Unlock, active users get Deactivate, and inactive users get Reactivate", async () => {
   const ui = load();
   await ui.show();
   const rowOf = id => ui.rows().split("<tr").find(r => r.includes(`data-user-id="${id}"`)) || "";
@@ -100,6 +100,7 @@ test("only a locked user gets Unlock, only an active user gets Deactivate, an in
   assert.doesNotMatch(rowOf(2), /data-user-unlock/);
   assert.match(rowOf(2), /data-user-deactivate="2"/);
   assert.doesNotMatch(rowOf(5), /data-user-deactivate|data-user-unlock/);
+  assert.match(rowOf(5), /data-user-reactivate="5"/);
 });
 
 test("the owner's own row has no role change and no Deactivate, so they cannot lock themselves out from here", async () => {
@@ -236,7 +237,7 @@ test("deactivate asks first, warns it cannot be undone from this screen, then po
   await ui.click("[data-user-deactivate]", { userDeactivate: "2" });
   assert.match(ui.confirms[0], /Ravi/);
   assert.match(ui.confirms[0], /signed out/i);
-  assert.match(ui.confirms[0], /cannot be undone|not be undone|cannot reactivate/i);
+  assert.match(ui.confirms[0], /owner reactivates|owner can reactivate/i);
   assert.deepEqual(posts(ui)[0], { url: "/api/users/2/deactivate", method: "POST", body: undefined });
 });
 
@@ -245,6 +246,17 @@ test("declining the deactivate confirmation sends nothing", async () => {
   await ui.show();
   await ui.click("[data-user-deactivate]", { userDeactivate: "2" });
   assert.equal(posts(ui).length, 0);
+});
+
+test("reactivate asks for confirmation, posts to the owner route, and reloads the user list", async () => {
+  const ui = load();
+  await ui.show();
+  await ui.click("[data-user-reactivate]", { userReactivate: "5" });
+  assert.match(ui.confirms[0], /Gone/);
+  assert.match(ui.confirms[0], /existing PIN/i);
+  assert.deepEqual(posts(ui)[0], { url: "/api/users/5/reactivate", method: "POST", body: undefined });
+  assert.match(ui.notice(), /reactivated/i);
+  assert.equal(ui.calls.filter(c => c.method === "GET").length, 2);
 });
 
 test("unlock posts to the unlock route and reloads", async () => {
@@ -291,7 +303,7 @@ test("index.html has the nav button, the section, the forms and the script", () 
   for (const id of ["users-view", "users-notice", "users-rows", "user-create-form", "user-pin-form", "user-pin-user", "users-refresh"]) {
     assert.ok(html.includes(`id="${id}"`), id);
   }
-  assert.match(html, /<script src="\/users\.js\?v=p1g1-approvals-20261206" defer><\/script>/);
+  assert.match(html, /<script src="\/users\.js\?v=p1g1-user-reactivation-20261206" defer><\/script>/);
   assert.match(read("app.js"), /users:"Users"/);
   assert.match(read("app.js"), /v==="users"&&window\.loadUsersView/);
 });

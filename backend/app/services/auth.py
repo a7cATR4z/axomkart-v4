@@ -434,6 +434,16 @@ def deactivate_user(db, user_id: int, *, actor_id: int) -> dict:
     return db.one("SELECT id, name, role, active FROM users WHERE id = :i", {"i": user_id})
 
 
+def reactivate_user(db, user_id: int, *, actor_id: int) -> dict:
+    """Restore a deactivated user's access. The owner must perform this; audit only a real state change."""
+    with atomic(db, immediate=True):
+        target = _user_or_404(db, user_id)
+        if not target["active"]:
+            db.execute("UPDATE users SET active = 1 WHERE id = :i", {"i": user_id})
+            _audit(db, actor_id, "user_reactivated", f"user:{user_id}", {"by": actor_id})
+    return db.one("SELECT id, name, role, active FROM users WHERE id = :i", {"i": user_id})
+
+
 def admin_list(db) -> list[dict]:
     """Owner's user list: who exists, their role, whether a PIN is set and whether they are locked out right now."""
     t = now()

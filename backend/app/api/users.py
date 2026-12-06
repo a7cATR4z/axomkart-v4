@@ -65,6 +65,11 @@ def deactivate_user(user_id: int, owner: Principal = Depends(require_owner), db=
     return auth.deactivate_user(db, user_id, actor_id=owner.id)
 
 
+@router.post("/{user_id}/reactivate")
+def reactivate_user(user_id: int, owner: Principal = Depends(require_owner), db=Depends(get_db)):
+    return auth.reactivate_user(db, user_id, actor_id=owner.id)
+
+
 @router.post("/{user_id}/pin")
 def reset_pin(user_id: int, body: PinIn, owner: Principal = Depends(require_owner), db=Depends(get_db)):
     """Owner sets or resets a user's PIN. Ends that user's sessions and clears their lockout."""

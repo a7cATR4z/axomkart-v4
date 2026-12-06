@@ -48,6 +48,7 @@
       var actions = [];
       if (row.locked) actions.push('<button type="button" class="purchase-action" data-user-unlock="' + Number(row.id) + '">Unlock</button>');
       if (row.active && !own) actions.push('<button type="button" class="row-action" data-user-deactivate="' + Number(row.id) + '">Deactivate</button>');
+      if (!row.active) actions.push('<button type="button" class="purchase-action" data-user-reactivate="' + Number(row.id) + '">Reactivate</button>');
       return '<tr data-user-id="' + Number(row.id) + '"><td>' + esc(row.name) + (own ? '<div class="mini">You</div>' : "") + "</td><td>" +
         (row.active && !own ? roleSelect(row) : esc(row.role)) + "</td><td>" + flags.join(" ") + "</td><td>" + (actions.join(" ") || "—") + "</td></tr>";
     }).join("") : '<tr><td colspan="4" class="empty">No users.</td></tr>';
@@ -119,8 +120,14 @@
 
   async function onDeactivate(id) {
     var who = nameOf(id);
-    if (!window.confirm("Deactivate " + who + "? They are signed out at once and cannot log in. This screen cannot reactivate them, so it cannot be undone from here, and the name stays reserved.")) return;
+    if (!window.confirm("Deactivate " + who + "? They are signed out at once and cannot log in until an owner reactivates them. Their name and PIN remain reserved.")) return;
     await act("/api/users/" + encodeURIComponent(id) + "/deactivate", { method: "POST" }, who + " deactivated.");
+  }
+
+  async function onReactivate(id) {
+    var who = nameOf(id);
+    if (!window.confirm("Reactivate " + who + "? They will be able to log in again with their existing PIN.")) return;
+    await act("/api/users/" + encodeURIComponent(id) + "/reactivate", { method: "POST" }, who + " reactivated.");
   }
 
   async function onUnlock(id) {
@@ -132,6 +139,8 @@
     if (unlock) { return onUnlock(unlock.dataset.userUnlock); }
     var deactivate = event.target.closest("[data-user-deactivate]");
     if (deactivate) { return onDeactivate(deactivate.dataset.userDeactivate); }
+    var reactivate = event.target.closest("[data-user-reactivate]");
+    if (reactivate) { return onReactivate(reactivate.dataset.userReactivate); }
   });
   document.addEventListener("change", function (event) {
     var select = event.target.closest("[data-user-role]");
