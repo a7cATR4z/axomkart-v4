@@ -337,18 +337,38 @@ def _place_of_supply_approval(db, body: dict, check: dict, actor_role: str,
     return approver_id, None
 
 
+def _stock_shortfalls(db, lines: list[dict]) -> list[dict]:
+    """Stock items this bill would take below what is on hand, read-only: the same test _take_stock applies line by line
+    (need > on_hand), added up per stock item because a pack and its base item, or two lines of one item, share the stock.
+    Used by the preview (so the screen can ask for approval first) and by the override audit row."""
+    needed: dict[int, int] = {}
+    for line in lines:
+        needed[line["stock_item_id"]] = needed.get(line["stock_item_id"], 0) + line["stock_qty"]
+    out = []
+    for stock_item_id, need in needed.items():
+        row = db.one("SELECT qty_milli FROM stock_valuation WHERE item_id = :i", {"i": stock_item_id})
+        on_hand = row["qty_milli"] if row else 0
+        if need > on_hand:
+            item = db.one("SELECT sku, name FROM items WHERE id = :i", {"i": stock_item_id})
+            out.append({"item_id": stock_item_id, "sku": item["sku"], "name": item["name"],
+                        "on_hand_milli": on_hand, "needed_milli": need})
+    return out
+
+
 def preview(db, body: dict) -> dict:
     """What the screen shows before payment. Nothing is saved."""
     today = now_ist()[:10]
     priced = _price(db, body, today)
     _check_batches(db, priced["lines"], today)
     required, _limit, _role = _approval_required(db, body, priced)
+    shortfalls = _stock_shortfalls(db, priced["lines"])
     keep = ("item_id", "product", "batch_id", "qty_milli", "unit_price", "discount_bp", "gross", "discount",
             "whole_bill_discount_paise", "taxable",
             "gst_rate_bp", "cgst", "sgst", "line_total")
     priced["lines"] = [{k: l[k] for k in keep} for l in priced["lines"]]
     priced.pop("_approval_lines", None)
     priced["approval_required"] = required
+    priced["stock_shortfalls"] = shortfalls
     priced["place_of_supply_check"] = _customer_check(db, body)[1]
     return priced
 
@@ -503,6 +523,7 @@ def _create_bill_locked(db, body: dict) -> tuple[dict | None, tuple[int, str] | 
         return None, refusal
     payments = _check_payments(body, priced)
     _check_batches(db, priced["lines"], today)
+    override_shortfalls = _stock_shortfalls(db, priced["lines"]) if override_by is not None else []
     credit_due = sum(p["amount"] for p in payments if p["mode"] == "credit")
 
     invoice_no = _next_invoice_no(db)
@@ -554,6 +575,10 @@ def _create_bill_locked(db, body: dict) -> tuple[dict | None, tuple[int, str] | 
                       details={"approved_by": approved_by, "cashier_id": body["cashier_id"],
                                "discount_paise": priced["discount_total"]},
                       amount=priced["discount_total"])
+    if override_shortfalls:
+        support.audit(db, user_id=override_by, action="bill_stock_override_approved", reference=invoice_no,
+                      details={"approved_by": override_by, "cashier_id": body["cashier_id"],
+                               "lines": [{k: v for k, v in s.items() if k != "name"} for s in override_shortfalls]})
     if pos_approved_by is not None:
         support.audit(db, user_id=pos_approved_by, action="bill_gstin_other_state_approved", reference=invoice_no,
                       details={"customer_id": customer["id"], "customer_code": customer["code"],

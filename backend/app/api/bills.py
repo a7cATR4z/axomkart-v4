@@ -43,6 +43,18 @@ class BillIn(BaseModel):
     payments: list[PaymentIn] | None = None                         # required to post; ignored by the preview
 
 
+def one_approver_for_override(user: Principal, data: dict) -> None:
+    """A bill carries one approver_pin, so a stock override approved by someone else cannot also be combined with a discount or
+    buyer-GSTIN approval by a third person. Refuse that before any PIN is checked, so nobody's wrong-PIN count is burned."""
+    override = data["override_by"]
+    if override is None or override == user.id:
+        return
+    others = {data["discount_approved_by"], data["place_of_supply_approved_by"]} - {None, user.id, override}
+    if others:
+        raise ServiceError(400, "Use one approver for the stock override and the other approvals on this bill: "
+                                "choose the same owner or manager for all of them.")
+
+
 @router.post("/preview")
 def preview_bill(body: BillIn, user: Principal = Depends(require_user), db=Depends(get_db)):
     data = body.model_dump(mode="json")
@@ -55,6 +67,7 @@ def preview_bill(body: BillIn, user: Principal = Depends(require_user), db=Depen
 def create_bill(body: BillIn, response: Response, idempotency_key: str | None = Header(default=None),
                 user: Principal = Depends(require_user), db=Depends(get_db)):
     data = body.model_dump(mode="json")
+    one_approver_for_override(user, data)
     check_approver(db, user, data["override_by"], data["approver_pin"])
     data["cashier_id"] = user.id
     document, replayed = billing.create_bill(db, data, idempotency_key)

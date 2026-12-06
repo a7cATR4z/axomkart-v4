@@ -137,11 +137,12 @@ def test_preview_lists_the_shortfall_with_what_is_on_hand_and_what_is_needed(env
 
 def test_preview_adds_the_same_item_across_lines(env):
     client, db = env
-    body = sale(1500)
-    body["lines"].append({"item_id": 4, "qty_milli": 1500})
+    body = sale(2000)
+    body["lines"].append({"item_id": 4, "qty_milli": 2000})
     r = call(client, CASHIER, "POST", "/api/bills/preview", body)
+    assert r.status_code == 200, r.text
     assert r.json()["stock_shortfalls"] == [
-        {"item_id": 4, "sku": "BISC", "name": "Biscuit", "on_hand_milli": STOCK_ON_HAND, "needed_milli": 3000}]
+        {"item_id": 4, "sku": "BISC", "name": "Biscuit", "on_hand_milli": STOCK_ON_HAND, "needed_milli": 4000}]
 
 
 def test_preview_reports_an_item_that_has_never_been_stocked(env):

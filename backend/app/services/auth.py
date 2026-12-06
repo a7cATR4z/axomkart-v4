@@ -434,6 +434,30 @@ def deactivate_user(db, user_id: int, *, actor_id: int) -> dict:
     return db.one("SELECT id, name, role, active FROM users WHERE id = :i", {"i": user_id})
 
 
+def admin_list(db) -> list[dict]:
+    """Owner's user list: who exists, their role, whether a PIN is set and whether they are locked out right now."""
+    t = now()
+    rows = db.all("SELECT id, name, role, active, pin_hash IS NOT NULL AS has_pin FROM users ORDER BY id")
+    return [{"id": r["id"], "name": r["name"], "role": r["role"], "active": r["active"], "has_pin": bool(r["has_pin"]),
+             "locked": _read_lock(db, r["id"])[1] > t} for r in rows]
+
+
+def set_role(db, user_id: int, role, *, actor_id: int) -> dict:
+    """Owner assigns a role. The same role is a no-change. The last active owner cannot be given another role."""
+    if role not in ROLES:
+        raise ServiceError(422, "Role must be one of: " + ", ".join(ROLES))
+    with atomic(db, immediate=True):
+        target = _user_or_404(db, user_id)
+        if target["role"] != role:
+            if target["role"] == "owner" and target["active"]:
+                others = db.one("SELECT COUNT(*) AS n FROM users WHERE role = 'owner' AND active = 1 AND id <> :i", {"i": user_id})["n"]
+                if others == 0:
+                    raise ServiceError(409, "The last active owner cannot be given another role. Make someone else an owner first.")
+            db.execute("UPDATE users SET role = :r WHERE id = :i", {"r": role, "i": user_id})
+            _audit(db, actor_id, "user_role_changed", f"user:{user_id}", {"by": actor_id, "from": target["role"], "to": role})
+    return db.one("SELECT id, name, role, active FROM users WHERE id = :i", {"i": user_id})
+
+
 def create_user(db, name, role, pin, *, actor_id: int) -> dict:
     name = name.strip() if isinstance(name, str) else ""
     if not name:
@@ -447,6 +471,7 @@ def create_user(db, name, role, pin, *, actor_id: int) -> dict:
     with atomic(db, immediate=True):
         uid = db.execute("INSERT INTO users(name, role, pin_hash) VALUES (:n, :r, :h)",
                          {"n": name, "r": role, "h": hash_pin(pin, pepper) if pin is not None else None}).lastrowid
+        _audit(db, actor_id, "user_created", f"user:{uid}", {"by": actor_id, "role": role})
         if pin is not None:
             _audit(db, actor_id, "pin_set", f"user:{uid}", {"by": actor_id})
     return {"id": uid, "name": name, "role": role, "active": 1}

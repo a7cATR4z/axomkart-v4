@@ -19,6 +19,13 @@ def list_users(active: int | None = None, conn=Depends(get_conn)):
     return fetch_all(conn, "users", active, COLUMNS)
 
 
+@router.get("/admin")
+def list_users_admin(owner: Principal = Depends(require_owner), db=Depends(get_db)):
+    """Owner only. Same people as the plain list plus has_pin and locked, so the owner can see who needs a PIN or an unlock.
+    Declared before /{user_id} so that "admin" is not read as an id. No hash and no PIN is ever returned."""
+    return auth.admin_list(db)
+
+
 @router.get("/{user_id}")
 def get_user(user_id: int, conn=Depends(get_conn)):
     return fetch_one(conn, "users", user_id, "User", COLUMNS)
@@ -37,9 +44,20 @@ class PinIn(BaseModel):
     pin: str = Field(min_length=1, max_length=32)
 
 
+class RoleIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    role: Literal["owner", "manager", "cashier", "viewer"]
+
+
 @router.post("", status_code=201)
 def create_user(body: UserCreate, owner: Principal = Depends(require_owner), db=Depends(get_db)):
     return auth.create_user(db, body.name, body.role, body.pin, actor_id=owner.id)
+
+
+@router.post("/{user_id}/role")
+def change_role(user_id: int, body: RoleIn, owner: Principal = Depends(require_owner), db=Depends(get_db)):
+    """Owner only. Takes effect on the user's next request; the last active owner cannot be given another role."""
+    return auth.set_role(db, user_id, body.role, actor_id=owner.id)
 
 
 @router.post("/{user_id}/deactivate")

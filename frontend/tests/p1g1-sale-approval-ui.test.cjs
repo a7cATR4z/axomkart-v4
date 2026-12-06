@@ -27,8 +27,8 @@ const needsPos = { status: "needs_approval", reason: "out_of_state", message: "B
 
 test("approversOf lists only active owners and managers, never cashiers or viewers", () => {
   const c = checkout();
-  assert.deepEqual(c.approversOf(USERS).map(u => u.id), [1, 2]);
-  assert.deepEqual(c.approversOf(null), []);
+  assert.deepEqual(Array.from(c.approversOf(USERS), u => u.id), [1, 2]);       // Array.from: the array comes from another vm realm
+  assert.equal(c.approversOf(null).length, 0);
 });
 
 test("stockApprovalView shows only when the preview lists a shortfall for the customer still selected", () => {

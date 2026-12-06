@@ -1,4 +1,5 @@
 """Shared master-data helpers."""
+from app.services import c6_support
 from app.services.db import Db
 from app.services.ledger import atomic
 
@@ -85,3 +86,9 @@ def customer_locked_fields(current: dict, has_bills: bool) -> tuple[str, ...]:
 
 def customer_lock_violations(current: dict, data: dict, locked: tuple[str, ...]) -> list[str]:
     return [field for field in locked if field in data and _blank(data[field]) != _blank(current.get(field))]
+
+
+def audit_master_change(db, *, actor_id: int, table: str, row_id: int, action: str) -> None:
+    """One audit_log row for a real deactivate/reactivate of a master record. Names the actor; holds no other data."""
+    c6_support.audit(db, user_id=actor_id, action=action, reference=f"{table}:{row_id}",
+                     details={"by": actor_id, "table": table, "id": row_id})

@@ -8,6 +8,9 @@ from fastapi import HTTPException
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
+from app.services.db import Db
+from app.services.master_data import audit_master_change
+
 
 def db_error(exc: IntegrityError) -> HTTPException:
     message = str(exc.orig)
@@ -67,16 +70,20 @@ def update_row(conn, table: str, row_id: int, data: dict, label: str) -> dict:
     return fetch_one(conn, table, row_id, label)
 
 
-def deactivate_row(conn, table: str, row_id: int, label: str, columns: str = "*") -> dict:
-    fetch_one(conn, table, row_id, label)  # 404 if missing
+def deactivate_row(conn, table: str, row_id: int, label: str, columns: str = "*", actor_id: int | None = None) -> dict:
+    current = fetch_one(conn, table, row_id, label)  # 404 if missing
     conn.execute(text(f"UPDATE {table} SET active = 0 WHERE id = :id"), {"id": row_id})
+    if actor_id is not None and current["active"]:
+        audit_master_change(Db(conn), actor_id=actor_id, table=table, row_id=row_id, action="master_deactivated")
     conn.commit()
     return fetch_one(conn, table, row_id, label, columns)
 
 
-def reactivate_row(conn, table: str, row_id: int, label: str, columns: str = "*") -> dict:
+def reactivate_row(conn, table: str, row_id: int, label: str, columns: str = "*", actor_id: int | None = None) -> dict:
     """Set active = 1 on one row and change nothing else. Mirror of deactivate_row; already active is a no-change."""
-    fetch_one(conn, table, row_id, label)  # 404 if missing
+    current = fetch_one(conn, table, row_id, label)  # 404 if missing
     conn.execute(text(f"UPDATE {table} SET active = 1 WHERE id = :id AND active = 0"), {"id": row_id})
+    if actor_id is not None and not current["active"]:
+        audit_master_change(Db(conn), actor_id=actor_id, table=table, row_id=row_id, action="master_reactivated")
     conn.commit()
     return fetch_one(conn, table, row_id, label, columns)

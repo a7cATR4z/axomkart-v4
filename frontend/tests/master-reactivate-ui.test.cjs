@@ -39,7 +39,7 @@ function load({ data = {}, fail = {} } = {}) {
     return { ok: true, status: 200, json: async () => (url in data ? data[url] : []) };
   };
   let refreshed = 0;
-  const window = { AxomKartMoney: { parse: () => 0 }, refreshAxomMasterData: async () => { refreshed++; } };
+  const window = { AxomKartMoney: { parse: () => 0 }, refreshAxomMasterData: async () => { refreshed++; }, axomUser: { id: 1, role: "owner" } };   // P1G1: only owner or manager is offered Deactivate/Reactivate
   const context = { document, fetch, window, money: v => "Rs " + v, FormData: class {}, setTimeout: () => 0, clearTimeout() {}, console };
   vm.runInNewContext(MASTERS + "\n;this.__M=M;this.__load=loadMaster;this.__render=renderMaster;", context);
   const click = async dataset => {                                // a click on an element carrying one data-* attribute

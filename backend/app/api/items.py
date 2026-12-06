@@ -4,11 +4,12 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from app.api.crud import fetch_all, fetch_one
+from app.api.security import Principal, require_master_admin
 from app.db.deps import get_conn
 from app.services.db import Db
 from app.services.errors import ServiceError
 from app.services.ledger import atomic
-from app.services.master_data import item_has_history
+from app.services.master_data import audit_master_change, item_has_history
 
 router = APIRouter(prefix="/api/items", tags=["items"])
 
@@ -124,10 +125,10 @@ def update_item(item_id: int, body: ItemUpdate, conn=Depends(get_conn)):
 
 
 @router.post("/{item_id}/deactivate")
-def deactivate_item(item_id: int, conn=Depends(get_conn)):
+def deactivate_item(item_id: int, user: Principal = Depends(require_master_admin), conn=Depends(get_conn)):
     db = Db(conn)
     with atomic(db, immediate=True):
-        fetch_one(conn, "items", item_id, "Item")
+        current = fetch_one(conn, "items", item_id, "Item")
         active_pack = db.one(
             "SELECT id FROM items WHERE base_item_id = :id AND active = 1 LIMIT 1", {"id": item_id}
         )
@@ -140,13 +141,15 @@ def deactivate_item(item_id: int, conn=Depends(get_conn)):
         if draft_purchase is not None:
             raise ServiceError(409, f"Item has draft purchase {draft_purchase['id']}; edit or discard it before deactivating this item.")
         db.execute("UPDATE items SET active = 0 WHERE id = :id", {"id": item_id})
+        if current["active"]:
+            audit_master_change(db, actor_id=user.id, table="items", row_id=item_id, action="master_deactivated")
         updated = fetch_one(conn, "items", item_id, "Item")
     # Remaining stock stays in the ledger and remains visible through /api/stock.
     return updated
 
 
 @router.post("/{item_id}/reactivate")
-def reactivate_item(item_id: int, conn=Depends(get_conn)):
+def reactivate_item(item_id: int, user: Principal = Depends(require_master_admin), conn=Depends(get_conn)):
     """Only the active flag changes. A pack stays inactive until its base is active (the same rule create, update and the
     importer already apply: an inactive base cannot have an active pack). Already active is a no-change."""
     db = Db(conn)
@@ -160,5 +163,6 @@ def reactivate_item(item_id: int, conn=Depends(get_conn)):
                         409, f"Reactivate the base item {base['sku']} first; a pack cannot be active while its base is inactive."
                     )
             db.execute("UPDATE items SET active = 1 WHERE id = :id", {"id": item_id})
+            audit_master_change(db, actor_id=user.id, table="items", row_id=item_id, action="master_reactivated")
         updated = fetch_one(conn, "items", item_id, "Item")
     return updated

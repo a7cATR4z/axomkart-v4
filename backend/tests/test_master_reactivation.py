@@ -74,7 +74,12 @@ def only_active_changed(before, after, table, row_id):
     """Assert the two snapshots differ in exactly one cell: table.row_id.active went 0 -> 1."""
     assert before.keys() == after.keys()
     for name in before:
-        if name != table:
+        if name == "audit_log":
+            # P1G1: a real reactivation writes exactly one audit row naming the actor; every earlier row is untouched.
+            assert after[name][:len(before[name])] == before[name], "an existing audit row changed"
+            added = after[name][len(before[name]):]
+            assert len(added) == 1 and added[0]["action"] == "master_reactivated" and added[0]["reference"] == f"{table}:{row_id}", added
+        elif name != table:
             assert before[name] == after[name], f"table {name} changed"
     assert len(before[table]) == len(after[table])
     changed = 0
@@ -134,7 +139,7 @@ def test_reactivation_changes_only_the_active_flag_of_the_selected_record(env, w
     assert response.status_code == 200, response.text
     assert response.json()["id"] == rid and response.json()["active"] == 1
     after = snapshot(db_path)
-    only_active_changed(before, after, kind, rid)                          # history, stock, ledger, audit_log, barcodes: all identical
+    only_active_changed(before, after, kind, rid)                          # history, stock, ledger, barcodes: identical; audit_log: one new row
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -208,15 +213,22 @@ def test_reactivate_needs_a_session_and_the_csrf_header(env, world, kind):
 
 @pytest.mark.parametrize("kind", KINDS)
 @pytest.mark.parametrize("role", ["cashier", "viewer"])
-def test_reactivate_has_the_same_role_rule_as_deactivate_any_signed_in_user(env, world, kind, role):
-    """CURRENT POLICY, not a recommendation: deactivate has no role check today, so reactivate has none either.
-    If the owner wants owner/manager-only, deactivate and reactivate should change together in a separate decision."""
-    client, _ = env
+def test_deactivate_and_reactivate_share_one_role_rule_owner_or_manager_only(env, world, kind, role):
+    """POLICY (owner decision, P1G1): Owner and Manager may deactivate and reactivate; Cashier and Viewer are refused (403) on both.
+    The full role matrix, audit rows and no-change cases are in test_p1g1_master_roles.py."""
+    client, db_path = env
     actor = 2 if role == "cashier" else client.seed_user("Viewer", "viewer")
-    with client.acting_as(actor):
+    with client.acting_as(1):
         assert client.post(f"/api/{kind}/{world[kind]}/deactivate").status_code == 200
+    before = snapshot(db_path)
+    with client.acting_as(actor):
+        assert client.post(f"/api/{kind}/{world[kind]}/reactivate").status_code == 403
+    with client.acting_as(1):
         assert client.post(f"/api/{kind}/{world[kind]}/reactivate").status_code == 200
+    with client.acting_as(actor):
+        assert client.post(f"/api/{kind}/{world[kind]}/deactivate").status_code == 403
     assert client.get(f"/api/{kind}/{world[kind]}").json()["active"] == 1
+    assert snapshot(db_path)["audit_log"][len(before["audit_log"]):][0]["action"] == "master_reactivated"
 
 
 # ---------- item pack rule (the only dependency the current code enforces on the active flag) ----------

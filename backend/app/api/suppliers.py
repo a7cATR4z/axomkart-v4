@@ -2,6 +2,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from app.api.crud import deactivate_row, fetch_all, fetch_one, insert_row, reactivate_row, update_row
+from app.api.security import Principal, require_master_admin
 from app.db.deps import get_conn
 from app.services import opening
 from app.services.master_data import next_party_code
@@ -75,7 +76,7 @@ def update_supplier(supplier_id: int, body: SupplierUpdate, conn=Depends(get_con
 
 
 @router.post("/{supplier_id}/deactivate")
-def deactivate_supplier(supplier_id: int, conn=Depends(get_conn)):
+def deactivate_supplier(supplier_id: int, user: Principal = Depends(require_master_admin), conn=Depends(get_conn)):
     db = Db(conn)
     with atomic(db, immediate=True):
         fetch_one(conn, "suppliers", supplier_id, "Supplier")
@@ -84,10 +85,10 @@ def deactivate_supplier(supplier_id: int, conn=Depends(get_conn)):
         )
         if draft_purchase is not None:
             raise ServiceError(409, f"Supplier has draft purchase {draft_purchase['id']}; edit or discard it before deactivating this supplier.")
-        return deactivate_row(conn, "suppliers", supplier_id, "Supplier")
+        return deactivate_row(conn, "suppliers", supplier_id, "Supplier", actor_id=user.id)
 
 
 @router.post("/{supplier_id}/reactivate")
-def reactivate_supplier(supplier_id: int, conn=Depends(get_conn)):
+def reactivate_supplier(supplier_id: int, user: Principal = Depends(require_master_admin), conn=Depends(get_conn)):
     """Only the active flag changes; purchases, payments, balances and every other field stay as they were."""
-    return reactivate_row(conn, "suppliers", supplier_id, "Supplier")
+    return reactivate_row(conn, "suppliers", supplier_id, "Supplier", actor_id=user.id)

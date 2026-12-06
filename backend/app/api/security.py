@@ -39,6 +39,13 @@ def require_owner(user: Principal = Depends(require_user)) -> Principal:
     return user
 
 
+def require_master_admin(user: Principal = Depends(require_user)) -> Principal:
+    """Deactivating or reactivating a product, customer or supplier: Owner or Manager only (a Cashier or Viewer gets 403)."""
+    if user.role not in ("owner", "manager"):
+        raise ServiceError(403, "Only the owner or a manager can deactivate or reactivate records.")
+    return user
+
+
 def check_approver(db, user: Principal, approver_id: int | None, approver_pin: str | None) -> None:
     """A second person approving (approved_by / override_by) must prove it with their own PIN; the logged-in user may approve
     as themselves. An id that is missing or inactive is left for the business rule, which refuses it with its usual error."""

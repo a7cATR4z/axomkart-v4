@@ -110,8 +110,86 @@
     return body;
   }
 
+  // ---- Insufficient-stock override (Priority 1 / group 1). The server decides; the screen only asks for the approver. ----
+  // A bill carries ONE approver_pin, so one approver covers every approval on it: discount, buyer GSTIN state and stock.
+  function htmlEscape(value) {
+    return String(value == null ? "" : value).replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+  }
+
+  function approversOf(users) {
+    return (Array.isArray(users) ? users : []).filter((u) => u && u.active && (u.role === "owner" || u.role === "manager"));
+  }
+
+  function shortfallsOf(p) {
+    return p && Array.isArray(p.stock_shortfalls) ? p.stock_shortfalls : [];
+  }
+
+  function sharedApproval(p) {
+    if (p && p.approval_required) return "discount";
+    return p && p.place_of_supply_check && p.place_of_supply_check.status === "needs_approval" ? "place_of_supply" : "";
+  }
+
+  function stockApprovalView(p, currentCustomerId) {
+    const list = shortfallsOf(p);
+    if (!list.length || (p.customer_id ?? null) !== (currentCustomerId ?? null)) return { show: false, shared: "", shortfalls: [] };
+    return { show: true, shared: sharedApproval(p), shortfalls: list };
+  }
+
+  function unitsText(milli) {
+    return String((Number(milli) || 0) / 1000);
+  }
+
+  function describeShortfall(s) {
+    return s.sku + " · " + s.name + ": " + unitsText(s.on_hand_milli) + " in stock, " + unitsText(s.needed_milli) + " needed";
+  }
+
+  function applyStockOverride(body, p, choice) {
+    if (!shortfallsOf(p).length) return body;
+    const meId = Number(choice && choice.meId) || 0;
+    const selfApprover = choice && (choice.meRole === "owner" || choice.meRole === "manager") && meId > 0;
+    const already = Number(body.discount_approved_by) || Number(body.place_of_supply_approved_by) || 0;
+    if (already > 0) { body.override_by = already; return body; }         // that approval's PIN is already in the body
+    if (sharedApproval(p)) { if (selfApprover) body.override_by = meId; return body; }
+    const approverId = Number(choice && choice.approverId) || 0;
+    if (!(approverId > 0)) return body;
+    if (pinNeeded(approverId, meId)) {
+      const pin = String(choice.pin || "");
+      if (!pin) return body;                                              // no PIN, no override: the guard stops the sale
+      body.approver_pin = pin;
+    }
+    body.override_by = approverId;
+    return body;
+  }
+
+  function stockOverrideMissing(body, p) {
+    return shortfallsOf(p).length > 0 && !(Number(body && body.override_by) > 0);
+  }
+
+  function stockApprovalHtml(view, ctx) {
+    const lines = view.shortfalls.map((s) => "<li>" + htmlEscape(describeShortfall(s)) + "</li>").join("");
+    const head = '<p class="helper"><b>Not enough stock.</b> Selling past the stock on hand needs an owner or manager to approve.</p><ul class="shortfall-list">' + lines + "</ul>";
+    if (view.shared) {
+      const what = view.shared === "discount" ? "discount" : "buyer GSTIN check";
+      return head + '<p class="helper">The same approver chosen above for the ' + what + " also approves this stock override.</p>";
+    }
+    const approvers = approversOf(ctx.users);
+    if (!approvers.length) return head + '<p class="helper">No owner or manager is available to approve. Ask the owner to add one on the Users screen.</p>';
+    const me = ctx.me || {};
+    const selfApprover = me.role === "owner" || me.role === "manager";
+    const chosen = String(ctx.priorId || (selfApprover ? me.id : ""));
+    const who = approvers.map((u) => htmlEscape(u.name) + " (" + htmlEscape(u.role) + ")").join(", ");
+    const note = selfApprover
+      ? "You can approve this yourself - no PIN needed. Or choose another owner or manager and enter their own PIN."
+      : "You cannot approve your own stock override; choose an owner or manager and enter their own PIN.";
+    const options = approvers.map((u) => '<option value="' + Number(u.id) + '"' + (String(u.id) === chosen ? " selected" : "") + ">" + htmlEscape(u.name) + " (" + htmlEscape(u.role) + ")</option>").join("");
+    const pinHidden = !pinNeeded(chosen, me.id) && chosen !== "";
+    return head + '<p class="form-hint">Who can approve: ' + who + ". " + note + '</p><label class="field">Approver *<select id="stock-approved-by"><option value="">Choose owner or manager</option>' + options +
+      '</select></label><label class="field" id="stock-pin-field"' + (pinHidden ? " hidden" : "") + '>Approver PIN *<input id="stock-approver-pin" type="password" inputmode="numeric" maxlength="6" autocomplete="off" value="' + htmlEscape(ctx.priorPin || "") + '"></label>';
+  }
+
   root.AxomSaleCheckout = {
     createPendingKeyStore, createAttemptStore, tenderTotal, validateTenders, dropZeroTenderRows, saleReviewMatches,
     placeOfSupplyView, pinNeeded, applyPlaceOfSupplyApproval,
+    approversOf, stockApprovalView, describeShortfall, applyStockOverride, stockOverrideMissing, stockApprovalHtml,
   };
 })(window);
