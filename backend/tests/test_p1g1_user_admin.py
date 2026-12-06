@@ -247,11 +247,13 @@ def test_the_last_active_owner_cannot_be_deactivated(env):
 
 def test_owner_reactivates_a_deactivated_user_with_existing_pin_and_audits_only_a_real_change(env):
     client, db = env
+    assert as_user(client, CASHIER, "GET", "/api/auth/me").status_code == 200  # keep a live session token
     assert as_user(client, OWNER, "POST", f"/api/users/{CASHIER}/deactivate").status_code == 200
     assert login(client, "Cashier", "593803").status_code == 401
 
     restored = as_user(client, OWNER, "POST", f"/api/users/{CASHIER}/reactivate")
     assert restored.status_code == 200 and restored.json()["active"] == 1
+    assert as_user(client, CASHIER, "GET", "/api/auth/me").status_code == 401  # reactivation must not revive the old session
     assert login(client, "Cashier", "593803").status_code == 200
     [entry] = audit(db, "user_reactivated")
     assert entry["user"] == OWNER and entry["details"] == {"by": OWNER} and entry["ref"] == f"user:{CASHIER}"
