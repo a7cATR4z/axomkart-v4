@@ -27,6 +27,7 @@ from app.api.cash_movements import router as cash_movements_router
 from app.api.company_profile import router as company_profile_router
 from app.api.period_lock import router as period_lock_router
 from app.api.gst import router as gst_router
+from app.api.gst_uqc import router as gst_uqc_router
 from app.api.fy_close import router as fy_close_router
 from app.api.expenses import router as expenses_router
 from app.api.profit_and_loss import router as profit_and_loss_router
@@ -64,6 +65,7 @@ app.include_router(cash_movements_router, dependencies=PROTECTED)
 app.include_router(company_profile_router, dependencies=PROTECTED)
 app.include_router(period_lock_router, dependencies=PROTECTED)
 app.include_router(gst_router, dependencies=PROTECTED)
+app.include_router(gst_uqc_router, dependencies=PROTECTED)
 app.include_router(fy_close_router, dependencies=PROTECTED)
 app.include_router(batches_router, dependencies=PROTECTED)
 app.include_router(supplier_payments_router, dependencies=PROTECTED)
