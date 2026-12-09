@@ -29,6 +29,8 @@ EXPECTED_RESPONSE_KEYS = {
     "report_status", "opening", "counts", "data_gaps", "outward", "hsn_summary",
     "filing_readiness", "warnings", "readiness_reasons", "labels", "ledger_bridge",
     "exceptions", "unclassified_movements",
+    # P1G2 S2 (deliberate): operational UQC fields; none of them can mean ready to file
+    "uqc_status", "review_required", "uqc_readiness_reasons", "uqc_notice",
 }
 LEDGER_BRIDGE_CODES = {"1000", "1010", "1201", "1202", "1203", "2100", "2101", "2102", "2200"}
 OUTWARD_ROW_KEYS = {"gst_rate_bp", "taxable_paise", "cgst_paise", "sgst_paise", "igst_paise", "document_count"}
@@ -257,7 +259,8 @@ def test_slice_a_owner_manager_get_approved_report_shape(gst_env, user_id):
         "orphan_documents", "orphan_journals", "draft_purchases", "undated_drafts",
         "unclassified_ledger_movement"}
     assert report["labels"]["input_tax"] == "per_books_eligibility_not_assessed"
-    assert report["labels"]["hsn_quantity"] == "unavailable_unit_uqc_not_saved"
+    # P1G2 S2 (deliberate): the stale "unavailable_unit_uqc_not_saved" label is replaced by a computed operational value
+    assert report["labels"]["hsn_quantity"] == "operational_unverified"
     assert report["labels"]["returns"] == "operational_workings_not_statutory_gst_credit_notes"
     assert report["labels"]["gstin_history"] == "uses_current_customer_master_not_sale_time_snapshot"
     assert report["labels"]["cess"] == (
@@ -432,7 +435,10 @@ def test_t02_rate_grouping_hsn_missing_bucket_and_multiline_journal(gst_env):
          "igst_paise": 0, "document_count": 1},
     ]
     hsn_rows = report["hsn_summary"]
-    expected_hsn_keys = {"hsn", "gst_rate_bp", "taxable_paise", "cgst_paise", "sgst_paise", "igst_paise"}
+    expected_hsn_keys = {"hsn", "gst_rate_bp", "taxable_paise", "cgst_paise", "sgst_paise", "igst_paise",
+                         # P1G2 S2 (deliberate): UQC, exact integer quantities and review flags; amounts are unchanged
+                         "uqc", "mapping_status", "unit_labels", "sale_qty_milli", "return_qty_milli", "total_qty_milli",
+                         "total_qty_display_3dp_operational", "review_flags"}
     assert all(set(row) == expected_hsn_keys for row in hsn_rows)
     hsn_by_key = {(row["hsn"], row["gst_rate_bp"]): row for row in hsn_rows if row["hsn"]}
     assert (hsn_by_key[("TEST-HSN-A", 1800)]["taxable_paise"],

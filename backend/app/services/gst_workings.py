@@ -3,6 +3,7 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 import re
 
+from app.services import gst_uqc, uqc_map
 from app.services.errors import ServiceError
 
 IST = timezone(timedelta(hours=5, minutes=30))   # fixed offset, same as ledger.py; no tzdata dependency on Windows
@@ -21,6 +22,87 @@ GAP_KEYS = ("gstin_exception_documents", "missing_hsn_lines", "unresolved_zero_r
 READINESS_ORDER = ("gstin_exception_documents", "missing_hsn", "unresolved_zero_rate_lines",
                    "document_journal_differences", "orphan_documents_or_journals", "draft_purchases",
                    "unclassified_ledger_movement", "unresolved_gst_opening")
+
+# P1G2 S2: HSN summary by (HSN, applied UQC, rate). Operational only: nothing here ever means "ready to file".
+UQC_FLAG_ORDER = ("uqc_unmapped", "uqc_oth_chosen", "fractional_qty_count_uqc", "net_qty_zero", "net_qty_negative",
+                  "mixed_uqc_same_hsn", "mapping_changed_in_period")
+UQC_INFORMATIONAL_FLAGS = frozenset({"mixed_uqc_same_hsn"})
+UQC_NOTICE = ("Operational only - NOT READY TO FILE. UQC codes are not verified against the live GSTR-1 UQC dropdown and the "
+              "portal's quantity precision is not verified; quantities are shown to three decimals for operational review only.")
+
+
+def format_milli_3dp(milli):
+    """Operational three-decimal display of an integer milli quantity, using integer arithmetic only."""
+    whole, fraction = divmod(abs(int(milli)), 1000)
+    return f"{'-' if int(milli) < 0 else ''}{whole}.{fraction:03d}"
+
+
+def _hsn_summary(db, lines, start, end):
+    """Group B2C outward lines by (HSN, applied UQC, rate). The UQC is resolved from the effective-dated S1 mapping using the
+    DOCUMENT date. Amounts are summed exactly as before; quantities are exact integer milli-units."""
+    by_unit, _ignored, _total = uqc_map.load_rows(db)
+    items = {row["id"]: (row["unit"], uqc_map.normalize_unit_key(row["unit"])) for row in db.all("SELECT id, unit FROM items")}
+    fractional_units = {uqc_map.normalize_unit_key(row["unit"]) for row in db.all("SELECT unit FROM items WHERE allow_fraction = 1")}
+    kinds = {entry["code"]: entry["proposed_kind"] for entry in gst_uqc.UQC_CODES}
+    groups = {}
+    for line in lines:
+        hsn = line["hsn"] if line["hsn"] and str(line["hsn"]).strip() else None
+        label, unit_key = items.get(line["item_id"], ("", ""))
+        uqc = uqc_map.resolve(by_unit.get(unit_key, []), line["doc_date"])
+        group = groups.setdefault((hsn, uqc, int(line["gst_rate_bp"])), {
+            "taxable_paise": 0, "cgst_paise": 0, "sgst_paise": 0, "igst_paise": 0, "sale": 0, "ret": 0,
+            "labels": set(), "unit_keys": set(), "fractional_line": False})
+        for field in ("taxable", "cgst", "sgst", "igst"):
+            group[field + "_paise"] += line[field]
+        quantity = int(line["qty_milli"])
+        group["sale" if line["sign"] > 0 else "ret"] += quantity
+        if label:
+            group["labels"].add(label)
+        group["unit_keys"].add(unit_key)
+        if quantity % 1000:
+            group["fractional_line"] = True
+    uqcs_by_hsn = defaultdict(set)
+    for (hsn, uqc, _rate) in groups:
+        if hsn is not None and uqc is not None:
+            uqcs_by_hsn[hsn].add(uqc)
+    rows = []
+    for (hsn, uqc, rate), group in sorted(groups.items(), key=lambda item: (item[0][0] or "", item[0][1] or "", item[0][2])):
+        net = group["sale"] - group["ret"]
+        raised = set()
+        if uqc is None:
+            raised.add("uqc_unmapped")
+        elif uqc == "OTH":
+            raised.add("uqc_oth_chosen")
+        if kinds.get(uqc) == "count" and (group["fractional_line"] or group["unit_keys"] & fractional_units):
+            raised.add("fractional_qty_count_uqc")
+        if net == 0:
+            raised.add("net_qty_zero")
+        elif net < 0:
+            raised.add("net_qty_negative")
+        if hsn is not None and len(uqcs_by_hsn[hsn]) > 1:
+            raised.add("mixed_uqc_same_hsn")
+        if any(start <= effective_from <= end for key in group["unit_keys"] for effective_from, _code in by_unit.get(key, [])):
+            raised.add("mapping_changed_in_period")
+        rows.append({
+            "hsn": hsn, "gst_rate_bp": rate, "taxable_paise": group["taxable_paise"], "cgst_paise": group["cgst_paise"],
+            "sgst_paise": group["sgst_paise"], "igst_paise": group["igst_paise"], "uqc": uqc,
+            "mapping_status": "unmapped" if uqc is None else "mapped_oth" if uqc == "OTH" else "mapped",
+            "unit_labels": sorted(group["labels"]), "sale_qty_milli": group["sale"], "return_qty_milli": group["ret"],
+            "total_qty_milli": net, "total_qty_display_3dp_operational": format_milli_3dp(net),
+            "review_flags": [flag for flag in UQC_FLAG_ORDER if flag in raised]})
+    return rows
+
+
+def _uqc_summary(rows):
+    """Report-level UQC fields. There is deliberately no value that means ready."""
+    unmapped = any("uqc_unmapped" in row["review_flags"] for row in rows)
+    needs_review = [row for row in rows if set(row["review_flags"]) - UQC_INFORMATIONAL_FLAGS]
+    other_review = any(set(row["review_flags"]) - UQC_INFORMATIONAL_FLAGS - {"uqc_unmapped"} for row in rows)
+    return {"uqc_status": "unmapped_units" if unmapped else "operational_not_verified_for_filing",
+            "review_required": len(needs_review),
+            "uqc_readiness_reasons": (["unmapped_unit"] if unmapped else []) + (["uqc_quantity_review"] if other_review else []),
+            "uqc_notice": UQC_NOTICE,
+            "hsn_quantity_label": "unmapped_units" if unmapped else "operational_unverified"}
 
 
 def _period(period_type, period_key):
@@ -94,7 +176,7 @@ def _load_documents(db):
     lines = []
     for row in db.all("SELECT b.id, b.invoice_no, substr(b.bill_at,1,10) AS doc_date, b.customer_id, "
                       "trim(COALESCE(c.gstin,'')) AS gstin, bl.id AS line_id, bl.hsn, bl.gst_rate_bp, "
-                      "bl.taxable, bl.cgst, bl.sgst, bl.igst FROM bills b "
+                      "bl.taxable, bl.cgst, bl.sgst, bl.igst, bl.item_id AS item_id, bl.qty_milli AS qty_milli FROM bills b "
                       "JOIN bill_lines bl ON bl.bill_id=b.id LEFT JOIN customers c ON c.id=b.customer_id "
                       "WHERE b.status='posted' ORDER BY b.id,bl.id"):
         key = ("sale", str(row["id"]))
@@ -105,13 +187,14 @@ def _load_documents(db):
         doc = docs[-1]
         line = {"line_id": row["line_id"], "hsn": row["hsn"], "gst_rate_bp": row["gst_rate_bp"],
                 "taxable": int(row["taxable"]), "cgst": int(row["cgst"]), "sgst": int(row["sgst"]),
-                "igst": int(row["igst"]), "doc_key": key}
+                "igst": int(row["igst"]), "doc_key": key, "item_id": row["item_id"], "qty_milli": int(row["qty_milli"]),
+                "doc_date": row["doc_date"]}
         doc["lines"].append(line)
         lines.append(dict(line, gstin=row["gstin"], sign=1))
 
     for row in db.all("SELECT r.id, r.bill_id, substr(r.return_at,1,10) AS doc_date, b.invoice_no, "
                       "trim(COALESCE(c.gstin,'')) AS gstin, bl.hsn, bl.gst_rate_bp, "
-                      "rl.id AS line_id, rl.taxable, rl.cgst, rl.sgst, rl.igst "
+                      "rl.id AS line_id, rl.taxable, rl.cgst, rl.sgst, rl.igst, rl.item_id AS item_id, rl.qty_milli AS qty_milli "
                       "FROM sales_returns r JOIN bills b ON b.id=r.bill_id "
                       "JOIN sales_return_lines rl ON rl.return_id=r.id "
                       "JOIN bill_lines bl ON bl.id=rl.bill_line_id LEFT JOIN customers c ON c.id=b.customer_id "
@@ -124,7 +207,8 @@ def _load_documents(db):
         doc = docs[-1]
         line = {"line_id": row["line_id"], "hsn": row["hsn"], "gst_rate_bp": row["gst_rate_bp"],
                 "taxable": -int(row["taxable"]), "cgst": -int(row["cgst"]), "sgst": -int(row["sgst"]),
-                "igst": -int(row["igst"]), "doc_key": key}
+                "igst": -int(row["igst"]), "doc_key": key, "item_id": row["item_id"], "qty_milli": int(row["qty_milli"]),
+                "doc_date": row["doc_date"]}
         doc["lines"].append(line)
         lines.append(dict(line, gstin=row["gstin"], sign=-1))
 
@@ -260,17 +344,12 @@ def get_workings(db, period_type, period_key):
 
     zero_groups = defaultdict(lambda: {"line_count": 0, "taxable_paise": 0, "cgst_paise": 0,
                                        "sgst_paise": 0, "igst_paise": 0, "docs": set()})
-    hsn_groups = defaultdict(lambda: {"taxable_paise": 0, "cgst_paise": 0, "sgst_paise": 0,
-                                      "igst_paise": 0})
     missing_hsn = zero_lines = 0
     for line in b2c_lines:
         hsn = line["hsn"] if line["hsn"] and str(line["hsn"]).strip() else None
         rate = int(line["gst_rate_bp"])
         if hsn is None:
             missing_hsn += 1
-        group = hsn_groups[(hsn, rate)]
-        for field in ("taxable", "cgst", "sgst", "igst"):
-            group[field + "_paise"] += line[field]
         if rate == 0:
             zero_lines += 1
             group = zero_groups[(hsn, rate)]
@@ -282,8 +361,8 @@ def get_workings(db, period_type, period_key):
                   "taxable_paise": group["taxable_paise"], "cgst_paise": group["cgst_paise"],
                   "sgst_paise": group["sgst_paise"], "igst_paise": group["igst_paise"]}
                  for (hsn, rate), group in sorted(zero_groups.items(), key=lambda x: (x[0][0] or "", x[0][1]))]
-    hsn_summary = [{"hsn": hsn, "gst_rate_bp": rate, **values}
-                   for (hsn, rate), values in sorted(hsn_groups.items(), key=lambda x: (x[0][0] or "", x[0][1]))]
+    hsn_summary = _hsn_summary(db, b2c_lines, start, end)
+    uqc_summary = _uqc_summary(hsn_summary)
 
     exceptions = []
     orphan_docs = orphan_journals = 0
@@ -427,14 +506,16 @@ def get_workings(db, period_type, period_key):
         "generated_at_ist": datetime.now(IST).strftime("%Y-%m-%d %H:%M:%S"),
         "report_status": "operational_not_filing", "opening": opening, "counts": counts,
         "data_gaps": data_gaps, "outward": {**outward, "unclassified_zero_rate": zero_rows},
-        "hsn_summary": hsn_summary, "filing_readiness": "not_ready_to_file",
+        "hsn_summary": hsn_summary, "uqc_status": uqc_summary["uqc_status"],
+        "review_required": uqc_summary["review_required"], "uqc_readiness_reasons": uqc_summary["uqc_readiness_reasons"],
+        "uqc_notice": uqc_summary["uqc_notice"], "filing_readiness": "not_ready_to_file",
         "warnings": [
             {"code": "not_ready_to_file", "message": "NOT READY TO FILE — operational workings only."},
             {"code": "cess_unsupported", "message": "Cess is unsupported and excluded; compensation cess is reported as nil from 2026-02-01 pending owner confirmation."},
         ],
         "readiness_reasons": [],
         "labels": {"input_tax": "per_books_eligibility_not_assessed",
-                   "hsn_quantity": "unavailable_unit_uqc_not_saved",
+                   "hsn_quantity": uqc_summary["hsn_quantity_label"],
                    "returns": "operational_workings_not_statutory_gst_credit_notes",
                    "gstin_history": "uses_current_customer_master_not_sale_time_snapshot",
                    "cess": "unsupported_excluded_compensation_cess_nil_from_2026_02_01_pending_owner_confirmation"},
