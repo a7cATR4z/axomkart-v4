@@ -223,3 +223,31 @@ def test_a_long_bill_never_cuts_a_line_or_splits_the_totals_for_any_line_count()
         elif not all(marker in texts[next(iter(holders))] for marker in markers):
             problems.append((n, "a totals marker is missing from the totals sheet"))
     assert not problems, problems
+
+
+# ---------- the new per-line cell row must survive big amounts and long names ----------
+def test_large_amounts_and_an_unbroken_long_product_name_do_not_overflow_the_a5_sheet():
+    from app.services import receipt_render
+
+    bill, identity = _synthetic_bill(4)
+    for line in bill["lines"]:
+        line.update(unit_price=123456789, discount=123456789, taxable=123456789, cgst=123456789, sgst=123456789, igst=123456789,
+                    line_total=123456789)
+    bill["lines"][0]["product"] = "N" * 150
+    html = receipt_render.render_posted_bill(bill, "a5", identity)
+    manager, browser = _browser()
+    try:
+        page = browser.new_page(viewport={"width": round(USABLE_MM[0] * PX_PER_MM), "height": 900})
+        page.emulate_media(media="print")
+        page.set_content(html)
+        overflow = page.evaluate("document.documentElement.scrollWidth - window.innerWidth")
+        cells_inside = page.evaluate("""() => [...document.querySelectorAll('.line-breakdown span')]
+            .every(e => e.getBoundingClientRect().right <= document.querySelector('.paper').getBoundingClientRect().right + 1)""")
+    finally:
+        browser.close()
+        manager.stop()
+    assert overflow <= 0 and cells_inside
+    texts, sizes = _pdf(html)
+    assert all(abs(w - 148) < 1 and abs(h - 210) < 1 for w, h in sizes)
+    assert all(text.count("HSN ") == text.count("Unit ₹") for text in texts)       # no line is cut in half
+    assert " ".join(texts).count(_money(123456789)) >= 4 * 7             # six cells and the line total on each of the four lines

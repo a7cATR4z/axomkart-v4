@@ -67,6 +67,22 @@ def _line(line: dict) -> str:
     )
 
 
+# A5 operational receipt only (applied when the format is "a5"; the 80 mm slip never receives it). Pure CSS: the markup, labels and
+# amounts are untouched. A four-item sale used to need ~958 px against 718 px of printable height (A5 portrait, 10 mm margins) and
+# put its totals, payment block and footer on a second sheet. Measures: the six per-line tax cells share one wrapping row instead
+# of a 2 x 3 grid, the details and the totals use two columns, and spacing is tightened. Lines, totals, payment and footer never
+# split across sheets, and the totals stay together with the payment block and the footer.
+A5_COMPACT_CSS = """body.a5 header{padding-bottom:6px;margin-bottom:6px} body.a5 h1{font-size:22px;margin:0 0 2px} body.a5 h2{margin:5px 0 2px}
+body.a5 .not-tax-invoice{margin:1px 0 3px} body.a5 .shop-details{line-height:1.3}
+body.a5 .meta{display:grid;grid-template-columns:1fr 1fr;gap:0 18px;margin:6px 0} body.a5 .meta div{margin:2px 0}
+body.a5 .sale-line{padding:4px 0} body.a5 .line-sub{margin-top:2px}
+body.a5 .line-breakdown{display:flex;flex-wrap:wrap;justify-content:space-between;gap:1px 10px;margin-top:2px} body.a5 .line-breakdown span{white-space:nowrap}
+body.a5 .amounts{display:grid;grid-template-columns:1fr 1fr;column-gap:24px;margin:6px 0;break-inside:avoid;page-break-inside:avoid;break-after:avoid}
+body.a5 .amount-row{padding:2px 0} body.a5 .grand-total{grid-column:1/-1;font-size:15px;margin-top:3px;padding-top:4px}
+body.a5 .payments{margin-top:6px;padding-top:4px;break-inside:avoid;page-break-inside:avoid;break-after:avoid} body.a5 .payment-row{padding:2px 0}
+body.a5 .return-text{break-inside:avoid;break-after:avoid} body.a5 footer{margin-top:8px;padding-top:5px}"""
+
+
 def _line_compact(line: dict) -> str:
     """80 mm slip line (B-O4): name and saved line total, then qty unit x rate, then HSN and GST %, plus a discount if any.
     The unit text is the internal label as saved. The per-line tax split moves to the tax summary by rate."""
@@ -183,6 +199,7 @@ def render_posted_bill(bill: dict, print_format: str, identity: dict | None = No
     page_title = "80 mm sales receipt" if print_format == "80mm" else "A5 sales copy"
     page_rule = "auto" if print_format == "80mm" else "A5 portrait"
     body_class = "slip" if print_format == "80mm" else "a5"
+    a5_css = "\n" + A5_COMPACT_CSS if print_format == "a5" else ""
     discount_total = sum(int(line.get("discount") or 0) for line in bill["lines"])
     discount_row = _row("Discount", discount_total) if discount_total else ""
     totals = "".join((
@@ -214,7 +231,7 @@ h1,.shop-tagline,.shop-address,.shop-phone,footer{{overflow-wrap:anywhere}} .sho
 .line-qty{{font-size:11px;margin-top:3px;overflow-wrap:anywhere}} .tax-summary{{border-top:1px dashed #555;margin-top:8px;padding-top:5px}} .tax-summary h3{{font-size:11px;margin:0 0 3px}}
 .tax-rate-row{{display:grid;grid-template-columns:1fr 1fr;gap:2px 8px;font-size:10px;padding:3px 0;border-bottom:1px dotted #888}} .tax-rate-row b{{grid-column:1/-1}}
 .counts{{font-size:11px;margin-top:6px}} .counts div{{display:flex;justify-content:space-between;gap:10px;padding:1px 0}}
-.return-text{{border-top:1px dashed #555;margin-top:8px;padding-top:5px;font-size:10px;line-height:1.4;overflow-wrap:anywhere}}
+.return-text{{border-top:1px dashed #555;margin-top:8px;padding-top:5px;font-size:10px;line-height:1.4;overflow-wrap:anywhere}}{a5_css}
 @media print{{body{{print-color-adjust:exact}} .toolbar{{display:none}} .paper{{width:100%;margin:0}}}}
 </style></head><body class="{body_class}">
 <div class="toolbar"><button type="button" onclick="window.print()">Print</button><button type="button" onclick="window.close()">Close</button></div>
