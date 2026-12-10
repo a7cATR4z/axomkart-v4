@@ -184,16 +184,22 @@ def test_saved_sale_renders_required_receipt_fields_without_writes(sale_client, 
         assert f"<span>{label}</span><b>{_money(saved[field])}</b>" in html
     assert "<span>Round off</span><b>-₹0.46</b>" in html
     for line in saved["lines"]:
-        assert f"Qty {line['qty_milli'] // 1000}.{line['qty_milli'] % 1000:03d} {line['unit']}" in html
+        quantity = f"{line['qty_milli'] // 1000}.{line['qty_milli'] % 1000:03d} {line['unit']}"
         whole_rate, rate_fraction = divmod(line["gst_rate_bp"], 100)
         rate_text = f"{whole_rate}.{rate_fraction:02d}".rstrip("0").rstrip(".") + "%"
         assert rate_text in html
+        assert f"<span>{_money(line['line_total'])}</span>" in html
+        if print_format == "80mm":
+            # P1G2 S3 (B-O4): compact line "qty unit x rate"; the per-line tax grid moved to the tax summary by rate
+            assert f"{quantity} × {_money(line['unit_price'])}" in html
+            assert "line-breakdown" not in html.split('<section class="items">')[1].split("</section>")[0]
+            continue
+        assert f"Qty {quantity}" in html
         for label, field in (
             ("Unit", "unit_price"), ("Discount", "discount"), ("Taxable", "taxable"),
             ("CGST", "cgst"), ("SGST", "sgst"), ("IGST", "igst"),
         ):
             assert f"<span>{label} {_money(line[field])}</span>" in html, (field, line[field])
-        assert f"<span>{_money(line['line_total'])}</span>" in html
     for payment in saved["payments"]:
         assert f"<span>{payment['mode']}</span><b>{_money(payment['amount'])}</b>" in html
         if payment["tendered"] is not None:

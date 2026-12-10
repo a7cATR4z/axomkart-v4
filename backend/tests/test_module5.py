@@ -655,7 +655,7 @@ def test_discounted_cash_upi_credit_sale_reconciles_journal_cogs_and_receipt(env
     assert receipt.status_code == 200
     assert re.search(r'<div class="[^"]*\bamount-row\b[^"]*"><span>Discount</span>\s*<b>₹10\.00</b></div>', receipt.text)
     assert receipt.text.count("<span>Discount</span>") == 1
-    assert receipt.text.count("<span>Discount ₹5.00</span>") == 2
+    assert receipt.text.count(" · Discount ₹5.00</div>") == 2          # P1G2 S3: compact 80 mm lines show the line discount
     assert '<div class="payment-row"><span>cash</span><b>₹80.00</b>' in receipt.text
     assert '<div class="payment-row"><span>upi</span><b>₹150.00</b>' in receipt.text
     assert '<div class="payment-row"><span>credit</span><b>₹200.00</b>' in receipt.text

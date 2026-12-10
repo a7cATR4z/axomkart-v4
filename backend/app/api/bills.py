@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt
 
 from app.db.deps import get_db
 from app.api.security import Principal, check_approver, require_user
-from app.services import billing, invoice_a5_render, invoice_data, receipt_render
+from app.services import billing, invoice_a5_render, invoice_data, print_identity, receipt_render
 from app.services.errors import ServiceError
 
 router = APIRouter(prefix="/api/bills", tags=["bills"])
@@ -96,7 +96,7 @@ def print_bill(bill_id: int, format: Literal["80mm", "a5", "invoice_a5", "invoic
             orientation = "portrait" if format == "invoice_a5_portrait" else "landscape"
             return HTMLResponse(invoice_a5_render.render_invoice_a5(
                 invoice_data.build_invoice(db, bill, copy), orientation=orientation))
-        return HTMLResponse(receipt_render.render_posted_bill(bill, format))
+        return HTMLResponse(receipt_render.render_posted_bill(bill, format, print_identity.load_print_identity(db)))
     except ServiceError as exc:
         if exc.status_code in (404, 409):
             return HTMLResponse(receipt_render.render_print_error(exc.detail), status_code=exc.status_code)

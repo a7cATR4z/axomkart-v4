@@ -580,7 +580,8 @@ def _lf_sha256(path):
 def test_m6_renderers_are_byte_for_byte_unchanged():
     services = BACKEND / "app" / "services"
     # receipt_render.py: pin deliberately updated by G3 (adds the NOT A TAX INVOICE line); was e74c12ec...fcd97.
-    assert _lf_sha256(services / "receipt_render.py") == "bab57187e728669127b0d7c04ce90e81d80bef715cd3e8321f891849970aa0d1"
+    # Updated again by P1G2 S3 (shop identity block, 80 mm compact layout and tax summary); was bab57187...aa0d1 (S2 tag).
+    assert _lf_sha256(services / "receipt_render.py") == "e91f3823136688c4e4e5657e2b143cd7f3dd3e834d00cb77420d0bc89c88925d"
     assert _lf_sha256(services / "return_note_render.py") == "dc324fb26982474eeef9d53a5ddaf35ba82266df8104f5f4966f7527ee64e108"
 
 
@@ -721,5 +722,6 @@ def test_format_names_invoice_a5_is_accepted_plain_invoice_is_not_and_receipts_i
         duplicate = client.get(f"/api/bills/{bill['id']}/print?format={fmt}&copy=duplicate")
         assert plain.status_code == original.status_code == duplicate.status_code == 200
         assert plain.text == original.text == duplicate.text
-        assert "AxomKart" in plain.text and "ORIGINAL FOR RECIPIENT" not in plain.text
+        # P1G2 S3 (B-O3): receipts print the Company profile name (here "Dummy Mart"), not a hard-coded product name
+        assert "Dummy Mart" in plain.text and "AxomKart" not in plain.text and "ORIGINAL FOR RECIPIENT" not in plain.text
     assert client.get(f"/api/bills/{bill['id']}/print?format=a5&copy=bad").status_code == 422

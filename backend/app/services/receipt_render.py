@@ -2,6 +2,7 @@
 from html import escape
 
 from app.services.errors import ServiceError
+from app.services.print_identity import default_identity
 
 
 def _text(value) -> str:
@@ -66,14 +67,100 @@ def _line(line: dict) -> str:
     )
 
 
-def render_posted_bill(bill: dict, print_format: str) -> str:
+def _line_compact(line: dict) -> str:
+    """80 mm slip line (B-O4): name and saved line total, then qty unit x rate, then HSN and GST %, plus a discount if any.
+    The unit text is the internal label as saved. The per-line tax split moves to the tax summary by rate."""
+    qty = _quantity(line["qty_milli"])
+    unit = _text(line.get("unit") or "")
+    quantity = f"{qty} {unit}".rstrip()
+    discount = int(line.get("discount") or 0)
+    discount_text = f" · Discount {_money(discount)}" if discount else ""
+    returned_qty = int(line.get("returned_qty_milli") or 0)
+    return_note = (
+        f'<div class="return-note">Returned {_quantity(returned_qty)} {unit} · {_text(line["product"])}</div>'
+        if returned_qty else ""
+    )
+    return (
+        '<article class="sale-line compact">'
+        f'<div class="line-title"><b>{_text(line["product"])}</b><span>{_money(line["line_total"])}</span></div>'
+        f'<div class="line-qty">{quantity} × {_money(line["unit_price"])}</div>'
+        f'<div class="line-sub">HSN {_text(line.get("hsn") or "—")} · {_rate(line["gst_rate_bp"])} GST{discount_text}</div>'
+        f'{return_note}</article>'
+    )
+
+
+def _tax_summary(lines: list[dict]) -> str:
+    """Saved line values grouped by GST rate (lowest rate first). Nothing is recalculated."""
+    groups: dict[int, dict[str, int]] = {}
+    for line in lines:
+        group = groups.setdefault(int(line["gst_rate_bp"]), {"taxable": 0, "cgst": 0, "sgst": 0, "igst": 0})
+        for key in group:
+            group[key] += int(line.get(key) or 0)
+    rows = "".join(
+        f'<div class="tax-rate-row" data-rate-bp="{rate}"><b>{_rate(rate)} GST</b>'
+        f'<span>Taxable {_money(group["taxable"])}</span><span>CGST {_money(group["cgst"])}</span>'
+        f'<span>SGST {_money(group["sgst"])}</span><span>IGST {_money(group["igst"])}</span></div>'
+        for rate, group in sorted(groups.items())
+    )
+    return f'<section class="tax-summary"><h3>Tax summary by rate</h3>{rows}</section>'
+
+
+def item_count_and_total(lines: list[dict]) -> tuple[int, int | None]:
+    """Same rules as the A5 tax invoice: a batch-split item counts once; a total quantity only when every line has the
+    same non-blank unit (compared ignoring case and surrounding spaces)."""
+    count = len({line.get("item_id") if line.get("item_id") is not None else ("line", line.get("id")) for line in lines})
+    units = {str(line.get("unit") or "").strip().lower() for line in lines}
+    if len(units) != 1 or "" in units:
+        return count, None
+    return count, sum(int(line["qty_milli"]) for line in lines)
+
+
+def _counts(lines: list[dict]) -> str:
+    count, total = item_count_and_total(lines)
+    total_html = ""
+    if total is not None:
+        unit = _text(str(lines[0].get("unit") or "").strip())
+        total_html = f"<div><span>Total quantity</span><b>{_quantity(total)} {unit}</b></div>"
+    return f'<section class="counts"><div><span>Items</span><b>{count}</b></div>{total_html}</section>'
+
+
+def _identity_header(identity: dict) -> str:
+    name = str(identity.get("name") or "").strip() or default_identity()["name"]
+    parts = [f"<h1>{_text(name)}</h1>"]
+    tagline = str(identity.get("tagline") or "").strip()
+    if tagline:
+        parts.append(f'<div class="shop-tagline">{_text(tagline)}</div>')
+    address = [part.strip() for part in str(identity.get("address") or "").splitlines() if part.strip()]
+    if address:
+        parts.append(f'<div class="shop-address">{"<br>".join(_text(part) for part in address)}</div>')
+    phone = str(identity.get("phone") or "").strip()
+    if phone:
+        parts.append(f'<div class="shop-phone">Phone: {_text(phone)}</div>')
+    return "".join(parts)
+
+
+def _return_text_block(identity: dict) -> str:
+    """Optional owner text (blank in S3): plain text, at most 300 characters and 6 non-blank lines, escaped."""
+    text = str(identity.get("return_text") or "").strip()[:300]
+    lines = [part.strip() for part in text.splitlines() if part.strip()][:6]
+    if not lines:
+        return ""
+    return f'<section class="return-text">{"<br>".join(_text(part) for part in lines)}</section>'
+
+
+def render_posted_bill(bill: dict, print_format: str, identity: dict | None = None) -> str:
     if print_format not in ("80mm", "a5"):
         raise ServiceError(422, "format must be 80mm or a5")
     if bill.get("voided"):
         raise ServiceError(409, "A voided sale cannot be printed")
     if bill["status"] != "posted":
         raise ServiceError(409, "Only a posted sale can be printed")
-    item_html = "".join(_line(line) for line in bill["lines"])
+    identity = identity or default_identity()
+    shop_name = str(identity.get("name") or "").strip() or default_identity()["name"]
+    compact = print_format == "80mm"
+    item_html = "".join((_line_compact if compact else _line)(line) for line in bill["lines"])
+    tax_summary_html = _tax_summary(bill["lines"]) if compact else ""
+    counts_html = _counts(bill["lines"]) if compact else ""
     has_returns = any(int(line.get("returned_qty_milli") or 0) > 0 for line in bill["lines"])
     fully_returned = bool(bill["lines"]) and all(
         int(line.get("returned_qty_milli") or 0) >= int(line["qty_milli"]) for line in bill["lines"]
@@ -123,15 +210,20 @@ h1{{font-size:{'18px' if print_format == '80mm' else '24px'};margin:0 0 4px}} h2
 .payment-row small{{grid-column:1/-1}} footer{{text-align:center;border-top:1px dashed #555;margin-top:12px;padding-top:8px;font-size:10px;line-height:1.4;break-inside:avoid;page-break-inside:avoid}}
 .return-banner{{padding:6px;border:1px solid #111;text-align:center;font-weight:bold;margin:8px 0}} .return-note{{font-size:10px;font-weight:bold;margin:3px 0}}
 .fine{{color:#444}} .not-tax-invoice{{display:inline-block;margin:2px 0 6px;padding:3px 8px;border:2px solid #111;font-size:13px;font-weight:bold;letter-spacing:.5px}}
+h1,.shop-tagline,.shop-address,.shop-phone,footer{{overflow-wrap:anywhere}} .shop-tagline,.shop-address,.shop-phone{{font-size:11px;line-height:1.4}}
+.line-qty{{font-size:11px;margin-top:3px;overflow-wrap:anywhere}} .tax-summary{{border-top:1px dashed #555;margin-top:8px;padding-top:5px}} .tax-summary h3{{font-size:11px;margin:0 0 3px}}
+.tax-rate-row{{display:grid;grid-template-columns:1fr 1fr;gap:2px 8px;font-size:10px;padding:3px 0;border-bottom:1px dotted #888}} .tax-rate-row b{{grid-column:1/-1}}
+.counts{{font-size:11px;margin-top:6px}} .counts div{{display:flex;justify-content:space-between;gap:10px;padding:1px 0}}
+.return-text{{border-top:1px dashed #555;margin-top:8px;padding-top:5px;font-size:10px;line-height:1.4;overflow-wrap:anywhere}}
 @media print{{body{{print-color-adjust:exact}} .toolbar{{display:none}} .paper{{width:100%;margin:0}}}}
 </style></head><body class="{body_class}">
 <div class="toolbar"><button type="button" onclick="window.print()">Print</button><button type="button" onclick="window.close()">Close</button></div>
-<main class="paper"><header><h1>AxomKart</h1><h2>SALES RECEIPT</h2><div class="not-tax-invoice">NOT A TAX INVOICE</div><div class="shop-details">Operational copy from the saved sale</div></header>
+<main class="paper"><header>{_identity_header(identity)}<h2>SALES RECEIPT</h2><div class="not-tax-invoice">NOT A TAX INVOICE</div><div class="shop-details">Operational copy from the saved sale</div></header>
 <section class="meta"><div><b>Bill no.</b><span>{_text(bill['invoice_no'])}</span></div><div><b>Date</b><span>{_text(bill['bill_at'])}</span></div>
 <div><b>Customer</b><span>{_text(customer)}</span></div><div><b>Cashier ID</b><span>{_text(bill['cashier_id'])}</span></div></section>
-{return_notice}<section class="items">{item_html}</section><section class="amounts">{totals}</section>
-<section class="payments"><b>Payment</b>{payment_html}</section>
-<footer><b>AxomKart V4</b><div>E. &amp; O.E.</div><div class="fine">Operational copy · not a GST tax-invoice format</div></footer></main></body></html>'''
+{return_notice}<section class="items">{item_html}</section>{tax_summary_html}<section class="amounts">{totals}</section>
+<section class="payments"><b>Payment</b>{payment_html}</section>{counts_html}{_return_text_block(identity)}
+<footer><b>Thank you for shopping at {_text(shop_name)}</b><div>E. &amp; O.E.</div><div class="fine">Operational copy · not a GST tax-invoice format</div></footer></main></body></html>'''
 
 
 def render_print_error(detail: str) -> str:
