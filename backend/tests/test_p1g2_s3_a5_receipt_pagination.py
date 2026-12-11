@@ -198,31 +198,58 @@ def _pdf_texts(htmls):
         manager.stop()
 
 
+def _sheet_problems(bill, texts, sizes):
+    """Everything a long receipt must satisfy: A5 portrait sheets, no half lines, no blank sheet, totals group on ONE sheet."""
+    problems = []
+    if not all(abs(w - 148) < 1 and abs(h - 210) < 1 for w, h in sizes):
+        problems.append(f"not A5 portrait {sizes}")
+    for index, text in enumerate(texts):
+        if text.count("HSN ") != text.count("Unit ₹"):
+            problems.append(f"sheet {index + 1} has a line cut in half ({text.count('HSN ')} HSN rows, {text.count('Unit ₹')} cell rows)")
+        if text.strip() == "":
+            problems.append(f"sheet {index + 1} is blank")
+    markers = [f"Taxable {_money(bill['taxable'])}", f"CGST {_money(bill['cgst'])}", f"SGST {_money(bill['sgst'])}", "Round off",
+               "Bill total", "Credit given on this sale", "Change ₹", "Payment", "Thank you for shopping at"]
+    holders = {i for i, text in enumerate(texts) for marker in markers if marker in text}
+    if len(holders) != 1:
+        problems.append(f"totals/payment/footer split across sheets {sorted(holders)}")
+    elif not all(marker in texts[next(iter(holders))] for marker in markers):
+        problems.append("a totals marker is missing from the totals sheet")
+    return problems
+
+
 def test_a_long_bill_never_cuts_a_line_or_splits_the_totals_for_any_line_count():
-    """Sweeps 5 to 16 lines so that the page boundary falls in every part of the totals block at least once."""
+    """Sweeps 5 to 16 lines (one page-boundary position per count)."""
     from app.services import receipt_render
 
     counts = list(range(5, 17))
     bills = [_synthetic_bill(n) for n in counts]
     results = _pdf_texts([receipt_render.render_posted_bill(bill, "a5", identity) for bill, identity in bills])
-    problems = []
-    for n, (bill, _identity), (texts, sizes) in zip(counts, bills, results):
-        if not all(abs(w - 148) < 1 and abs(h - 210) < 1 for w, h in sizes):
-            problems.append((n, "not A5 portrait", sizes))
-        for index, text in enumerate(texts):
-            cells = text.count("Unit ₹")
-            if not (text.count("HSN ") == cells):
-                problems.append((n, f"sheet {index + 1} has a line cut in half", text.count("HSN "), cells))
-            if text.strip() == "":
-                problems.append((n, f"sheet {index + 1} is blank"))
-        markers = [f"Taxable {_money(bill['taxable'])}", f"CGST {_money(bill['cgst'])}", f"SGST {_money(bill['sgst'])}",
-                   "Bill total", "Credit given on this sale", "Change ₹", "Payment", "Thank you for shopping at"]
-        holders = {i for i, text in enumerate(texts) for marker in markers if marker in text}
-        if len(holders) != 1:
-            problems.append((n, f"totals/payment/footer split across sheets {sorted(holders)}"))
-        elif not all(marker in texts[next(iter(holders))] for marker in markers):
-            problems.append((n, "a totals marker is missing from the totals sheet"))
+    problems = [(n, issue) for n, (bill, _identity), (texts, sizes) in zip(counts, bills, results)
+                for issue in _sheet_problems(bill, texts, sizes)]
     assert not problems, problems
+
+
+def test_totals_stay_whole_wherever_the_page_boundary_falls():
+    """Moves the page boundary through the totals block instead of hoping to hit it.
+
+    A single boundary position per line count passed on Linux and still split the totals on Windows (7 lines), because the
+    outcome depends on exactly where the boundary lands, which differs between font engines. Here a spacer of 0 to 120 px is
+    put above the receipt (6 px steps, 5 to 8 lines), so every part of the totals/payment/footer block meets the page end.
+    """
+    from app.services import receipt_render
+
+    cases, htmls = [], []
+    for n in range(5, 9):
+        bill, identity = _synthetic_bill(n)
+        base = receipt_render.render_posted_bill(bill, "a5", identity)
+        assert base.count('<main class="paper">') == 1
+        for offset in range(0, 121, 6):
+            cases.append((n, offset, bill))
+            htmls.append(base.replace('<main class="paper">', f'<main class="paper" style="padding-top:{offset}px">', 1))
+    problems = [(n, offset, issue) for (n, offset, bill), (texts, sizes) in zip(cases, _pdf_texts(htmls))
+                for issue in _sheet_problems(bill, texts, sizes)]
+    assert not problems, f"{len(problems)} failing positions of {len(cases)}; first: {problems[:5]}"
 
 
 # ---------- the new per-line cell row must survive big amounts and long names ----------
