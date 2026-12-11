@@ -70,17 +70,20 @@ def _line(line: dict) -> str:
 # A5 operational receipt only (applied when the format is "a5"; the 80 mm slip never receives it). Pure CSS: the markup, labels and
 # amounts are untouched. A four-item sale used to need ~958 px against 718 px of printable height (A5 portrait, 10 mm margins) and
 # put its totals, payment block and footer on a second sheet. Measures: the six per-line tax cells share one wrapping row instead
-# of a 2 x 3 grid, the details and the totals use two columns, and spacing is tightened. Lines, totals, payment and footer never
-# split across sheets, and the totals stay together with the payment block and the footer.
+# of a 2 x 3 grid, the details and the totals use two columns, and spacing is tightened. A line never splits across sheets, and the
+# totals, payment block, optional return text and footer sit in ONE block (div.receipt-end, A5 only) with break-inside:avoid, so they
+# move to the next sheet together. (A first version chained break-after:avoid between those siblings; that is only a hint and
+# Chromium dropped it at some page-boundary positions, e.g. the footer alone on sheet 2.)
 A5_COMPACT_CSS = """body.a5 header{padding-bottom:6px;margin-bottom:6px} body.a5 h1{font-size:22px;margin:0 0 2px} body.a5 h2{margin:5px 0 2px}
 body.a5 .not-tax-invoice{margin:1px 0 3px} body.a5 .shop-details{line-height:1.3}
 body.a5 .meta{display:grid;grid-template-columns:1fr 1fr;gap:0 18px;margin:6px 0} body.a5 .meta div{margin:2px 0}
 body.a5 .sale-line{padding:4px 0} body.a5 .line-sub{margin-top:2px}
 body.a5 .line-breakdown{display:flex;flex-wrap:wrap;justify-content:space-between;gap:1px 10px;margin-top:2px} body.a5 .line-breakdown span{white-space:nowrap}
-body.a5 .amounts{display:grid;grid-template-columns:1fr 1fr;column-gap:24px;margin:6px 0;break-inside:avoid;page-break-inside:avoid;break-after:avoid}
+body.a5 .amounts{display:grid;grid-template-columns:1fr 1fr;column-gap:24px;margin:6px 0}
 body.a5 .amount-row{padding:2px 0} body.a5 .grand-total{grid-column:1/-1;font-size:15px;margin-top:3px;padding-top:4px}
-body.a5 .payments{margin-top:6px;padding-top:4px;break-inside:avoid;page-break-inside:avoid;break-after:avoid} body.a5 .payment-row{padding:2px 0}
-body.a5 .return-text{break-inside:avoid;break-after:avoid} body.a5 footer{margin-top:8px;padding-top:5px}"""
+body.a5 .payments{margin-top:6px;padding-top:4px} body.a5 .payment-row{padding:2px 0}
+body.a5 footer{margin-top:8px;padding-top:5px}
+body.a5 .receipt-end{break-inside:avoid;page-break-inside:avoid}"""
 
 
 def _line_compact(line: dict) -> str:
@@ -200,6 +203,7 @@ def render_posted_bill(bill: dict, print_format: str, identity: dict | None = No
     page_rule = "auto" if print_format == "80mm" else "A5 portrait"
     body_class = "slip" if print_format == "80mm" else "a5"
     a5_css = "\n" + A5_COMPACT_CSS if print_format == "a5" else ""
+    end_open, end_close = ('<div class="receipt-end">', "</div>") if print_format == "a5" else ("", "")
     discount_total = sum(int(line.get("discount") or 0) for line in bill["lines"])
     discount_row = _row("Discount", discount_total) if discount_total else ""
     totals = "".join((
@@ -238,9 +242,9 @@ h1,.shop-tagline,.shop-address,.shop-phone,footer{{overflow-wrap:anywhere}} .sho
 <main class="paper"><header>{_identity_header(identity)}<h2>SALES RECEIPT</h2><div class="not-tax-invoice">NOT A TAX INVOICE</div><div class="shop-details">Operational copy from the saved sale</div></header>
 <section class="meta"><div><b>Bill no.</b><span>{_text(bill['invoice_no'])}</span></div><div><b>Date</b><span>{_text(bill['bill_at'])}</span></div>
 <div><b>Customer</b><span>{_text(customer)}</span></div><div><b>Cashier ID</b><span>{_text(bill['cashier_id'])}</span></div></section>
-{return_notice}<section class="items">{item_html}</section>{tax_summary_html}<section class="amounts">{totals}</section>
+{return_notice}<section class="items">{item_html}</section>{tax_summary_html}{end_open}<section class="amounts">{totals}</section>
 <section class="payments"><b>Payment</b>{payment_html}</section>{counts_html}{_return_text_block(identity)}
-<footer><b>Thank you for shopping at {_text(shop_name)}</b><div>E. &amp; O.E.</div><div class="fine">Operational copy · not a GST tax-invoice format</div></footer></main></body></html>'''
+<footer><b>Thank you for shopping at {_text(shop_name)}</b><div>E. &amp; O.E.</div><div class="fine">Operational copy · not a GST tax-invoice format</div></footer>{end_close}</main></body></html>'''
 
 
 def render_print_error(detail: str) -> str:

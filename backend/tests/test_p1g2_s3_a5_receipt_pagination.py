@@ -8,8 +8,8 @@ Pinned here:
 * the four-item receipt prints on ONE A5 portrait sheet, with real headroom (font engines differ by roughly a row between Chromium
   on Linux and Chrome on Windows, so "barely fits" is not accepted);
 * every amount, tax label and required string is still on the printed page (checked in the PDF text, not only in the HTML);
-* the fix is CSS only and A5 only: the A5 markup after the stylesheet and the whole 80 mm slip are byte-identical to the S3 commit
-  (checked on a deterministic synthetic bill, so no amount, label or required text can have changed);
+* the fix is A5 only: the 80 mm slip is byte-identical to the S3 commit and the A5 markup differs only by one wrapper div around the
+  totals group (checked on a deterministic synthetic bill, so no amount, label or required text can have changed);
 * when a bill really is too long for one sheet, a line is never cut in half and the totals, payment block and footer stay together.
 
 Not covered: real paper, real printer drivers and Windows fonts (see the implementation report).
@@ -158,12 +158,20 @@ def test_every_amount_label_and_required_string_is_on_the_printed_page(env):
 
 
 # ---------- scope: CSS only, A5 only ----------
-def test_fix_is_css_only_the_a5_markup_after_the_stylesheet_is_unchanged():
+def test_a5_markup_differs_from_s3_only_by_the_totals_group_wrapper():
+    """The only markup change is div.receipt-end around the totals, payment, return text and footer (A5 only).
+
+    Stripping exactly those two tags must give back the S3 markup byte for byte, so no amount, label or required string moved.
+    """
     from app.services import receipt_render
 
     bill, identity = _synthetic_bill()
-    html = receipt_render.render_posted_bill(bill, "a5", identity)
-    assert _sha(html.split("</style>", 1)[1]) == S3_A5_MARKUP_AFTER_STYLE_SHA256
+    after_style = receipt_render.render_posted_bill(bill, "a5", identity).split("</style>", 1)[1]
+    assert after_style.count('<div class="receipt-end">') == 1 and after_style.count("</footer></div></main>") == 1
+    assert after_style.index('<div class="receipt-end"><section class="amounts">') < after_style.index("</footer></div>")
+    restored = after_style.replace('<div class="receipt-end">', "", 1).replace("</footer></div></main>", "</footer></main>", 1)
+    assert _sha(restored) == S3_A5_MARKUP_AFTER_STYLE_SHA256
+    assert "receipt-end" not in receipt_render.render_posted_bill(bill, "80mm", identity)
 
 
 def test_80mm_slip_is_byte_identical_to_the_s3_commit():

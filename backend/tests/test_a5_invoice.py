@@ -582,7 +582,8 @@ def test_m6_renderers_are_byte_for_byte_unchanged():
     # receipt_render.py: pin deliberately updated by G3 (adds the NOT A TAX INVOICE line); was e74c12ec...fcd97.
     # Updated again by P1G2 S3 (shop identity block, 80 mm compact layout and tax summary); was bab57187...aa0d1 (S2 tag).
     # Updated by the P1G2 S3 print fixes (A5 receipt compact print CSS so a four-item sale fits one sheet); was e91f3823...8925d (S3).
-    assert _lf_sha256(services / "receipt_render.py") == "0cc983949415504ce85f01214eb24c95b4507ba5469625a6050b3f1b03250aae"
+    # Updated again by print fix 2 (A5 totals group wrapped in one break-inside:avoid block); was 0cc98394...50aae (f39d24b).
+    assert _lf_sha256(services / "receipt_render.py") == "cdf6cdd326147c8c602cc465afb4ccdc91b65768297ff051dcc1ef1274be7ce8"
     assert _lf_sha256(services / "return_note_render.py") == "dc324fb26982474eeef9d53a5ddaf35ba82266df8104f5f4966f7527ee64e108"
 
 
