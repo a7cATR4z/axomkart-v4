@@ -463,16 +463,16 @@ def test_company_screen_hints_match_the_new_receipt_policy():
     assert "show the shop name, address and phone from this profile" in html
 
 
-def test_s3_touches_no_logo_invoice_note_schema_migration_or_dependency():
+def test_bank_details_are_added_without_schema_or_dependency_changes():
     services = BACKEND / "app" / "services"
 
     def sha(path):
         return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
 
-    assert sha(services / "invoice_a5_render.py") == "0ea87d4afa37aa521ceda4b7e01cd5ca2af80860537432b3469fefa94464148d"
-    assert sha(services / "invoice_data.py") == "b9f1b826b7f5a4c3d6225909d8b0516029b22eb593f0291f164a5a3e3c8feb07"
+    assert sha(services / "invoice_a5_render.py") == "ba23c07dab35334c2aedd995db893b3beb81b9467d911ac04c965248953161a3"
+    assert sha(services / "invoice_data.py") == "573bf5b86cf4c1469daf312d263529982cc50ed0dc59e2a1a4b5fc482d5686e3"
     assert sha(services / "return_note_render.py") == "dc324fb26982474eeef9d53a5ddaf35ba82266df8104f5f4966f7527ee64e108"
-    assert sha(BACKEND / "app" / "api" / "company_profile.py") == "d1812ab94347a109045fe0f68cdc23d8ef99a7c73c606d3bf100d28a9a5b7a4c"
+    assert sha(BACKEND / "app" / "api" / "company_profile.py") == "f0194fad4ecc1825b53c5c91310df07931d05fd9be6f8a8774c6e214e7a476f5"
     assert hashlib.sha256((ROOT / "schema.sql").read_bytes()).hexdigest() in (ROOT / "FROZEN_SCHEMA_SHA256.txt").read_text().lower()
     versions = sorted(p.name for p in (BACKEND / "alembic" / "versions").glob("*.py") if p.name != "__init__.py")
     assert versions == ["0001_schema_baseline.py"]
@@ -481,11 +481,13 @@ def test_s3_touches_no_logo_invoice_note_schema_migration_or_dependency():
         "httpx==0.28.1", "openpyxl==3.1.5"]
 
 
-def test_no_logo_image_is_emitted_and_the_company_profile_keys_are_unchanged(env):
+def test_no_logo_image_is_emitted_and_company_profile_keys_are_complete(env):
     for fmt in ("80mm", "a5"):
         html = printed(env, env["bills"]["mixed"], fmt)
         assert "<img" not in html and "data:image" not in html
     from app.api.company_profile import PROFILE_KEYS
     assert PROFILE_KEYS == ("shop_name", "shop_address", "shop_gstin", "shop_gst_state_code",
-                            "shop_phone", "shop_email", "shop_tagline", "shop_fssai")
+                            "shop_phone", "shop_email", "shop_tagline", "shop_fssai",
+                            "shop_bank_name", "shop_account_name", "shop_account_number", "shop_ifsc",
+                            "shop_bank_branch")
     assert set(env["client"].get("/api/company-profile").json()) == set(PROFILE_KEYS)

@@ -20,7 +20,10 @@ TITLE_BILL_OF_SUPPLY = "BILL OF SUPPLY"
 COPY_ORIGINAL = "ORIGINAL FOR RECIPIENT"
 COPY_DUPLICATE = "DUPLICATE"
 
-SHOP_KEYS = ("shop_name", "shop_tagline", "shop_address", "shop_gstin", "shop_phone", "shop_email", "shop_fssai")
+SHOP_KEYS = (
+    "shop_name", "shop_tagline", "shop_address", "shop_gstin", "shop_phone", "shop_email", "shop_fssai",
+    "shop_bank_name", "shop_account_name", "shop_account_number", "shop_ifsc", "shop_bank_branch",
+)
 MODE_LABELS = {"cash": "Cash", "upi": "UPI", "card": "Card", "other": "Other"}
 WALK_IN = "Walk-in customer"
 
@@ -167,6 +170,11 @@ def build_invoice(db, bill: dict, copy: str) -> dict:
             "pan": gstin[2:12] if len(gstin) >= 12 else "",
             "phone": shop.get("shop_phone", "").strip(), "email": shop.get("shop_email", "").strip(),
             "fssai": shop.get("shop_fssai", "").strip(),
+            "bank_name": shop.get("shop_bank_name", "").strip(),
+            "account_name": shop.get("shop_account_name", "").strip(),
+            "account_number": shop.get("shop_account_number", "").strip(),
+            "ifsc": shop.get("shop_ifsc", "").strip(),
+            "bank_branch": shop.get("shop_bank_branch", "").strip(),
         },
         "invoice_no": bill["invoice_no"], "date": day, "time": clock,
         "place_of_supply": state_line(shop["state_code"]),

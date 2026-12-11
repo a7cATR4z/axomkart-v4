@@ -191,6 +191,15 @@ def _seller(data) -> str:
                       for label, key in (("Phone", "phone"), ("Email", "email"), ("FSSAI", "fssai")) if shop[key])
     if contact:
         rows.append(f'<div class="inline">{contact}</div>')
+    bank_details = "".join(
+        f"<span>{label}: {_e(shop[key])}</span>"
+        for label, key in (
+            ("Bank", "bank_name"), ("A/c name", "account_name"), ("A/c No.", "account_number"),
+            ("IFSC", "ifsc"), ("Branch", "bank_branch"),
+        ) if shop[key]
+    )
+    if bank_details:
+        rows.append(f'<div class="inline" data-row="bank_details">{bank_details}</div>')
     return f'<div data-block="seller">{"".join(rows)}</div>'
 
 

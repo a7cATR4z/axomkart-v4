@@ -15,6 +15,7 @@ router = APIRouter(prefix="/api/company-profile", tags=["company-profile"])
 PROFILE_KEYS = (
     "shop_name", "shop_address", "shop_gstin", "shop_gst_state_code",
     "shop_phone", "shop_email", "shop_tagline", "shop_fssai",
+    "shop_bank_name", "shop_account_name", "shop_account_number", "shop_ifsc", "shop_bank_branch",
 )
 
 
@@ -29,6 +30,11 @@ class CompanyProfileIn(BaseModel):
     shop_email: str = Field(default="", max_length=254)
     shop_tagline: str = Field(default="", max_length=120)
     shop_fssai: str = Field(default="", max_length=30)
+    shop_bank_name: str = Field(default="", max_length=120)
+    shop_account_name: str = Field(default="", max_length=120)
+    shop_account_number: str = Field(default="", max_length=34)
+    shop_ifsc: str = Field(default="", max_length=11)
+    shop_bank_branch: str = Field(default="", max_length=120)
 
     @field_validator("shop_gstin")
     @classmethod
@@ -43,6 +49,14 @@ class CompanyProfileIn(BaseModel):
     def validate_email_shape(cls, value: str) -> str:
         if value and not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", value):
             raise ValueError("Enter a valid email address or leave it blank.")
+        return value
+
+    @field_validator("shop_ifsc")
+    @classmethod
+    def validate_ifsc_shape(cls, value: str) -> str:
+        value = value.upper()
+        if value and not re.fullmatch(r"[A-Z]{4}0[A-Z0-9]{6}", value):
+            raise ValueError("Enter a valid 11-character IFSC code or leave it blank.")
         return value
 
     @model_validator(mode="after")
