@@ -74,6 +74,6 @@ test("app.js renders the box, clears it on customer change and after a sale, and
   assert.match(app, /function resetSaleDraft\(\)\{clearPlaceOfSupplyApproval\(\);/);
   assert.match(app, /addEventListener\("change",\(\)=>\{if\(saleAttempts\.current\(\)\|\|S\.salePosting\)return;clearPlaceOfSupplyApproval\(\);/);
   assert.match(app, /applyPlaceOfSupplyApproval\(body,p,/);
-  assert.match(html, /app\.js\?v=p1g1-approvals-20261206/);
-  assert.match(html, /sale-checkout\.js\?v=p1g1-approvals-20261206/);
+  assert.match(html, /app\.js\?v=pos-quantity-display-fix-20261211/);
+  assert.match(html, /sale-checkout\.js\?v=pos-add-sound-20261210/);
 });

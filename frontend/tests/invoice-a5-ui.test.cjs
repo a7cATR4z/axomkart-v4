@@ -10,8 +10,8 @@ const read = (name) => fs.readFileSync(path.join(frontend, name), "utf8");
 const html = read("index.html");
 const app = read("app.js");
 const bills = read("bills.js");
-const NEW_TOKEN = "p1g1-approvals-20261206";        // sale-checkout.js (changed by P1G1: stock override helpers)
-const PRINT_TOKEN = "a5-invoice-orientation-20261203"; // app.css
+const NEW_TOKEN = "pos-add-sound-20261210";        // sale-checkout.js (changed by P1G1: stock override helpers)
+const PRINT_TOKEN = "pos-stock-card-fix-20261210"; // app.css
 
 function panel() {
   const start = html.indexOf('id="print-last-sale"');
@@ -87,7 +87,7 @@ test("changed print scripts carry the orientation token; checkout keeps its exis
   const billsTag = html.match(/<script src="\/bills\.js\?v=([^"]+)"/);
   assert.ok(checkout && appTag && billsTag);
   assert.equal(checkout[1], NEW_TOKEN);
-  assert.equal(appTag[1], "p1g1-approvals-20261206");
+  assert.equal(appTag[1], "pos-quantity-display-fix-20261211");
   assert.equal(billsTag[1], "sales-return-retry-refusal-20261205");
   assert.notEqual(billsTag[1], "credit-note-print-20261120");
 });

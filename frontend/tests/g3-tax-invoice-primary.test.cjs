@@ -10,7 +10,7 @@ const read = (name) => fs.readFileSync(path.join(frontend, name), "utf8");
 const html = read("index.html");
 const css = read("app.css");
 const bills = read("bills.js");
-const PRINT_TOKEN = "a5-invoice-orientation-20261203";
+const PRINT_TOKEN = "pos-stock-card-fix-20261210";
 
 function panel() {
   const start = html.indexOf('id="print-last-sale"');
@@ -78,6 +78,6 @@ test("invoice CSS keeps its orientation token and changed scripts have fresh tok
   const tag = (name) => html.match(new RegExp('(?:src|href)="/' + name.replace(".", "\\.") + '\\?v=([^"]+)"'))[1];
   assert.equal(tag("bills.js"), "sales-return-retry-refusal-20261205");
   assert.equal(tag("app.css"), PRINT_TOKEN);
-  assert.equal(tag("app.js"), "p1g1-approvals-20261206");
-  assert.equal(tag("sale-checkout.js"), "p1g1-approvals-20261206");
+  assert.equal(tag("app.js"), "pos-quantity-display-fix-20261211");
+  assert.equal(tag("sale-checkout.js"), "pos-add-sound-20261210");
 });

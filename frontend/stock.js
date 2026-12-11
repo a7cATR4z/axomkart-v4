@@ -88,7 +88,7 @@ function renderExpiry() {
   $("#expiry-rows").innerHTML = ST.expiry.length
     ? ST.expiry.map((r, i) => "<tr><td>" + esc(r.name) + '<div class="mini">' + esc(r.sku) + "</div></td><td>" + esc(r.batch_no || "—") +
         "</td><td>" + esc(r.expiry_date) + "</td><td>" + qtext(r.qty_milli) + "</td><td>" + statusBadge(r) +
-        '</td><td><button type="button" class="row-action" data-writeoff="' + i + '">Write off</button></td></tr>').join("")
+        '</td><td><button type="button" class="row-action" data-writeoff="' + i + '">Prepare write-off</button></td></tr>').join("")
     : '<tr><td colspan="6" class="empty">No expired or expiring batches hold stock.</td></tr>';
 }
 
@@ -203,6 +203,8 @@ document.addEventListener("click", async e => {
   $("#adj-reason").value = r.status === "expired" ? "Expired" : "Near expiry";
   ST.key = null;
   $("#adjust-form").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  $("#adj-qty").focus({ preventScroll: true });
+  notice("Write-off prepared for " + r.name + " · " + qtext(r.qty_milli) + ". Review the details and press Post to record wastage.", true);
 });
 
 document.addEventListener("submit", e => { if (e.target.id === "adjust-form") postAdjustment(e); });
