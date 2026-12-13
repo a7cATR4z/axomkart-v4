@@ -78,8 +78,8 @@ def create_bill(body: BillIn, response: Response, idempotency_key: str | None = 
 
 
 @router.get("")
-def list_bills(customer_id: int | None = None, limit: int = Query(50, ge=1, le=500), db=Depends(get_db)):
-    return billing.list_bills(db, customer_id, limit)
+def list_bills(customer_id: int | None = None, limit: int = Query(50, ge=1, le=500), search: str | None = None, db=Depends(get_db)):
+    return billing.list_bills(db, customer_id, limit, search)
 
 
 @router.get("/{bill_id}")

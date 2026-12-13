@@ -139,13 +139,13 @@ def test_return_line_amounts_partial_and_last_piece_absorbs_the_remainder():
     assert one == {"taxable": 20952, "cgst": 524, "sgst": 524, "igst": 0, "refund": 22000, "cogs": 18900}
     last = return_line_amounts(3000, line, {"qty": 2000, "taxable": 41904, "cgst": 1048, "sgst": 1048, "cogs": 37800}, 1000)
     assert last["refund"] == 22000 and last["taxable"] == 20952
-    # Rs 100.00 line, 3 pieces, no GST: 33.33 + 33.33 + 33.34
+    # Rs 100.00 line, 3 pieces, no GST: cumulative shares give 33.33 + 33.34 + 33.33 (A1)
     odd = {"taxable": 10000, "cgst": 0, "sgst": 0, "line_total": 10000, "cogs": 5000}
     first = return_line_amounts(3, odd, none, 1)
     second = return_line_amounts(3, odd, {"qty": 1, "taxable": first["taxable"], "cgst": 0, "sgst": 0, "cogs": first["cogs"]}, 1)
     prior2 = {"qty": 2, "taxable": first["taxable"] + second["taxable"], "cgst": 0, "sgst": 0, "cogs": first["cogs"] + second["cogs"]}
     third = return_line_amounts(3, odd, prior2, 1)
-    assert (first["refund"], second["refund"], third["refund"]) == (3333, 3333, 3334)
+    assert (first["refund"], second["refund"], third["refund"]) == (3333, 3334, 3333)
     assert first["cogs"] + second["cogs"] + third["cogs"] == 5000
 
 
@@ -156,11 +156,11 @@ def test_partial_return_posts_refund_stock_and_journal(env):
     r = ret(client, bill, {1: 1000}, reason="Damaged")
     assert r.status_code == 201, r.text
     body = r.json()
-    assert body["return_no"] == "SR-1" and body["status"] == "posted" and body["refund_amount"] == 22000
-    assert (body["taxable"], body["cgst"], body["sgst"], body["cogs"]) == (20952, 524, 524, 18900)
+    assert body["return_no"] == "SR-1" and body["status"] == "posted" and body["refund_amount"] == 22001
+    assert (body["taxable"], body["cgst"], body["sgst"], body["cogs"]) == (20953, 524, 524, 18900)
     assert body["approved_by"] == 4 and body["reason"] == "Damaged"
     j = rjournal(db, body["id"])
-    assert j["4100"][0] == 20952 and j["2100"][0] == 524 and j["2101"][0] == 524 and j["1000"][1] == 22000
+    assert j["4100"][0] == 20953 and j["2100"][0] == 524 and j["2101"][0] == 524 and j["1000"][1] == 22001
     assert j["1100"][0] == 18900 and j["5000"][1] == 18900
     assert q(db, "SELECT qty_milli, value_paise FROM stock_valuation WHERE item_id=3") == [(8000, 151200)]
     assert q(db, "SELECT reason, qty_change_milli, value_change FROM stock_movements WHERE reason='sale_return'") == [("sale_return", 1000, 18900)]
@@ -224,7 +224,7 @@ def test_preview_matches_the_return_and_saves_nothing(env):
     body = {"bill_id": bill["id"], "cashier_id": 2, "refund_mode": "cash",
             "lines": [{"bill_line_id": bill["lines"][0]["id"], "qty_milli": 1000}]}
     p = client.post("/api/returns/preview", json=body)
-    assert p.status_code == 200 and p.json()["refund_amount"] == 22000 and p.json()["cogs"] == 18900
+    assert p.status_code == 200 and p.json()["refund_amount"] == 22001 and p.json()["cogs"] == 18900
     assert q(db, "SELECT COUNT(*) FROM sales_returns") == [(0,)]
 
 
@@ -233,7 +233,7 @@ def test_refund_modes_and_credit_adjust(env):
     client, db = env
     bill = tea_bill(client)
     upi = ret(client, bill, {1: 1000}, mode="upi").json()
-    assert rjournal(db, upi["id"])["1010"][1] == 22000
+    assert rjournal(db, upi["id"])["1010"][1] == 22001
     assert ret(client, bill, {1: 1000}, mode="credit_adjust").status_code == 400       # cash bill has no customer
     buy(client, 3, 5000, 18900, "T2")
     credit_bill = sale(client, [{"item_id": 3, "qty_milli": 2000}], [{"mode": "credit", "amount": 44000}], customer_id=1).json()
@@ -343,7 +343,7 @@ def test_void_after_a_partial_return_takes_only_what_is_left(env):
     bill = tea_bill(client)
     assert ret(client, bill, {1: 1000}).status_code == 201
     v = void(client, bill).json()
-    assert v["return"]["lines"][0]["qty_milli"] == 2000 and v["amount_reversed"] == 44000
+    assert v["return"]["lines"][0]["qty_milli"] == 2000 and v["amount_reversed"] == 43999
     assert q(db, "SELECT SUM(refund_amount) FROM sales_returns") == [(66000,)]
     assert_books_ok(client, db)
 

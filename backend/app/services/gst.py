@@ -70,7 +70,25 @@ def _validate(db, period_end: str, fig: dict) -> dict:
     if used + payable != total_output:
         raise ServiceError(409, f"Credit used plus payable must equal the GST output in the ledger: output {total_output} "
                                 f"(CGST {output['cgst']}, SGST {output['sgst']}, IGST {output['igst']}) but credit used {used} + payable {payable} = {used + payable}")
+    _refuse_cross_head_credit(output, fig)
     return output
+
+
+def _refuse_cross_head_credit(output: dict, fig: dict) -> None:
+    """CGST credit may pay only CGST or IGST output, and SGST credit only SGST or IGST output; IGST credit may pay any head.
+
+    Credit covers `output[h] - payable[h]` of each head. With the totals already tied, a legal allocation exists exactly
+    when CGST output is covered by CGST + IGST credit and SGST output by SGST + IGST credit. This refuses only the illegal
+    CGST <-> SGST cross-use. It does NOT enforce the full order of utilisation (IGST first, rule 88A): V4's set-off figures
+    are entered from, and reconciled to, the GST Portal, which remains the authority.
+    """
+    covered = {h: output[h] - fig[PAYABLE[h]] for h in HEADS}
+    for h, other in (("cgst", "sgst"), ("sgst", "cgst")):
+        allowed = fig[USED[h]] + fig[USED["igst"]]
+        if covered[h] > allowed:
+            raise ServiceError(409, f"{h.upper()} output covered by credit is {covered[h]} paise, but only {allowed} paise of "
+                                    f"{h.upper()} and IGST credit is used; {other.upper()} credit cannot pay {h.upper()} output "
+                                    f"(CGST credit cannot pay SGST, and SGST credit cannot pay CGST)")
 
 
 def _journal_lines(output: dict, fig: dict) -> list[tuple]:

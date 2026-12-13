@@ -1,7 +1,7 @@
 /* Saved bill history and the existing return/void workflows. */
 (function () {
   "use strict";
-  const H = { rows: [], bill: null, returns: [], preview: null, busy: false, pendingActions: [] };
+  const H = { rows: [], bill: null, returns: [], preview: null, busy: false, pendingActions: [], loadId: 0, searchTimer: null };
   const $ = (s) => document.querySelector(s);
   const RETURN_VOID_KEY_STORAGE = "axomkart.sales-return-void.pending-keys.v1";
   const pendingReturnVoidKeys = new Map();
@@ -64,25 +64,28 @@
     return Number.isInteger(status) && status >= 400 && status < 500 && ![401, 403, 429].includes(status);
   }
 
+  // The customer list on screen holds active customers only, so a bill of a deactivated customer is named from the row itself.
+  function billCustomer(b) { const loaded = b.customer_id ? S.receiptCustomers.find((x) => Number(x.id) === Number(b.customer_id)) : null; return loaded ? loaded.name : (b.customer_id && b.customer_name) || who(b.customer_id); }
+
   function historyRows() {
-    const q = $("#bill-history-search").value.trim().toLowerCase();
-    const rows = H.rows.filter((b) => (String(b.invoice_no) + " " + who(b.customer_id)).toLowerCase().includes(q));
+    const rows = H.rows;      // already filtered by the server (invoice number, customer name, walk-in label); never re-filtered here
     $("#bill-history-count").textContent = rows.length + " bills";
     $("#bill-history-rows").innerHTML = rows.length ? rows.map((b) => {
       const voided = Boolean(b.voided);
       const returned = Number(b.returned_qty_milli || 0), sold = Number(b.sold_qty_milli || 0);
       const status = voided ? "Voided" : returned >= sold && returned > 0 ? "Returned" : returned > 0 ? "Partially returned" : b.status;
       const badge = voided ? " bad" : status === "Partially returned" ? " soon" : "";
-      return '<tr><td>' + esc(b.invoice_no) + '</td><td>' + esc(fmtDate(b.bill_at)) + '</td><td>' + esc(who(b.customer_id)) +
+      return '<tr><td>' + esc(b.invoice_no) + '</td><td>' + esc(fmtDate(b.bill_at)) + '</td><td>' + esc(billCustomer(b)) +
         '</td><td><span class="badge' + badge + '">' + esc(status) + '</span></td><td class="amount">' + moneyText(b.net_total) +
         '</td><td class="bill-actions"><button type="button" class="purchase-action" data-bill-open="' + b.id + '">View</button><button type="button" class="purchase-action" data-bill-print="' + b.id + '" data-format="80mm">Print</button></td></tr>';
     }).join("") : '<tr><td colspan="6" class="empty">No saved bills match that search.</td></tr>';
   }
 
-  async function loadBills() {
+  async function loadBills(query = $("#bill-history-search").value.trim()) {
+    const loadId = ++H.loadId;
     $("#bill-history-rows").innerHTML = '<tr><td colspan="6" class="empty">Loading saved bills…</td></tr>';
-    try { H.rows = await api("/api/bills?limit=100"); historyRows(); }
-    catch (e) { $("#bill-history-rows").innerHTML = '<tr><td colspan="6" class="empty error">' + esc(e.message) + '</td></tr>'; }
+    try { const params = new URLSearchParams({ limit: "100" }); if (query) params.set("search", query); H.rows = await api("/api/bills?" + params.toString()); if (loadId === H.loadId) historyRows(); }
+    catch (e) { if (loadId === H.loadId) $("#bill-history-rows").innerHTML = '<tr><td colspan="6" class="empty error">' + esc(e.message) + '</td></tr>'; }
   }
 
   function approvalMarkup() {
@@ -287,7 +290,7 @@
     const retry = event.target.closest("[data-retry-return-void]"); if (retry) { retryPendingAction(retry.dataset.retryReturnVoid); return; }
   });
   document.addEventListener("input", (event) => {
-    if (event.target.matches("#bill-history-search")) historyRows();
+    if (event.target.matches("#bill-history-search")) { clearTimeout(H.searchTimer); const query = event.target.value.trim(); H.searchTimer = setTimeout(() => loadBills(query), 250); }
     if (event.target.matches(".bill-return-qty")) { H.preview = null; const form = $("#bill-return-submit"); if (form) form.querySelector("[data-return-save]").disabled = true; }
   });
   document.addEventListener("submit", (event) => {

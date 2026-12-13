@@ -33,22 +33,15 @@ def bill_round_off(sum_of_lines: int, round_to_rupee: bool) -> int:
 
 
 def return_line_amounts(sold_qty: int, line: dict, prior: dict, qty: int) -> dict:
-    """Amounts for returning `qty` of a sold line (spec 3b rule 7, spec 5 rule 1).
+    """Amounts for returning `qty` of a sold line (spec 3b rule 7, spec 5 rule 1; A1 cumulative per-head shares).
 
-    Partial return: refund, CGST and SGST are the original line amounts x qty / sold qty, each rounded half-up;
-    taxable = refund - CGST - SGST; cost is the same share of the saved cost.
-    The piece that brings the line fully back takes whatever is left, so all returns add up to the line exactly.
+    Taxable value, CGST, SGST and cost each follow the cumulative share of the saved line: the amount owed after this
+    return is the original x (qty returned so far + qty) / sold qty rounded half-up, and this return takes that amount less
+    what earlier returns already took. So every share is zero or more, the shares of any set of returns add up to the line
+    exactly, and the piece that brings the line fully back takes exactly what is left.
+    The refund is taxable + CGST + SGST, so it can differ by a few paise from one proportional rounding of the line total.
     `prior` holds what earlier returns of this line already took (qty, taxable, cgst, sgst, cogs).
     """
-    if prior["qty"] + qty == sold_qty:
-        taxable = line["taxable"] - prior["taxable"]
-        cgst = line["cgst"] - prior["cgst"]
-        sgst = line["sgst"] - prior["sgst"]
-        cogs = line["cogs"] - prior["cogs"]
-    else:
-        refund = div_half_up(line["line_total"] * qty, sold_qty)
-        cgst = div_half_up(line["cgst"] * qty, sold_qty)
-        sgst = div_half_up(line["sgst"] * qty, sold_qty)
-        taxable = refund - cgst - sgst
-        cogs = div_half_up(line["cogs"] * qty, sold_qty)
+    returned = prior["qty"] + qty
+    taxable, cgst, sgst, cogs = (div_half_up(line[h] * returned, sold_qty) - prior[h] for h in ("taxable", "cgst", "sgst", "cogs"))
     return {"taxable": taxable, "cgst": cgst, "sgst": sgst, "igst": 0, "refund": taxable + cgst + sgst, "cogs": cogs}

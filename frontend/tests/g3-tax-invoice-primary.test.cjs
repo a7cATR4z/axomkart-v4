@@ -10,7 +10,7 @@ const read = (name) => fs.readFileSync(path.join(frontend, name), "utf8");
 const html = read("index.html");
 const css = read("app.css");
 const bills = read("bills.js");
-const PRINT_TOKEN = "pos-stock-card-fix-20261210";
+const PRINT_TOKEN = "appearance-presets-20261213";
 
 function panel() {
   const start = html.indexOf('id="print-last-sale"');

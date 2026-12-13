@@ -3,6 +3,8 @@
 One call creates and posts a bill inside a single transaction. The database checks that the header equals its lines and
 that the payments add up to the net total. Offers, loyalty, returns and voids are not part of this module.
 """
+import json
+
 from app.services.errors import ServiceError
 from app.services import c6_support as support
 from app.services import auth
@@ -63,16 +65,48 @@ def get_bill(db, bill_id: int) -> dict:
     return header
 
 
-def list_bills(db, customer_id: int | None, limit: int) -> list[dict]:
+# The label the bill list shows for a bill with no customer. Keep it the same as who() in frontend/bills.js.
+WALK_IN_LABEL = "Walk-in customer"
+
+
+def _bill_search_clause(db, search: str | None, params: dict) -> str | None:
+    """SQL condition for the bill-history search box, or None when there is nothing to search for.
+
+    A plain, case-insensitive substring match (no LIKE, so '%' and '_' are ordinary characters) on the invoice number,
+    the customer's name, and the walk-in label for bills that have no customer. Customer names are folded in Python so
+    accents and non-English letters match in any case; SQLite's own lower() only folds A-Z.
+    """
+    term = (search or "").strip().lower()
+    if not term:
+        return None
+    parts = ["instr(lower(bills.invoice_no), :search_term) > 0"]
+    params["search_term"] = term
+    matching = [row["id"] for row in db.all("SELECT id, name FROM customers") if term in str(row["name"]).lower()]
+    if matching:
+        parts.append("bills.customer_id IN (SELECT value FROM json_each(:search_customer_ids))")
+        params["search_customer_ids"] = json.dumps(matching)
+    if term in WALK_IN_LABEL.lower():
+        parts.append("bills.customer_id IS NULL")
+    return "(" + " OR ".join(parts) + ")"
+
+
+def list_bills(db, customer_id: int | None, limit: int, search: str | None = None) -> list[dict]:
     sql, params = (f"SELECT {HEADER_COLUMNS}, EXISTS(SELECT 1 FROM bill_voids v WHERE v.bill_id = bills.id) AS voided "
                    ", COALESCE((SELECT SUM(srl.qty_milli) FROM sales_return_lines srl "
                    "JOIN sales_returns sr ON sr.id = srl.return_id AND sr.status = 'posted' "
                    "JOIN bill_lines bl ON bl.id = srl.bill_line_id WHERE bl.bill_id = bills.id), 0) AS returned_qty_milli "
                    ", COALESCE((SELECT SUM(bl.qty_milli) FROM bill_lines bl WHERE bl.bill_id = bills.id), 0) AS sold_qty_milli "
+                   ", (SELECT c.name FROM customers c WHERE c.id = bills.customer_id) AS customer_name "
                    "FROM bills"), {"limit": limit}
+    conditions = []
     if customer_id is not None:
-        sql += " WHERE customer_id = :c"
+        conditions.append("customer_id = :c")
         params["c"] = customer_id
+    clause = _bill_search_clause(db, search, params)
+    if clause:
+        conditions.append(clause)
+    if conditions:
+        sql += " WHERE " + " AND ".join(conditions)
     return db.all(sql + " ORDER BY id DESC LIMIT :limit", params)
 
 

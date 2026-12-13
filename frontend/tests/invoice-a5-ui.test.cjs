@@ -11,7 +11,7 @@ const html = read("index.html");
 const app = read("app.js");
 const bills = read("bills.js");
 const NEW_TOKEN = "pos-add-sound-20261210";        // sale-checkout.js (changed by P1G1: stock override helpers)
-const PRINT_TOKEN = "pos-stock-card-fix-20261210"; // app.css
+const PRINT_TOKEN = "appearance-presets-20261213"; // app.css
 
 function panel() {
   const start = html.indexOf('id="print-last-sale"');
