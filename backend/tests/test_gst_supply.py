@@ -655,6 +655,31 @@ def test_classification_previews_then_appends_and_reports_read_it(shop):
             run(db, script)
 
 
+def test_filed_period_supersedes_only_a_live_record_for_the_same_return_and_period(tmp_path):
+    db = tmp_path / "filed-periods.db"
+    con = sqlite3.connect(db)
+    con.executescript((ROOT / "schema.sql").read_text(encoding="utf-8"))
+    con.close()
+    run(db, "INSERT INTO users(id, name, role) VALUES (1, 'Owner', 'owner')")
+    run(db, "INSERT INTO settings(key, value) VALUES ('period_locked_through', '2027-12-31') "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value")
+    filed = ("INSERT INTO gst_filed_periods(id, return_type, period_start, period_end, filed_on, totals_json, "
+             "unresolved_at_filing, recorded_by, recorded_at, supersedes_id) "
+             "VALUES (?, ?, ?, ?, ?, '{}', 0, 1, '2026-12-16 10:00:00', ?)")
+    run(db, filed, (1, "GSTR-1", "2026-11-01", "2026-11-30", "2026-11-30", None))
+    for params in (
+        (2, "GSTR-3B", "2026-11-01", "2026-11-30", "2026-11-30", 1),       # wrong return type
+        (3, "GSTR-1", "2026-11-02", "2026-11-30", "2026-11-30", 1),        # wrong period start
+        (4, "GSTR-1", "2026-11-01", "2026-11-29", "2026-11-30", 1),        # wrong period end
+        (5, "GSTR-1", "2026-11-01", "2026-11-30", "2026-11-30", 999),      # no such record
+    ):
+        with pytest.raises(sqlite3.IntegrityError, match="live record for the same return type and period"):
+            run(db, filed, params)
+    run(db, filed, (10, "GSTR-1", "2026-11-01", "2026-11-30", "2026-11-30", 1))
+    with pytest.raises(sqlite3.IntegrityError):
+        run(db, filed, (11, "GSTR-1", "2026-11-01", "2026-11-30", "2026-11-30", 1))   # already superseded
+
+
 def test_classification_refuses_taxable_lines_taxable_class_and_filed_periods(shop):
     client, db, saved, line = sold_unresolved(shop)
     taxed = bill(client)["lines"][0]["id"]

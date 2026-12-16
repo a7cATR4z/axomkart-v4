@@ -348,6 +348,41 @@ def test_voiding_a_bill_returns_its_applied_credit_to_the_customer(env):
     assert_books_ok(client, db)
 
 
+def test_sales_return_allocations_refuse_insert_or_replace_by_id_and_by_pair(env):
+    client, db = env
+    _body, target = bill(client, 2)                      # two unpaid credit bills, both can take the credit
+    _body, other_target = bill(client, 2)
+    _body, source_bill = bill(client, 3)
+    receipt(client, 40000, [{"bill_id": source_bill["id"], "amount": 40000}])
+    returned = ret(client, source_bill, 3)               # the partly paid bill leaves Rs 400.00 unused credit
+    assert credit_row(db, returned["id"])["available"] == 40000
+
+    con = sqlite3.connect(db)
+    con.execute("PRAGMA foreign_keys=ON")
+    try:
+        con.execute("INSERT INTO sales_return_allocations(id, return_id, bill_id, amount, applied_at, applied_by) "
+                    "VALUES (500, ?, ?, 10000, '2026-12-16 12:00:00', 2)", (returned["id"], target["id"]))
+        con.commit()
+        original = con.execute("SELECT id, return_id, bill_id, amount, applied_at, applied_by "
+                               "FROM sales_return_allocations").fetchall()
+        invalid = (
+            ("INSERT OR REPLACE INTO sales_return_allocations"
+             "(id, return_id, bill_id, amount, applied_at, applied_by) "
+             "VALUES (500, ?, ?, 10000, '2026-12-16 12:01:00', 2)", (returned["id"], other_target["id"])),
+            ("INSERT OR REPLACE INTO sales_return_allocations"
+             "(id, return_id, bill_id, amount, applied_at, applied_by) "
+             "VALUES (501, ?, ?, 10000, '2026-12-16 12:02:00', 2)", (returned["id"], target["id"])),
+        )
+        for sql, params in invalid:
+            with pytest.raises(sqlite3.IntegrityError):
+                con.execute(sql, params)
+            con.rollback()
+        assert con.execute("SELECT id, return_id, bill_id, amount, applied_at, applied_by "
+                           "FROM sales_return_allocations").fetchall() == original
+    finally:
+        con.close()
+
+
 def test_cash_and_upi_refunds_never_become_reusable_credit(env):
     client, db = env
     _body, paid = bill(client, 3)
