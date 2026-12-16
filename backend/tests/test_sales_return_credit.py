@@ -154,6 +154,29 @@ def assert_books_ok(client, db_path):
     assert q(db_path, "SELECT COUNT(*) FROM unbalanced_entries") == [(0,)]
 
 
+def assert_step(client, db_path, *, balance, outstanding, on_account, credit, applied):
+    """Reconcile APIs, stock books, every return-credit identity and every bill after one API step."""
+    detail = assert_reconciled(client, db_path)
+    assert_books_ok(client, db_path)
+    for return_id, refund, consumed, used, available in q(
+            db_path, "SELECT return_id, refund_amount, consumed_by_original_bill, applied_to_bills, available_credit "
+                     "FROM sales_return_credit ORDER BY return_id"):
+        assert min(consumed, used, available) >= 0, (return_id, refund, consumed, used, available)
+        assert consumed + used + available == refund, \
+            f"return {return_id}: refund {refund} paise, consumed {consumed}, applied {used}, available {available}"
+    for bill_id, due, allocated, adjusted, owed in q(
+            db_path, "SELECT bill_id, credit_due, allocated, credit_adjusted, outstanding FROM bill_outstanding"):
+        assert owed >= 0 and due - allocated - adjusted == owed, (bill_id, due, allocated, adjusted, owed)
+    actual = ("balance", "outstanding", "on_account", "credit", "applied")
+    expected = {"balance": balance, "outstanding": outstanding, "on_account": on_account,
+                "credit": credit, "applied": applied}
+    got = {"balance": detail["balance"], "outstanding": outstanding_total(db_path),
+           "on_account": detail["on_account"], "credit": detail["return_credit"],
+           "applied": detail["return_credit_applied"]}
+    for label in actual:
+        assert got[label] == expected[label], f"{label}: expected {expected[label]} paise, got {got[label]} paise"
+
+
 # ---------- how much of a return is reusable ----------
 def test_return_against_a_fully_paid_bill_leaves_all_of_it_as_credit(env):
     client, db = env
@@ -460,3 +483,186 @@ def test_a_cash_void_is_refused_when_return_credit_settled_the_bill(env):
     assert credit_row(db, 1)["available"] == 3 * UNIT
     assert_reconciled(client, db)
     assert_books_ok(client, db)
+
+# ---------- holdout scenarios: void, partial return, receipts, several returns ----------
+def test_voiding_a_bill_partly_settled_by_return_credit_and_a_receipt_restores_all_credit(env):
+    client, db = env
+
+    _b, source_bill = bill(client, 3)
+    receipt(client, 3 * UNIT, [{"bill_id": source_bill["id"], "amount": 3 * UNIT}])
+    source = ret(client, source_bill, 2)                # Rs 439.99 becomes store credit
+    assert source["refund_amount"] == 43999
+    assert_step(client, db, balance=-43999, outstanding=0, on_account=0, credit=43999, applied=0)
+
+    _b, target = bill(client, 3)                        # Rs 660.00: credit pays Rs 439.99, Rs 220.01 owed
+    assert outstanding(db, target["id"]) == {"allocated": 0, "credit_adjusted": 43999, "outstanding": 22001}
+    assert credit_row(db, source["id"]) == {"refund": 43999, "consumed": 0, "applied": 43999, "available": 0}
+    assert_step(client, db, balance=22001, outstanding=22001, on_account=0, credit=0, applied=43999)
+
+    receipt(client, 22001, [{"bill_id": target["id"], "amount": 22001}])
+    assert outstanding(db, target["id"]) == {"allocated": 22001, "credit_adjusted": 43999, "outstanding": 0}
+    assert_step(client, db, balance=0, outstanding=0, on_account=0, credit=0, applied=43999)
+
+    voided = void(client, target)
+    assert voided["amount_reversed"] == 3 * UNIT
+    assert q(db, "SELECT a.amount, v.effective FROM sales_return_allocations a "
+                 "JOIN sales_return_credit_application v ON v.id=a.id WHERE a.bill_id=? AND a.return_id=?",
+             (target["id"], source["id"])) == [(43999, 0)]
+    restored = credit_row(db, source["id"])
+    assert restored == {"refund": 43999, "consumed": 0, "applied": 0, "available": 43999}
+    void_return = credit_row(db, voided["return"]["id"])
+    assert void_return == {"refund": 66000, "consumed": 43999, "applied": 0, "available": 22001}
+    assert outstanding(db, target["id"]) == {"allocated": 22001, "credit_adjusted": 43999, "outstanding": 0}
+    assert_step(client, db, balance=-66000, outstanding=0, on_account=0, credit=66000, applied=0)
+
+    _b, next_bill = bill(client, 2)                     # Rs 440.00 uses oldest credit first and spills 1 paise
+    assert q(db, "SELECT return_id, amount FROM sales_return_allocations WHERE bill_id=? ORDER BY id",
+             (next_bill["id"],)) == [(source["id"], 43999), (voided["return"]["id"], 1)]
+    assert credit_row(db, source["id"])["available"] == 0
+    assert credit_row(db, voided["return"]["id"])["available"] == 22000
+    assert outstanding(db, next_bill["id"])["outstanding"] == 0
+    assert_step(client, db, balance=-22000, outstanding=0, on_account=0, credit=22000, applied=44000)
+
+
+def test_partly_returning_a_bill_settled_by_return_credit_and_a_receipt_releases_credit(env):
+    client, db = env
+
+    _b, source_bill = bill(client, 3)
+    receipt(client, 3 * UNIT, [{"bill_id": source_bill["id"], "amount": 3 * UNIT}])
+    source = ret(client, source_bill, 2)                # Rs 439.99 credit
+    _b, target = bill(client, 3)                        # uses Rs 439.99, owes Rs 220.01
+    assert_step(client, db, balance=22001, outstanding=22001, on_account=0, credit=0, applied=43999)
+
+    receipt(client, 22001, [{"bill_id": target["id"], "amount": 22001}])
+    assert_step(client, db, balance=0, outstanding=0, on_account=0, credit=0, applied=43999)
+
+    first = ret(client, target, 1, mode="credit_adjust")
+    assert first["refund_amount"] == 22001
+    assert credit_row(db, first["id"]) == {"refund": 22001, "consumed": 22001, "applied": 0, "available": 0}
+    assert credit_row(db, source["id"]) == {"refund": 43999, "consumed": 0, "applied": 21998, "available": 22001}
+    assert outstanding(db, target["id"]) == {"allocated": 22001, "credit_adjusted": 43999, "outstanding": 0}
+    assert_step(client, db, balance=-22001, outstanding=0, on_account=0, credit=22001, applied=21998)
+
+    second = ret(client, target, 2, mode="credit_adjust")
+    assert second["refund_amount"] == 43999
+    assert credit_row(db, second["id"]) == {"refund": 43999, "consumed": 21998, "applied": 0, "available": 22001}
+    assert credit_row(db, source["id"]) == {"refund": 43999, "consumed": 0, "applied": 0, "available": 43999}
+    assert outstanding(db, target["id"]) == {"allocated": 22001, "credit_adjusted": 43999, "outstanding": 0}
+    assert_step(client, db, balance=-66000, outstanding=0, on_account=0, credit=66000, applied=0)
+
+    _b, next_bill = bill(client, 2)
+    assert q(db, "SELECT return_id, amount FROM sales_return_allocations WHERE bill_id=? ORDER BY id",
+             (next_bill["id"],)) == [(source["id"], 43999), (second["id"], 1)]
+    assert credit_row(db, source["id"])["available"] == 0
+    assert credit_row(db, second["id"])["available"] == 22000
+    assert_step(client, db, balance=-22000, outstanding=0, on_account=0, credit=22000, applied=44000)
+
+
+def test_void_and_partial_return_after_an_on_account_receipt_keep_receipt_money_on_account(env):
+    client, db = env
+
+    _b, source_bill = bill(client, 3)
+    receipt(client, 3 * UNIT, [{"bill_id": source_bill["id"], "amount": 3 * UNIT}])
+    source = ret(client, source_bill, 3)                # Rs 660.00 credit
+    assert_step(client, db, balance=-66000, outstanding=0, on_account=0, credit=66000, applied=0)
+
+    on_account_receipt = receipt(client, 20000)         # taken after the credit, before the target bill posts
+    assert on_account_receipt["unallocated"] == 20000
+    assert_step(client, db, balance=-86000, outstanding=0, on_account=20000, credit=66000, applied=0)
+
+    _b, target = bill(client, 3)                        # receipt money pays Rs 200.00 first, credit pays Rs 460.00
+    assert outstanding(db, target["id"]) == {"allocated": 20000, "credit_adjusted": 46000, "outstanding": 0}
+    assert credit_row(db, source["id"]) == {"refund": 66000, "consumed": 0, "applied": 46000, "available": 20000}
+    assert_step(client, db, balance=-20000, outstanding=0, on_account=0, credit=20000, applied=46000)
+
+    later_receipt = receipt(client, 5000)               # money on account recorded after the credit bill posted
+    assert later_receipt["unallocated"] == 5000
+    assert_step(client, db, balance=-25000, outstanding=0, on_account=5000, credit=20000, applied=46000)
+
+    returned = ret(client, target, 1, mode="credit_adjust")
+    assert returned["refund_amount"] == 22001
+    assert credit_row(db, returned["id"]) == {"refund": 22001, "consumed": 22001, "applied": 0, "available": 0}
+    assert credit_row(db, source["id"]) == {"refund": 66000, "consumed": 0, "applied": 23999, "available": 42001}
+    assert outstanding(db, target["id"]) == {"allocated": 20000, "credit_adjusted": 46000, "outstanding": 0}
+    assert_step(client, db, balance=-47001, outstanding=0, on_account=5000, credit=42001, applied=23999)
+
+    voided = void(client, target)
+    assert voided["amount_reversed"] == 43999
+    assert credit_row(db, source["id"]) == {"refund": 66000, "consumed": 0, "applied": 0, "available": 66000}
+    assert credit_row(db, voided["return"]["id"]) == {"refund": 43999, "consumed": 23999, "applied": 0, "available": 20000}
+    assert outstanding(db, target["id"]) == {"allocated": 20000, "credit_adjusted": 46000, "outstanding": 0}
+    assert_step(client, db, balance=-91000, outstanding=0, on_account=5000, credit=86000, applied=0)
+
+    _b, next_bill = bill(client, 2)                     # Rs 500.00 receipt on account pays first, credit pays Rs 390.00
+    assert q(db, "SELECT amount FROM receipt_allocations WHERE receipt_id=? AND bill_id=?",
+             (later_receipt["id"], next_bill["id"])) == [(5000,)]
+    assert q(db, "SELECT return_id, amount FROM sales_return_allocations WHERE bill_id=? ORDER BY id",
+             (next_bill["id"],)) == [(source["id"], 39000)]
+    assert credit_row(db, source["id"])["available"] == 27000
+    assert credit_row(db, voided["return"]["id"])["available"] == 20000
+    assert_step(client, db, balance=-47000, outstanding=0, on_account=0, credit=47000, applied=39000)
+
+
+def test_several_returns_fund_several_bills_and_release_exactly_on_return_and_void(env):
+    client, db = env
+
+    _b, bill_a = bill(client, 3)
+    receipt(client, 3 * UNIT, [{"bill_id": bill_a["id"], "amount": 3 * UNIT}])
+    _b, bill_b = bill(client, 3)
+    receipt(client, 3 * UNIT, [{"bill_id": bill_b["id"], "amount": 3 * UNIT}])
+    assert_step(client, db, balance=0, outstanding=0, on_account=0, credit=0, applied=0)
+
+    older = ret(client, bill_a, 2)                      # Rs 439.99 credit
+    newer = ret(client, bill_b, 1)                      # Rs 220.01 credit
+    assert (older["refund_amount"], newer["refund_amount"]) == (43999, 22001)
+    assert_step(client, db, balance=-66000, outstanding=0, on_account=0, credit=66000, applied=0)
+
+    _b, bill_c = bill(client, 2)                        # Rs 440.00: oldest credit Rs 439.99 + 1 paise from newer
+    assert q(db, "SELECT return_id, amount FROM sales_return_allocations WHERE bill_id=? ORDER BY id",
+             (bill_c["id"],)) == [(older["id"], 43999), (newer["id"], 1)]
+    assert credit_row(db, older["id"])["available"] == 0
+    assert credit_row(db, newer["id"])["available"] == 22000
+    assert outstanding(db, bill_c["id"]) == {"allocated": 0, "credit_adjusted": 44000, "outstanding": 0}
+    assert_step(client, db, balance=-22000, outstanding=0, on_account=0, credit=22000, applied=44000)
+
+    _b, bill_d = bill(client, 3)                        # Rs 660.00: uses the rest of newer (Rs 220.00), owes Rs 440.00
+    assert q(db, "SELECT return_id, amount FROM sales_return_allocations WHERE bill_id=? ORDER BY id",
+             (bill_d["id"],)) == [(newer["id"], 22000)]
+    assert credit_row(db, newer["id"])["available"] == 0
+    assert outstanding(db, bill_d["id"]) == {"allocated": 0, "credit_adjusted": 22000, "outstanding": 44000}
+    assert_step(client, db, balance=44000, outstanding=44000, on_account=0, credit=0, applied=66000)
+
+    receipt(client, 44000, [{"bill_id": bill_d["id"], "amount": 44000}])
+    assert outstanding(db, bill_d["id"]) == {"allocated": 44000, "credit_adjusted": 22000, "outstanding": 0}
+    assert_step(client, db, balance=0, outstanding=0, on_account=0, credit=0, applied=66000)
+
+    returned_d = ret(client, bill_d, 1, mode="credit_adjust")
+    assert returned_d["refund_amount"] == 22001
+    assert credit_row(db, returned_d["id"]) == {"refund": 22001, "consumed": 22000, "applied": 0, "available": 1}
+    assert credit_row(db, older["id"]) == {"refund": 43999, "consumed": 0, "applied": 43999, "available": 0}
+    assert credit_row(db, newer["id"]) == {"refund": 22001, "consumed": 0, "applied": 1, "available": 22000}
+    assert outstanding(db, bill_d["id"]) == {"allocated": 44000, "credit_adjusted": 22000, "outstanding": 0}
+    assert_step(client, db, balance=-22001, outstanding=0, on_account=0, credit=22001, applied=44000)
+
+    voided_c = void(client, bill_c)
+    assert voided_c["amount_reversed"] == 44000
+    assert credit_row(db, older["id"]) == {"refund": 43999, "consumed": 0, "applied": 0, "available": 43999}
+    assert credit_row(db, newer["id"]) == {"refund": 22001, "consumed": 0, "applied": 0, "available": 22001}
+    assert credit_row(db, returned_d["id"]) == {"refund": 22001, "consumed": 22000, "applied": 0, "available": 1}
+    assert outstanding(db, bill_c["id"]) == {"allocated": 0, "credit_adjusted": 44000, "outstanding": 0}
+    assert_step(client, db, balance=-66001, outstanding=0, on_account=0, credit=66001, applied=0)
+
+    _b, bill_f = bill(client, 3)                        # Rs 660.00 uses restored older + newer exactly, leaving 1 paise
+    assert q(db, "SELECT return_id, amount FROM sales_return_allocations WHERE bill_id=? ORDER BY id",
+             (bill_f["id"],)) == [(older["id"], 43999), (newer["id"], 22001)]
+    assert credit_row(db, older["id"])["available"] == 0
+    assert credit_row(db, newer["id"])["available"] == 0
+    assert credit_row(db, returned_d["id"])["available"] == 1
+    assert_step(client, db, balance=-1, outstanding=0, on_account=0, credit=1, applied=66000)
+
+    _b, bill_g = bill(client, 1)                        # Rs 220.00 takes the remaining 1 paise, owes Rs 219.99
+    assert q(db, "SELECT return_id, amount FROM sales_return_allocations WHERE bill_id=? ORDER BY id",
+             (bill_g["id"],)) == [(returned_d["id"], 1)]
+    assert credit_row(db, returned_d["id"])["available"] == 0
+    assert outstanding(db, bill_g["id"]) == {"allocated": 0, "credit_adjusted": 1, "outstanding": 21999}
+    assert_step(client, db, balance=21999, outstanding=21999, on_account=0, credit=0, applied=66001)
