@@ -23,7 +23,7 @@ from app.services import master_data  # noqa: E402
 
 @pytest.fixture()
 def env(tmp_path):
-    from authkit import authed_client
+    from authkit import authed_client, stamp_revision
     db_path = tmp_path / "module9.db"
     con = sqlite3.connect(db_path)
     con.executescript((ROOT / "schema.sql").read_text(encoding="utf-8"))
@@ -37,6 +37,7 @@ def env(tmp_path):
             yield conn
 
     app.dependency_overrides[get_conn] = override
+    stamp_revision(db_path)
     with authed_client(app, db_path, tmp_path) as client:
         yield client, db_path
     app.dependency_overrides.clear()

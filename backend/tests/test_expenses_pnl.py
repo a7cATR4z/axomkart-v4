@@ -23,7 +23,7 @@ TODAY = "2026-11-21"
 
 @pytest.fixture()
 def expense_env(tmp_path, monkeypatch):
-    from authkit import authed_client
+    from authkit import authed_client, stamp_revision
 
     db_path = tmp_path / "expenses-pnl.db"
     con = sqlite3.connect(db_path)
@@ -45,6 +45,7 @@ def expense_env(tmp_path, monkeypatch):
     # Keep the server date deterministic and consistent with the test ledger.
     import app.services.c6_support as support
     monkeypatch.setattr(support, "now_ist", lambda: f"{TODAY} 12:00:00")
+    stamp_revision(db_path)
     with authed_client(app, db_path, tmp_path) as client:
         yield client, db_path
     app.dependency_overrides.clear()

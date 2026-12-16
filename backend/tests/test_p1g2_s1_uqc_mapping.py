@@ -46,7 +46,7 @@ def freeze_today(monkeypatch, iso=TODAY):
 
 @pytest.fixture()
 def uqc_env(tmp_path):
-    from authkit import authed_client
+    from authkit import authed_client, stamp_revision
 
     db_path = tmp_path / "uqc.db"
     con = sqlite3.connect(db_path)
@@ -68,6 +68,7 @@ def uqc_env(tmp_path):
 
     app.dependency_overrides[get_conn] = override
     try:
+        stamp_revision(db_path)
         with authed_client(app, db_path, tmp_path) as client:
             yield client, db_path
     finally:

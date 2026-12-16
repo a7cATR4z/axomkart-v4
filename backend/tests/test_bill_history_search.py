@@ -34,7 +34,7 @@ FILLERS = 105          # more than the 100 bills the screen loads without a sear
 
 @pytest.fixture(scope="module")
 def history(tmp_path_factory):
-    from authkit import authed_client
+    from authkit import authed_client, stamp_revision
 
     tmp_path = tmp_path_factory.mktemp("bill-history-search")
     db_path = tmp_path / "history.db"
@@ -50,6 +50,7 @@ def history(tmp_path_factory):
 
     app.dependency_overrides[get_conn] = override
     try:
+        stamp_revision(db_path)
         with authed_client(app, db_path, tmp_path) as client:
             client.seed_user("Search Owner", "owner")
             item = client.post("/api/items", json={"sku": "HS-1", "name": "Tea", "unit": "box", "sell_price": 10000,

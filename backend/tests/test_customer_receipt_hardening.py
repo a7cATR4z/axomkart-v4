@@ -30,7 +30,7 @@ TOMORROW = (NOW + timedelta(days=1)).strftime("%Y-%m-%d %H:%M:%S")
 
 @pytest.fixture()
 def env(tmp_path):
-    from authkit import authed_client
+    from authkit import authed_client, stamp_revision
     from app.db.deps import get_conn
     from app.db.engine import build_engine
     from app.main import app
@@ -49,6 +49,7 @@ def env(tmp_path):
 
     app.dependency_overrides[get_conn] = override
     try:
+        stamp_revision(db_path)
         with authed_client(app, db_path, tmp_path) as client:
             opened = client.post("/api/opening", json={
                 "as_of": "2026-11-01", "cash": 500000,

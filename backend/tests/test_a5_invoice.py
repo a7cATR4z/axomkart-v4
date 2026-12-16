@@ -102,7 +102,7 @@ def _sell(client, customer_id, tax_mode, lines, whole=0, split=True):
 
 @pytest.fixture()
 def env(tmp_path):
-    from authkit import authed_client
+    from authkit import authed_client, stamp_revision
 
     db_path = tmp_path / "a5-invoice.db"
     con = sqlite3.connect(db_path)
@@ -117,6 +117,7 @@ def env(tmp_path):
 
     app.dependency_overrides[get_conn] = override
     try:
+        stamp_revision(db_path)
         with authed_client(app, db_path, tmp_path) as client:
             owner = client.seed_user("Invoice Owner", "owner")
             cashier = client.seed_user("Invoice Cashier", "cashier")

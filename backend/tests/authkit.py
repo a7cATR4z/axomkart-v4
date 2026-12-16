@@ -146,12 +146,29 @@ class AuthClient(TestClient):
         return super().request(method, url, headers=headers, **kwargs)
 
 
+def stamp_revision(db_path, revision=None) -> None:
+    """Mark a throwaway test database built from schema.sql with the Alembic revision it represents."""
+    from app.services.backup_restore import EXPECTED_ALEMBIC_REVISION
+
+    con = sqlite3.connect(db_path)
+    try:
+        con.execute("CREATE TABLE IF NOT EXISTS alembic_version "
+                    "(version_num VARCHAR(32) NOT NULL, CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num))")
+        con.execute("DELETE FROM alembic_version")
+        con.execute("INSERT INTO alembic_version(version_num) VALUES (?)", (revision or EXPECTED_ALEMBIC_REVISION,))
+        con.commit()
+    finally:
+        con.close()
+
+
 @contextmanager
 def authed_client(app, db_path, tmp_path):
     """A logged-in client for a freshly seeded database. Restores the environment afterwards."""
     key = Path(tmp_path) / "auth.key"
     saved_key, saved_iterations = os.environ.get(auth.KEY_ENV), auth._test_iterations
+    saved_url = os.environ.get("DATABASE_URL")
     os.environ[auth.KEY_ENV] = str(key)
+    os.environ["DATABASE_URL"] = f"sqlite:///{Path(db_path).resolve().as_posix()}"
     auth._test_iterations = 1000                                            # cheap hashing: in-process, honoured only under pytest
     try:
         auth.create_key_file(key)
@@ -165,3 +182,7 @@ def authed_client(app, db_path, tmp_path):
             os.environ.pop(auth.KEY_ENV, None)
         else:
             os.environ[auth.KEY_ENV] = saved_key
+        if saved_url is None:
+            os.environ.pop("DATABASE_URL", None)
+        else:
+            os.environ["DATABASE_URL"] = saved_url

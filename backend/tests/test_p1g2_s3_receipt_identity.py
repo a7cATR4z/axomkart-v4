@@ -60,7 +60,7 @@ def _post_bill(client, lines, customer_id=None):
 
 @pytest.fixture()
 def env(tmp_path):
-    from authkit import authed_client
+    from authkit import authed_client, stamp_revision
 
     db_path = tmp_path / "s3.db"
     con = sqlite3.connect(db_path)
@@ -75,6 +75,7 @@ def env(tmp_path):
 
     app.dependency_overrides[get_conn] = override
     try:
+        stamp_revision(db_path)
         with authed_client(app, db_path, tmp_path) as client:
             client.seed_user("S3 Owner", "owner")
             ids = {}

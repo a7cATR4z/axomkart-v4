@@ -41,7 +41,7 @@ def pin(uid: int) -> str:
 
 @pytest.fixture()
 def env(tmp_path):
-    from authkit import authed_client
+    from authkit import authed_client, stamp_revision
     from app.db.deps import get_conn
     from app.db.engine import build_engine
     from app.main import app
@@ -59,6 +59,7 @@ def env(tmp_path):
             yield conn
 
     app.dependency_overrides[get_conn] = override
+    stamp_revision(db_path)
     with authed_client(app, db_path, tmp_path) as client:
         with client.acting_as(OWNER):
             body = {"supplier_id": 1, "bill_no": "P-1", "bill_date": "2026-11-01", "supply_type": "intra", "payment_mode": "cash",

@@ -225,7 +225,7 @@ INSERT INTO items(id,sku,name,unit,sell_price,gst_rate_bp) VALUES (1,'TINY','Tin
 
 @pytest.fixture()
 def env(tmp_path):
-    from authkit import authed_client
+    from authkit import authed_client, stamp_revision
 
     from app.db.deps import get_conn
     from app.db.engine import build_engine
@@ -244,6 +244,7 @@ def env(tmp_path):
             yield conn
 
     app.dependency_overrides[get_conn] = override
+    stamp_revision(db_path)
     with authed_client(app, db_path, tmp_path) as client:
         yield client, db_path
     app.dependency_overrides.clear()

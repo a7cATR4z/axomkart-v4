@@ -33,7 +33,7 @@ NOTE_WORD = "M3"          # every response that depends on a user id says that a
 
 @pytest.fixture()
 def env(tmp_path):
-    from authkit import authed_client
+    from authkit import authed_client, stamp_revision
     from fastapi.testclient import TestClient
 
     from app.db.deps import get_conn
@@ -53,6 +53,7 @@ def env(tmp_path):
             yield conn
 
     app.dependency_overrides[get_conn] = override
+    stamp_revision(db_path)
     with authed_client(app, db_path, tmp_path) as client:
         yield client, db_path
     app.dependency_overrides.clear()
@@ -1417,10 +1418,10 @@ def test_c6_adds_no_database_objects(env):
     client, db = env
     fresh = sqlite3.connect(":memory:")
     fresh.executescript((ROOT / "schema.sql").read_text(encoding="utf-8"))
-    expected = sorted(fresh.execute("SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").fetchall())
+    expected = sorted(fresh.execute("SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND name != 'alembic_version'").fetchall())
     fresh.close()
     assert close(client, 0).status_code == 201                         # use the application first, then compare
-    assert sorted(q(db, "SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'")) == expected
+    assert sorted(q(db, "SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' AND name != 'alembic_version'")) == expected
 
 
 def test_every_c6_posting_is_in_the_audit_log_and_audit_rows_cannot_change(env, clock):

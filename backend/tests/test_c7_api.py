@@ -24,7 +24,7 @@ PACK = BACKEND / "tests" / "data" / "AxomKart_Test_Data_Pack.xlsx"
 
 @pytest.fixture()
 def env(tmp_path):
-    from authkit import authed_client
+    from authkit import authed_client, stamp_revision
     db_path = tmp_path / "c7api.db"
     con = sqlite3.connect(db_path)
     con.executescript((ROOT / "schema.sql").read_text(encoding="utf-8"))
@@ -37,6 +37,7 @@ def env(tmp_path):
             yield conn
 
     app.dependency_overrides[get_conn] = override
+    stamp_revision(db_path)
     with authed_client(app, db_path, tmp_path) as client:
         client.seed_user("Admin", "owner")                  # someone has to be logged in to do anything
         yield client, db_path

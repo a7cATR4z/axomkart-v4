@@ -38,7 +38,7 @@ OUTWARD_ROW_KEYS = {"gst_rate_bp", "taxable_paise", "cgst_paise", "sgst_paise", 
 
 @pytest.fixture()
 def gst_env(tmp_path, monkeypatch):
-    from authkit import authed_client
+    from authkit import authed_client, stamp_revision
 
     db_path = tmp_path / "gst-workings.db"
     con = sqlite3.connect(db_path)
@@ -59,6 +59,7 @@ def gst_env(tmp_path, monkeypatch):
     app.dependency_overrides[get_conn] = override
     app.state.gst_workings_test_engine = engine
     monkeypatch.setattr(billing, "now_ist", lambda: f"{TODAY.isoformat()} 12:00:00")
+    stamp_revision(db_path)
     with authed_client(app, db_path, tmp_path) as client:
         yield client, db_path
     app.dependency_overrides.clear()

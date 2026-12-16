@@ -30,7 +30,7 @@ T0 = 1_800_000_000.0
 
 @pytest.fixture()
 def env(tmp_path):
-    from authkit import authed_client, pin_for  # noqa: F401
+    from authkit import authed_client, stamp_revision, pin_for  # noqa: F401
 
     db_path = tmp_path / "m3api.db"
     con = sqlite3.connect(db_path)
@@ -44,6 +44,7 @@ def env(tmp_path):
             yield conn
 
     app.dependency_overrides[get_conn] = override
+    stamp_revision(db_path)
     with authed_client(app, db_path, tmp_path) as client:
         assert client.seed_user("Owner", "owner") == OWNER
         assert client.seed_user("Manager", "manager") == MANAGER

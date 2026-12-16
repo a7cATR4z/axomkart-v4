@@ -25,7 +25,7 @@ UNIT = 22000          # 1 pack of Tea Gold at 5% inclusive = Rs 220.00
 
 @pytest.fixture()
 def env(tmp_path):
-    from authkit import authed_client
+    from authkit import authed_client, stamp_revision
     from app.db.deps import get_conn
     from app.db.engine import build_engine
     from app.main import app
@@ -44,6 +44,7 @@ def env(tmp_path):
 
     app.dependency_overrides[get_conn] = override
     try:
+        stamp_revision(db_path)
         with authed_client(app, db_path, tmp_path) as client:
             buy(client, 20000)
             yield client, db_path

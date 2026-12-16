@@ -1,3 +1,4 @@
+from contextlib import asynccontextmanager
 from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -35,9 +36,18 @@ from app.api.supplier_payments import router as supplier_payments_router
 from app.api.suppliers import router as suppliers_router
 from app.api.system import router as system_router
 from app.api.users import router as users_router
+from app.db.engine import configured_database_url
 from app.services.errors import ServiceError
+from app.services.schema_guard import require_current_revision
 
-app = FastAPI(title="AxomKart V4 API")
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    require_current_revision(configured_database_url())
+    yield
+
+
+app = FastAPI(title="AxomKart V4 API", lifespan=lifespan)
 install_security(app)                 # loopback host check + CSRF header/origin check for unsafe /api requests
 
 

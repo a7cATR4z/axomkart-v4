@@ -5,8 +5,15 @@ from sqlalchemy import create_engine, event
 from sqlalchemy.engine import Engine
 
 
+DEFAULT_DATABASE_URL = "sqlite:///./backend/data/axomkart.db"
+
+
+def configured_database_url() -> str:
+    return os.getenv("DATABASE_URL", DEFAULT_DATABASE_URL)
+
+
 def _database_url() -> str:
-    return os.getenv("DATABASE_URL", "sqlite:///./backend/data/axomkart.db")
+    return configured_database_url()
 
 
 def _busy_timeout_ms() -> int:
