@@ -16,6 +16,8 @@ from app.services.receipt_render import _money
 BILL_OF_SUPPLY_WHEN_ALL_ZERO = True
 TITLE_TAX_INVOICE = "TAX INVOICE"
 TITLE_BILL_OF_SUPPLY = "BILL OF SUPPLY"
+TITLE_MIXED = "INVOICE-CUM-BILL OF SUPPLY"      # Rule 46A permits it; app policy requires practitioner sign-off.
+CLASS_WORDS = {"nil_rated": "Nil-rated", "exempt": "Exempt", "non_gst": "Non-GST"}
 
 COPY_ORIGINAL = "ORIGINAL FOR RECIPIENT"
 COPY_DUPLICATE = "DUPLICATE"
@@ -52,9 +54,11 @@ def hsn_groups(lines) -> list[dict]:
         group["taxable"] += int(line["taxable"])
         group["cgst"] += int(line["cgst"])
         group["sgst"] += int(line["sgst"])
+        if int(line.get("igst") or 0):
+            group["igst"] = group.get("igst", 0) + int(line["igst"])
     rows = sorted(groups.values(), key=lambda g: (g["hsn"], g["rate_bp"]))
     for row in rows:
-        row["total_tax"] = row["cgst"] + row["sgst"]
+        row["total_tax"] = row["cgst"] + row["sgst"] + row.get("igst", 0)
     return rows
 
 
@@ -78,6 +82,15 @@ def item_count(lines) -> int:
 def invoice_title(lines) -> str:
     if BILL_OF_SUPPLY_WHEN_ALL_ZERO and lines and all(int(line["gst_rate_bp"]) == 0 for line in lines):
         return TITLE_BILL_OF_SUPPLY
+    return TITLE_TAX_INVOICE
+
+
+def _snapshot_title(gst: dict, lines) -> str:
+    zero = [int(line["gst_rate_bp"]) == 0 for line in lines]
+    if all(zero):
+        return TITLE_BILL_OF_SUPPLY
+    if any(zero) and gst["recipient_type"] == "unregistered":
+        return TITLE_MIXED
     return TITLE_TAX_INVOICE
 
 
@@ -140,7 +153,8 @@ def build_invoice(db, bill: dict, copy: str) -> dict:
         raise ServiceError(409, f"This invoice cannot be printed yet: the shop {what} {verb} not set. "
                                 "Ask the owner to enter them under Company profile.")
     lines = bill["lines"]
-    if int(bill.get("igst") or 0) > 0 or any(int(line.get("igst") or 0) > 0 for line in lines):
+    gst = bill.get("gst")          # sale-time snapshot; None for a legacy bill
+    if gst is None and (int(bill.get("igst") or 0) > 0 or any(int(line.get("igst") or 0) > 0 for line in lines)):
         raise ServiceError(409, "This sale has IGST saved, which the A5 tax invoice cannot show. Use the receipt.")
 
     customer = None
@@ -155,12 +169,31 @@ def build_invoice(db, bill: dict, copy: str) -> dict:
         "state": state_line(check["buyer_state"]) if check["buyer_state"] else "",
     }
     gstin = normalise_gstin(shop["shop_gstin"])
+    title = invoice_title(lines)
+    pos_state = shop["state_code"]
+    delivery = None
+    walk_in = customer is None
+    if gst is not None:          # everything about the parties and the tax comes from the snapshot, never current masters
+        gstin, pos_state = gst["shop_gstin"], gst["pos_state_code"]
+        shop["state_code"] = gst["shop_state_code"]
+        state_code = gst["recipient_state_code"] or (None if gst["delivery_address"] else gst["pos_state_code"])
+        buyer = {
+            "name": gst["recipient_name"] or WALK_IN, "address": gst["recipient_address"] or "",
+            "gstin": gst["recipient_gstin"] or "",
+            "state": state_line(state_code) if gst["recipient_state_code"] or (state_code and gst["recipient_name"]) else "",
+        }
+        if gst["delivery_address"]:
+            delivery = {"address": gst["delivery_address"], "state": state_line(gst["delivery_state_code"])}
+        walk_in = not gst["recipient_name"]
+        title = _snapshot_title(gst, lines)
+        lines = [{**line, "product": f"{line['product']} ({CLASS_WORDS[line['tax_class']]})"}
+                 if line.get("tax_class") in CLASS_WORDS else line for line in lines]
     day, clock = _split_date_time(bill["bill_at"])
     discount_total = sum(int(line.get("discount") or 0) for line in lines)
     paid_text, credit_text = _payment_lines(bill)
     qty_total = total_quantity_milli(lines)
-    return {
-        "title": invoice_title(lines),
+    data = {
+        "title": title,
         "copy_label": COPY_ORIGINAL if copy == "original" else COPY_DUPLICATE,
         "is_duplicate": copy != "original",
         "shop": {
@@ -177,8 +210,8 @@ def build_invoice(db, bill: dict, copy: str) -> dict:
             "bank_branch": shop.get("shop_bank_branch", "").strip(),
         },
         "invoice_no": bill["invoice_no"], "date": day, "time": clock,
-        "place_of_supply": state_line(shop["state_code"]),
-        "buyer": buyer, "walk_in": customer is None,
+        "place_of_supply": state_line(pos_state),
+        "buyer": buyer, "walk_in": walk_in,
         "tax_mode": bill["tax_mode"],
         "lines": lines,
         "totals": {key: int(bill[key]) for key in ("taxable", "cgst", "sgst", "round_off", "net_total")},
@@ -191,3 +224,9 @@ def build_invoice(db, bill: dict, copy: str) -> dict:
         "hsn_groups": hsn_groups(lines),
         "missing_hsn": sum(1 for line in lines if clean_hsn(line.get("hsn")) == "-"),
     }
+    if gst is not None:
+        data["delivery"] = delivery
+        data["interstate"] = gst["supply_type"] == "inter"
+        if data["interstate"]:
+            data["totals"]["igst"] = int(bill["igst"])
+    return data

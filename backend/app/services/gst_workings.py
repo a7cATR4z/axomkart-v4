@@ -3,7 +3,7 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 import re
 
-from app.services import gst_uqc, uqc_map
+from app.services import gst_reclass, gst_uqc, uqc_map
 from app.services.errors import ServiceError
 
 IST = timezone(timedelta(hours=5, minutes=30))   # fixed offset, same as ledger.py; no tzdata dependency on Windows
@@ -175,9 +175,10 @@ def _load_documents(db):
     docs = []
     lines = []
     for row in db.all("SELECT b.id, b.invoice_no, substr(b.bill_at,1,10) AS doc_date, b.customer_id, "
-                      "trim(COALESCE(c.gstin,'')) AS gstin, bl.id AS line_id, bl.hsn, bl.gst_rate_bp, "
+                      "trim(COALESCE(CASE WHEN g.bill_id IS NULL THEN c.gstin ELSE g.recipient_gstin END,'')) AS gstin, g.bill_id IS NOT NULL AS snapshot, g.supply_type, ec.tax_class, bl.id AS line_id, bl.hsn, bl.gst_rate_bp, "
                       "bl.taxable, bl.cgst, bl.sgst, bl.igst, bl.item_id AS item_id, bl.qty_milli AS qty_milli FROM bills b "
                       "JOIN bill_lines bl ON bl.bill_id=b.id LEFT JOIN customers c ON c.id=b.customer_id "
+                      "LEFT JOIN bill_gst g ON g.bill_id=b.id JOIN gst_effective_line_class ec ON ec.bill_line_id=bl.id "
                       "WHERE b.status='posted' ORDER BY b.id,bl.id"):
         key = ("sale", str(row["id"]))
         if not docs or docs[-1]["key"] != key:
@@ -190,14 +191,16 @@ def _load_documents(db):
                 "igst": int(row["igst"]), "doc_key": key, "item_id": row["item_id"], "qty_milli": int(row["qty_milli"]),
                 "doc_date": row["doc_date"]}
         doc["lines"].append(line)
-        lines.append(dict(line, gstin=row["gstin"], sign=1))
+        lines.append(dict(line, gstin=row["gstin"], sign=1, snapshot=bool(row["snapshot"]),
+                          supply_type=row["supply_type"], tax_class=row["tax_class"]))
 
     for row in db.all("SELECT r.id, r.bill_id, substr(r.return_at,1,10) AS doc_date, b.invoice_no, "
-                      "trim(COALESCE(c.gstin,'')) AS gstin, bl.hsn, bl.gst_rate_bp, "
+                      "trim(COALESCE(CASE WHEN g.bill_id IS NULL THEN c.gstin ELSE g.recipient_gstin END,'')) AS gstin, g.bill_id IS NOT NULL AS snapshot, g.supply_type, ec.tax_class, bl.hsn, bl.gst_rate_bp, "
                       "rl.id AS line_id, rl.taxable, rl.cgst, rl.sgst, rl.igst, rl.item_id AS item_id, rl.qty_milli AS qty_milli "
                       "FROM sales_returns r JOIN bills b ON b.id=r.bill_id "
                       "JOIN sales_return_lines rl ON rl.return_id=r.id "
                       "JOIN bill_lines bl ON bl.id=rl.bill_line_id LEFT JOIN customers c ON c.id=b.customer_id "
+                      "LEFT JOIN bill_gst g ON g.bill_id=b.id JOIN gst_effective_line_class ec ON ec.bill_line_id=bl.id "
                       "WHERE r.status='posted' ORDER BY r.id,rl.id"):
         key = ("sales_return", str(row["id"]))
         if not docs or docs[-1]["key"] != key:
@@ -210,7 +213,8 @@ def _load_documents(db):
                 "igst": -int(row["igst"]), "doc_key": key, "item_id": row["item_id"], "qty_milli": int(row["qty_milli"]),
                 "doc_date": row["doc_date"]}
         doc["lines"].append(line)
-        lines.append(dict(line, gstin=row["gstin"], sign=-1))
+        lines.append(dict(line, gstin=row["gstin"], sign=-1, snapshot=bool(row["snapshot"]),
+                          supply_type=row["supply_type"], tax_class=row["tax_class"]))
 
     for row in db.all("SELECT p.id, p.bill_no, p.bill_date AS doc_date, pl.id AS line_id, pl.hsn, "
                       "pl.gst_rate_bp, pl.taxable, pl.cgst, pl.sgst, pl.igst FROM purchases p "
@@ -323,6 +327,16 @@ def _readiness(report):
     return [reason for reason in READINESS_ORDER if reason in reasons]
 
 
+def _class_summary(lines):
+    """Snapshot bills only: taxable, nil-rated, exempt, non-GST and unresolved kept apart, net of returns."""
+    groups = {}
+    for line in lines:
+        key = (line["tax_class"] or "unresolved", line["supply_type"], "registered" if line["gstin"] else "unregistered")
+        groups[key] = groups.get(key, 0) + line["taxable"]
+    return [{"tax_class": k[0], "supply_type": k[1], "recipient_type": k[2], "taxable_paise": v}
+            for k, v in sorted(groups.items())]
+
+
 def get_workings(db, period_type, period_key):
     start, end = _period(period_type, period_key)
     opening = _opening(db)
@@ -337,21 +351,28 @@ def get_workings(db, period_type, period_key):
 
     b2c_lines = [line for line in outward_lines if line["gstin"] == "" and
                  any(doc["key"] == line["doc_key"] and _in_period(doc["date"], start, end) for doc in docs)]
-    exception_lines = [line for line in outward_lines if line["gstin"] != "" and
+    exception_lines = [line for line in outward_lines if line["gstin"] != "" and not line["snapshot"] and
                        any(doc["key"] == line["doc_key"] and _in_period(doc["date"], start, end) for doc in docs)]
+    period_keys = {doc["key"] for doc in period_docs}
+    snapshot_lines = [line for line in outward_lines if line["snapshot"] and line["doc_key"] in period_keys]
+    b2b_lines = [line for line in snapshot_lines if line["gstin"] != ""]      # billed as B2B: not an exception
     outward = {"b2c": _rows_by_rate(b2c_lines), "gstin_exception": _rows_by_rate(exception_lines)}
-    outward["all_documents"] = _rows_by_rate(b2c_lines + exception_lines)
+    outward["all_documents"] = _rows_by_rate(b2c_lines + exception_lines + b2b_lines)
+    if b2b_lines:
+        outward["b2b"] = _rows_by_rate(b2b_lines)
 
     zero_groups = defaultdict(lambda: {"line_count": 0, "taxable_paise": 0, "cgst_paise": 0,
                                        "sgst_paise": 0, "igst_paise": 0, "docs": set()})
     missing_hsn = zero_lines = 0
-    for line in b2c_lines:
+    unresolved_docs = set()
+    for line in b2c_lines + b2b_lines:
         hsn = line["hsn"] if line["hsn"] and str(line["hsn"]).strip() else None
         rate = int(line["gst_rate_bp"])
         if hsn is None:
             missing_hsn += 1
-        if rate == 0:
+        if rate == 0 and not (line["snapshot"] and line["tax_class"]):      # a saved class resolves it
             zero_lines += 1
+            unresolved_docs.add(line["doc_key"])
             group = zero_groups[(hsn, rate)]
             group["line_count"] += 1
             group["docs"].add(line["doc_key"])
@@ -369,7 +390,7 @@ def get_workings(db, period_type, period_key):
     difference_sources = set()
     seen_doc_keys = {doc["key"] for doc in docs}
     documents_by_key = {doc["key"]: doc for doc in docs}
-    for line in b2c_lines:
+    for line in b2c_lines + b2b_lines:
         if not line["hsn"] or not str(line["hsn"]).strip():
             matching = journals.get(line["doc_key"], [])
             journal = next((row for row in matching), None)
@@ -497,7 +518,7 @@ def get_workings(db, period_type, period_key):
     data_gaps = {key: 0 for key in GAP_KEYS}
     data_gaps.update({"gstin_exception_documents": len(gstin_docs), "missing_hsn_lines": missing_hsn,
         "unresolved_zero_rate_lines": zero_lines,
-        "unresolved_zero_rate_documents": len({line["doc_key"] for line in b2c_lines if int(line["gst_rate_bp"]) == 0}),
+        "unresolved_zero_rate_documents": len(unresolved_docs),
         "document_journal_differences": len(difference_sources),
         "orphan_documents": orphan_doc_count, "orphan_journals": orphan_journal_count,
         "draft_purchases": dated_drafts, "undated_drafts": undated_drafts,
@@ -521,5 +542,12 @@ def get_workings(db, period_type, period_key):
                    "cess": "unsupported_excluded_compensation_cess_nil_from_2026_02_01_pending_owner_confirmation"},
         "ledger_bridge": ledger_bridge, "exceptions": exceptions,
         "unclassified_movements": unclassified}
+    waiting = gst_reclass.pending(db, str(start), str(end))
+    if waiting:          # Rev 3 section 4: the pending list; unresolved lines block readiness
+        report["classification_pending"] = waiting
+    if snapshot_lines:
+        report["tax_class_summary"] = _class_summary(snapshot_lines)
+    if b2b_lines:
+        report["hsn_summary_b2b"] = _hsn_summary(db, b2b_lines, start, end)
     report["readiness_reasons"] = _readiness(report)
     return report

@@ -39,7 +39,17 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 SCHEMA_FILE = PROJECT_ROOT / "schema.sql"
-EXPECTED_ALEMBIC_REVISION = "0001_schema_baseline"          # tests compare this with Alembic's head, so it cannot drift silently
+EXPECTED_ALEMBIC_REVISION = "0006_sales_return_credit"      # tests compare this with Alembic's head, so it cannot drift silently
+# Every revision this code can read, with the frozen schema file that describes it. An older one is upgraded on the staged copy
+# during a restore; an unknown (or newer) one is refused. Restore never downgrades.
+REVISION_SCHEMAS = {
+    "0001_schema_baseline": PROJECT_ROOT / "schema_0001_frozen.sql",
+    "0002_gst_supply": PROJECT_ROOT / "schema_0002_frozen.sql",
+    "0003_gst_filing_controls": PROJECT_ROOT / "schema_0003_frozen.sql",
+    "0004_gst_draft_corrections": PROJECT_ROOT / "schema_0004_frozen.sql",
+    "0005_gst_draft_bill_corrections": PROJECT_ROOT / "schema_0005_frozen.sql",
+    EXPECTED_ALEMBIC_REVISION: SCHEMA_FILE,
+}
 
 FORMAT, FORMAT_VERSION = "axomkart-backup", 1
 MANIFEST, DB_MEMBER, KEY_MEMBER = "manifest.json", "axomkart.db", "auth.key"
@@ -84,6 +94,8 @@ class VerifyResult:
     key_only: bool
     key_format_valid: bool | None
     created_utc: str
+    alembic_revision: str | None = None
+    last_invoice_no: str | None = None
 
 
 @dataclasses.dataclass
@@ -123,13 +135,24 @@ class Staged:
     key_sha256: str | None = None
     final_sha256: str | None = None
     key_format_valid: bool | None = None
+    revision: str | None = None
+    last_invoice_no: str | None = None
 
 
 # =====================================================================
 # small helpers
 # =====================================================================
-def schema_sha256() -> str:
-    return hashlib.sha256(SCHEMA_FILE.read_bytes()).hexdigest()
+def schema_sha256(revision: str = EXPECTED_ALEMBIC_REVISION) -> str:
+    return hashlib.sha256(REVISION_SCHEMAS.get(revision, SCHEMA_FILE).read_bytes()).hexdigest()
+
+
+def _revision_of(con: sqlite3.Connection) -> str | None:
+    """The single Alembic revision of a database if it is one this code knows, else None."""
+    try:
+        rows = con.execute("SELECT version_num FROM alembic_version").fetchall()
+    except sqlite3.Error:
+        return None
+    return rows[0][0] if len(rows) == 1 and rows[0][0] in REVISION_SCHEMAS else None
 
 
 def _sha256_file(path) -> str:
@@ -262,11 +285,11 @@ def _schema_objects(con: sqlite3.Connection) -> list:
     ).fetchall()
 
 
-@functools.lru_cache(maxsize=1)
-def _reference_objects() -> list:
+@functools.lru_cache(maxsize=None)
+def _reference_objects(revision: str = EXPECTED_ALEMBIC_REVISION) -> list:
     con = sqlite3.connect(":memory:")
     try:
-        con.executescript(SCHEMA_FILE.read_text(encoding="utf-8"))
+        con.executescript(REVISION_SCHEMAS[revision].read_text(encoding="utf-8"))
         return _schema_objects(con)
     finally:
         con.close()
@@ -282,13 +305,10 @@ def _check_database(con: sqlite3.Connection, key_raw: bytes | None) -> tuple[str
         objects = _schema_objects(con)
     except sqlite3.Error as exc:
         raise C8Error("integrity_failed", f"The database could not be read ({type(exc).__name__}).") from exc
-    if objects != _reference_objects():
+    revision = _revision_of(con)
+    if objects != _reference_objects(revision or EXPECTED_ALEMBIC_REVISION):
         raise C8Error("schema_mismatch", "The database schema is not the frozen schema this version of AxomKart uses.")
-    try:
-        revisions = con.execute("SELECT version_num FROM alembic_version").fetchall()
-    except sqlite3.Error:
-        revisions = None
-    if revisions != [(EXPECTED_ALEMBIC_REVISION,)]:
+    if revision is None:
         raise C8Error("alembic_mismatch", f"The database is not at schema revision {EXPECTED_ALEMBIC_REVISION}.")
     try:
         counts = {table: con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] for table in COUNT_TABLES}
@@ -360,10 +380,13 @@ def _validate_manifest(raw: bytes, *, strict_schema: bool) -> dict:
                 or entry["size"] < 0 or not isinstance(entry["sha256"], str) or not SHA256_RE.match(entry["sha256"])):
             raise C8Error("bad_manifest", "manifest.json has a malformed member entry.")
     if strict_schema:
-        if manifest["schema_sha256"] != schema_sha256():
+        revision = manifest["alembic_revision"]
+        known = isinstance(revision, str) and revision in REVISION_SCHEMAS
+        if manifest["schema_sha256"] != schema_sha256(revision if known else EXPECTED_ALEMBIC_REVISION):
             raise C8Error("schema_mismatch", "The archive was made for a different schema than this version of AxomKart uses.")
-        if manifest["alembic_revision"] != EXPECTED_ALEMBIC_REVISION:
-            raise C8Error("alembic_mismatch", f"The archive is not at schema revision {EXPECTED_ALEMBIC_REVISION}.")
+        if not known:
+            raise C8Error("alembic_mismatch", "The archive is at a schema revision this version of AxomKart does not know "
+                                             "(it may have been made by a newer version).")
     return manifest
 
 
@@ -462,10 +485,47 @@ def _open_checks(staged: Staged) -> None:
     con = _open_immutable(staged.db)
     try:
         staged.state, staged.counts = _check_database(con, key_raw)
+        staged.revision = _revision_of(con)
+        staged.last_invoice_no = _last_invoice_no(con)
     finally:
         con.close()
+    if staged.revision != staged.manifest["alembic_revision"]:
+        raise C8Error("alembic_mismatch", "The database inside the archive is not at the revision its manifest states.")
     if staged.state != staged.manifest["auth_state"]:
         raise C8Error("state_mismatch", f"The manifest says the pair is {staged.manifest['auth_state']} but the database and key are {staged.state}.")
+
+
+def _last_invoice_no(con: sqlite3.Connection) -> str | None:
+    """Shown before trading resumes: an older backup can re-issue numbers that were already printed (design 7.2)."""
+    row = con.execute("SELECT invoice_no FROM bills ORDER BY id DESC LIMIT 1").fetchone()
+    return None if row is None else str(row[0])
+
+
+def _upgrade_staged(staged: Staged) -> None:
+    """Bring an older archive's STAGED database to the current revision in one transaction, then check it again in full.
+    The live files are not involved: any failure here leaves them exactly as they were."""
+    from app.services import schema_upgrade
+
+    con = sqlite3.connect(staged.db, isolation_level=None)
+    try:
+        con.execute("BEGIN IMMEDIATE")
+        schema_upgrade.upgrade_to_head(con, staged.revision)
+        con.execute("UPDATE alembic_version SET version_num = ?", (EXPECTED_ALEMBIC_REVISION,))
+        con.execute("COMMIT")
+    except (sqlite3.Error, OSError, ValueError) as exc:
+        raise C8Error("upgrade_failed", f"The archive's database could not be upgraded to {EXPECTED_ALEMBIC_REVISION} "
+                                        f"({type(exc).__name__}: {exc}). Nothing was restored.") from exc
+    finally:
+        con.close()
+    _sidecar_gate(staged)
+    key_raw = staged.key.read_bytes() if staged.key is not None else None
+    con = _open_immutable(staged.db)
+    try:
+        _check_database(con, key_raw)
+        if _revision_of(con) != EXPECTED_ALEMBIC_REVISION:
+            raise C8Error("upgrade_failed", "The upgraded database is not at the current revision. Nothing was restored.")
+    finally:
+        con.close()
 
 
 def _clear_sessions(staged: Staged) -> None:
@@ -494,12 +554,16 @@ def _prepare(archive, db_dir, key_dir, *, clear_sessions: bool) -> tuple[Staged,
     _header_gate(staged)
     _open_checks(staged)
     _sidecar_gate(staged)
+    if staged.revision != EXPECTED_ALEMBIC_REVISION:          # also run by verify: it checks everything a restore would do
+        _upgrade_staged(staged)
+        _sidecar_gate(staged)
     if clear_sessions:
         _clear_sessions(staged)
         _sidecar_gate(staged)
     staged.final_sha256 = _sha256_file(staged.db)
     reason = {"ready": None, "not_configured": None, "key_missing": "pair_key_missing", "key_mismatch": "pair_key_mismatch"}[staged.state]
-    return staged, VerifyResult(manifest["kind"], staged.state, reason is None, reason, members, staged.counts, False, None, manifest["created_utc"])
+    return staged, VerifyResult(manifest["kind"], staged.state, reason is None, reason, members, staged.counts, False, None, manifest["created_utc"],
+                                staged.revision, staged.last_invoice_no)
 
 
 REFUSALS = {
@@ -571,7 +635,7 @@ def _write_archive(dest_dir: Path, prefix: str, kind: str, state: str, db_file: 
     if key_raw is not None:
         members[KEY_MEMBER] = {"size": len(key_raw), "sha256": hashlib.sha256(key_raw).hexdigest()}
     manifest = {"format": FORMAT, "format_version": FORMAT_VERSION, "kind": kind, "created_utc": _utc_now().strftime("%Y-%m-%dT%H:%M:%SZ"),
-                "schema_sha256": schema_sha256(), "alembic_revision": revision if db_file is not None else EXPECTED_ALEMBIC_REVISION,
+                "schema_sha256": schema_sha256(revision), "alembic_revision": revision if db_file is not None else EXPECTED_ALEMBIC_REVISION,
                 "auth_state": state, "members": members}
     try:
         with zipfile.ZipFile(partial, "x", zipfile.ZIP_DEFLATED) as zf:
@@ -612,13 +676,17 @@ def create_backup(db_path, key_path, dest) -> BackupResult:
         con = _open_immutable(snapshot)
         try:
             state, _ = _check_database(con, key_raw)
+            revision = _revision_of(con)
+            if revision != EXPECTED_ALEMBIC_REVISION:          # backups are written at the current revision only
+                raise C8Error("alembic_mismatch", f"The database is at {revision}, not {EXPECTED_ALEMBIC_REVISION}. Take the "
+                                                  "pre-upgrade backup with the previous version of AxomKart, then upgrade.")
         finally:
             con.close()
         if state == "key_missing":
             raise C8Error("live_key_missing", "The live database has PINs but its key file is missing or invalid, so a backup would not be usable. Backup refused.")
         if state == "key_mismatch":
             raise C8Error("live_key_mismatch", "The live key file does not match the live database, so a backup would not be usable. Backup refused.")
-        path = _write_archive(dest_dir, "axomkart-backup", "backup", state, snapshot, key_raw if state == "ready" else None, EXPECTED_ALEMBIC_REVISION)
+        path = _write_archive(dest_dir, "axomkart-backup", "backup", state, snapshot, key_raw if state == "ready" else None, revision)
     finally:
         _rmtree(scratch)
     return BackupResult(path=path, auth_state=state, members=sorted([DB_MEMBER, MANIFEST] + ([KEY_MEMBER] if state == "ready" else [])))

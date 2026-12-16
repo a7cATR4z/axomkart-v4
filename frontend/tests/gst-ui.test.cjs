@@ -29,7 +29,7 @@ const WORKINGS = {
 
 // Builds the screen inside a vm with a mocked DOM, fetch and window.
 function build({ role = "owner", confirmAnswer = true, setoffs = [], payments = [], forms = {}, failNextPost = false,
-  postStatus = 201, postDetail = "Refused by server", replay200 = false, workings = WORKINGS, workings422 = false } = {}) {
+  postStatus = 201, postDetail = "Refused by server", replay200 = false, workings = WORKINGS, workings422 = false, draftFail = false, draftHsnBlocker = false, draftGstinBlocker = false } = {}) {
   const listeners = new Map(), elements = new Map();
   const getElement = (selector) => {
     if (!elements.has(selector)) {
@@ -44,6 +44,7 @@ function build({ role = "owner", confirmAnswer = true, setoffs = [], payments = 
   const posts = [], gets = [], confirms = [];
   const hooks = {};   // a test may take over any request: hooks.fetch(url, options) returns a response, or null to fall through
   let failures = failNextPost ? 1 : 0;
+  let draftReclassified = false;
   const state = { setoffs, payments };
   const window = {
     axomUser: { role }, axomAuthReady: Promise.resolve({ role }),
@@ -56,6 +57,17 @@ function build({ role = "owner", confirmAnswer = true, setoffs = [], payments = 
     if (hooks.fetch) { const taken = await hooks.fetch(url, options); if (taken) return taken; }
     if (options.method === "POST") {
       posts.push({ url, headers: options.headers, body: JSON.parse(options.body) });
+      if (url === "/api/gst/reclassifications" || url === "/api/gst/draft-corrections" || url === "/api/gst/draft-bill-corrections") draftReclassified = true;
+      if (url === "/api/gst/gstr1-preview") {
+        if (draftGstinBlocker && !draftReclassified) return { ok: true, status: 200, json: async () => ({ ready_to_download: false, payload: null, meta: { filing_readiness: "not_ready_to_file" }, draft_corrections: [], blockers: [{ code: "invalid_recipient_gstin", category: "correctable_in_app", message: "invoice V4/26-27/000009: recipient GSTIN '18BAD' is not valid", invoice_no: "V4/26-27/000009", line_id: null, current_value: { recipient_gstin: "18BAD" }, correction: { type: "draft_bill_field", bill_id: 9, field: "recipient_gstin", route: "Correct the buyer GSTIN in the return DRAFT below" } }] }) };
+        if (draftHsnBlocker && !draftReclassified) return { ok: true, status: 200, json: async () => ({ ready_to_download: false, payload: null, meta: { filing_readiness: "not_ready_to_file" }, draft_corrections: [], blockers: [{ code: "hsn_missing_or_short", category: "correctable_in_app", message: "invoice V4/26-27/000001 line 7: HSN '' missing/invalid", invoice_no: "V4/26-27/000001", line_id: 7, current_value: { hsn: "" }, correction: { type: "draft_field", bill_line_id: 7, field: "hsn", route: "Correct this field in the return DRAFT below" } }] }) };
+        if (draftFail && !draftReclassified) return { ok: true, status: 200, json: async () => ({ ready_to_download: false, payload: null, meta: { filing_readiness: "not_ready_to_file" }, draft_corrections: [], blockers: [{ code: "unresolved_zero_line", category: "correctable_in_app", message: "invoice V4/26-27/000001: unresolved 0% line 7 (Sugar) - classify before export", invoice_no: "V4/26-27/000001", line_id: 7, current_value: { tax_class: null, taxable_paise: 5000 }, correction: { type: "reclassify", bill_line_id: 7, classes: ["nil_rated", "exempt", "non_gst"], route: "Reclassify via POST /api/gst/reclassifications" } }] }) };
+        return { ok: true, status: 200, json: async () => ({ ready_to_download: true, payload: { gstin: "18TEST", fp: "122026", b2b: [] }, meta: { filing_readiness: "not_ready_to_file" }, blockers: [], draft_corrections: draftReclassified ? [draftGstinBlocker ? { at: "2026-12-15 10:00:00", actor_name: "Owner", invoice_no: "V4/26-27/000009", line_no: null, field_name: "recipient_gstin", old_value: "18BAD", new_value: "18GOODGSTIN1Z5", reason: "invoice copy" } : { at: "2026-12-15 10:00:00", actor_name: "Owner", invoice_no: "V4/26-27/000001", line_no: 1, field_name: "hsn", old_value: "", new_value: "1702", reason: "schedule check" }] : [] }) };
+      }
+      if (url === "/api/gst/gstr1-draft") {
+        if (draftFail && !draftReclassified) return { ok: false, status: 409, headers: { get: () => null }, json: async () => ({ detail: "GSTR-1 draft blocked: unresolved 0% line(s)" }) };
+        return { ok: true, status: 200, headers: { get: (n) => (String(n).toLowerCase() === "content-disposition" ? 'attachment; filename="gstr1-DRAFT-122026-18TEST-NOT-UPLOAD-READY.json"' : null) }, blob: async () => "{}", json: async () => ({}) };
+      }
       if (failures > 0) { failures -= 1; throw new Error("connection lost after submit"); }
       if (postStatus >= 400) return { ok: false, status: postStatus, json: async () => ({ detail: postDetail }) };
       return { ok: true, status: replay200 ? 200 : 201, json: async () => ({ document_no: "x", payment_no: "GP-1", period_end: "2026-11-30", correction_no: 1, amount: 1 }) };
@@ -69,11 +81,19 @@ function build({ role = "owner", confirmAnswer = true, setoffs = [], payments = 
     if (url.startsWith("/api/gst/payments")) return { ok: true, status: 200, json: async () => state.payments };
     return { ok: false, status: 404, json: async () => ({}) };
   }
+  const anchors = [];
+  const revokes = [];
+  const documentMock = {
+    querySelector: getElement,
+    createElement: (tag) => { const anchor = { tag, href: "", download: "", clicked: false, removed: false, click() { this.clicked = true; }, remove() { this.removed = true; } }; anchors.push(anchor); return anchor; },
+    body: { appendChild() {} },
+  };
   vm.runInNewContext(source(), {
-    window, document: { querySelector: getElement }, fetch, crypto: window.crypto, FormData: MockFormData,
+    window, document: documentMock, fetch, crypto: window.crypto, FormData: MockFormData,
+    URL: { createObjectURL: () => "blob:mock", revokeObjectURL: (u) => revokes.push(u) },
     Intl, Date, Math, String, Number, Object, Array, Promise, JSON, encodeURIComponent, Map, Set, RegExp,
   });
-  return { window, getElement, listeners, posts, gets, confirms, forms, state, hooks };
+  return { window, getElement, listeners, posts, gets, confirms, forms, state, hooks, anchors, revokes };
 }
 
 const settle = () => new Promise((resolve) => setImmediate(resolve));
@@ -332,7 +352,7 @@ test("the screen is wired into the page, the nav label and the cache tokens", ()
   assert.match(html, /<script src="\/gst\.js\?v=[^"]+"/);
   const appScript = html.match(/<script src="\/app\.js\?v=([^"]+)"/);
   assert.ok(appScript);
-  assert.equal(appScript[1], "pos-quantity-display-fix-20261211");
+  assert.equal(appScript[1], "gst-supply-20261213");
   assert.match(app, /gst:"GST"/);
   assert.match(app, /if\(v==="gst"&&window\.loadGstView\)window\.loadGstView\(\)/);
   assert.match(html, /\(100 paise = ₹1\)/);
@@ -907,4 +927,148 @@ test("a refused preflight that a newer loader has overtaken does not refresh the
   assert.match(ctx.getElement("#gst-so-rows").innerHTML, /corrected 2×/);
   assert.equal(ctx.posts.length, 0);
   assert.equal(ctx.confirms.length, 0);
+});
+
+// ---------- draft GSTR-1 JSON download ----------
+const DRAFT_ATTS = {
+  att_no_reverse_charge_supplies: "on", att_no_sez_or_deemed_export_supplies: "on", att_no_ecommerce_supplies: "on",
+  att_no_differential_percent_supplies: "on", att_no_export_supplies: "on", att_no_cess_supplies: "on", aato_band: "up_to_5cr",
+};
+
+test("draft preview: posts period + attestations, unlocks download, downloads the DRAFT-labelled file", async () => {
+  const ctx = build({ forms: { "gst-draft-form": { ...DRAFT_ATTS } } });
+  await open(ctx);
+  ctx.getElement("#gst-wk-type").value = "month";
+  ctx.getElement("#gst-wk-key").value = "2026-12";
+  await submit(ctx, "#gst-draft-form");
+  const post = ctx.posts.find((p) => p.url === "/api/gst/gstr1-preview");
+  assert.ok(post, "preview endpoint was posted");
+  assert.deepEqual(post.body, {
+    period_type: "month", period_key: "2026-12",
+    attestations: {
+      no_reverse_charge_supplies: true, no_sez_or_deemed_export_supplies: true, no_ecommerce_supplies: true,
+      no_differential_percent_supplies: true, no_export_supplies: true, no_cess_supplies: true, aato_band: "up_to_5cr",
+    },
+  });
+  assert.equal(ctx.getElement("#gst-draft-download").disabled, false);
+  assert.match(ctx.getElement("#gst-draft-result").innerHTML, /Preview ready/);
+  assert.match(ctx.getElement("#gst-draft-result").innerHTML, /NOT READY TO FILE/);
+  let revokeTimer = null;
+  ctx.window.setTimeout = (fn, ms) => { revokeTimer = { fn, ms }; return 1; };
+  await ctx.listeners.get("#gst-draft-download:click")();
+  assert.equal(ctx.revokes.length, 0, "blob URL must not be revoked immediately");
+  assert.equal(ctx.anchors[0].removed, false, "anchor must not be removed immediately");
+  assert.ok(revokeTimer && revokeTimer.ms >= 30000, "cleanup is delayed");
+  revokeTimer.fn();
+  assert.equal(ctx.revokes.length, 1);
+  assert.equal(ctx.anchors[0].removed, true);
+  assert.equal(ctx.anchors.length, 1);
+  assert.equal(ctx.anchors[0].download, "gstr1-DRAFT-122026-18TEST-NOT-UPLOAD-READY.json");
+  assert.equal(ctx.anchors[0].clicked, true);
+  assert.match(ctx.getElement("#gst-draft-result").innerHTML, /DRAFT ONLY/);
+});
+
+test("draft preview: blocker shows invoice/line + reclassify action, download stays locked, correction unlocks it", async () => {
+  const ctx = build({ draftFail: true, forms: { "gst-draft-form": { ...DRAFT_ATTS } } });
+  await open(ctx);
+  ctx.getElement("#gst-wk-type").value = "month";
+  ctx.getElement("#gst-wk-key").value = "2026-12";
+  await submit(ctx, "#gst-draft-form");
+  let html = ctx.getElement("#gst-draft-result").innerHTML;
+  assert.match(html, /Correctable in app/);
+  assert.match(html, /unresolved 0% line 7/);
+  assert.match(html, /V4\/26-27\/000001/);
+  assert.match(html, /gst-reclass-btn/);
+  assert.match(html, /data-line-id="7"/);
+  assert.equal(ctx.getElement("#gst-draft-download").disabled, true);
+  assert.equal(ctx.anchors.length, 0);
+  // Correct in-app via the existing audited reclassification workflow, then preview refreshes.
+  ctx.getElement("#gst-reclass-class-7").value = "exempt";
+  ctx.getElement("#gst-reclass-reason-7").value = "schedule check";
+  ctx.getElement("#gst-reclass-confirm-7").checked = true;
+  await ctx.listeners.get("#gst-draft-result:click")({ target: { className: "secondary gst-reclass-btn", dataset: { lineId: "7" } } });
+  await settle(); await settle();
+  const reclass = ctx.posts.find((p) => p.url === "/api/gst/reclassifications");
+  assert.ok(reclass, "reclassification was posted");
+  assert.deepEqual(reclass.body, { bill_line_ids: [7], new_class: "exempt", reason: "schedule check", confirm: true });
+  assert.equal(ctx.getElement("#gst-draft-download").disabled, false);
+  assert.match(ctx.getElement("#gst-draft-result").innerHTML, /Preview ready/);
+});
+
+test("draft preview: unticked attestations are sent as false (server refuses)", async () => {
+  const ctx = build({ forms: { "gst-draft-form": { aato_band: "above_5cr" } } });
+  await open(ctx);
+  ctx.getElement("#gst-wk-type").value = "month";
+  ctx.getElement("#gst-wk-key").value = "2026-12";
+  await submit(ctx, "#gst-draft-form");
+  const post = ctx.posts.find((p) => p.url === "/api/gst/gstr1-preview");
+  assert.equal(post.body.attestations.no_cess_supplies, false);
+  assert.equal(post.body.attestations.aato_band, "above_5cr");
+});
+
+test("draft preview: HSN blocker offers a draft correction, saving it refreshes preview + history and unlocks download", async () => {
+  const ctx = build({ draftHsnBlocker: true, forms: { "gst-draft-form": { ...DRAFT_ATTS } } });
+  await open(ctx);
+  ctx.getElement("#gst-wk-type").value = "month";
+  ctx.getElement("#gst-wk-key").value = "2026-12";
+  await submit(ctx, "#gst-draft-form");
+  let html = ctx.getElement("#gst-draft-result").innerHTML;
+  assert.match(html, /Correctable in app/);
+  assert.match(html, /HSN .* missing\/invalid/);
+  assert.match(html, /gst-draftcorr-btn/);
+  assert.match(html, /data-field="hsn"/);
+  assert.equal(ctx.getElement("#gst-draft-download").disabled, true);
+  ctx.getElement("#gst-draftcorr-value-hsn-7").value = "1702";
+  ctx.getElement("#gst-draftcorr-reason-hsn-7").value = "schedule check";
+  ctx.getElement("#gst-draftcorr-confirm-hsn-7").checked = true;
+  await ctx.listeners.get("#gst-draft-result:click")({ target: { className: "secondary gst-draftcorr-btn", dataset: { lineId: "7", field: "hsn" } } });
+  await settle(); await settle();
+  const correction = ctx.posts.find((p) => p.url === "/api/gst/draft-corrections");
+  assert.ok(correction, "draft correction was posted");
+  assert.deepEqual(correction.body, { bill_line_id: 7, field: "hsn", new_value: "1702", reason: "schedule check" });
+  html = ctx.getElement("#gst-draft-result").innerHTML;
+  assert.match(html, /Preview ready/);
+  assert.match(html, /Draft correction history/);
+  assert.match(html, /1702/);
+  assert.equal(ctx.getElement("#gst-draft-download").disabled, false);
+});
+
+test("draft preview: invalid buyer GSTIN offers an audited draft bill correction and unlocks download", async () => {
+  const ctx = build({ draftGstinBlocker: true, forms: { "gst-draft-form": { ...DRAFT_ATTS } } });
+  await open(ctx);
+  ctx.getElement("#gst-wk-type").value = "month";
+  ctx.getElement("#gst-wk-key").value = "2026-12";
+  await submit(ctx, "#gst-draft-form");
+  let html = ctx.getElement("#gst-draft-result").innerHTML;
+  assert.match(html, /Correctable in app/);
+  assert.match(html, /recipient GSTIN/);
+  assert.match(html, /gst-draftbill-btn/);
+  assert.match(html, /data-bill-id="9"/);
+  assert.equal(ctx.getElement("#gst-draft-download").disabled, true);
+  ctx.getElement("#gst-draftbill-value-recipient_gstin-9").value = "18GOODGSTIN1Z5";
+  ctx.getElement("#gst-draftbill-reason-recipient_gstin-9").value = "invoice copy";
+  ctx.getElement("#gst-draftbill-confirm-recipient_gstin-9").checked = true;
+  await ctx.listeners.get("#gst-draft-result:click")({ target: { className: "secondary gst-draftbill-btn", dataset: { billId: "9", field: "recipient_gstin" } } });
+  await settle(); await settle();
+  const correction = ctx.posts.find((p) => p.url === "/api/gst/draft-bill-corrections");
+  assert.ok(correction, "draft bill correction was posted");
+  assert.deepEqual(correction.body, { bill_id: 9, field: "recipient_gstin", new_value: "18GOODGSTIN1Z5", reason: "invoice copy" });
+  html = ctx.getElement("#gst-draft-result").innerHTML;
+  assert.match(html, /Preview ready/);
+  assert.match(html, /Draft correction history/);
+  assert.match(html, /recipient_gstin/);
+  assert.equal(ctx.getElement("#gst-draft-download").disabled, false);
+});
+
+test("the draft panel is wired into the page with labelled attestations and a bumped cache token", () => {
+  const html = fs.readFileSync(path.join(frontend, "index.html"), "utf8");
+  assert.match(html, /id="gst-draft-form"/);
+  assert.match(html, /id="gst-draft-preview"/);
+  assert.match(html, /id="gst-draft-download" disabled/);
+  assert.match(html, /Preview draft GSTR-1/);
+  assert.match(html, /NOT READY TO FILE/);
+  assert.match(html, /<script src="\/gst\.js\?v=gst-draftcorr2-20261215" defer><\/script>/);
+  for (const key of ["no_reverse_charge_supplies", "no_sez_or_deemed_export_supplies", "no_ecommerce_supplies",
+    "no_differential_percent_supplies", "no_export_supplies", "no_cess_supplies"])
+    assert.ok(html.includes(`name="att_${key}"`), `missing attestation checkbox ${key}`);
 });

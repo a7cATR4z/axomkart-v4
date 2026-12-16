@@ -6,8 +6,10 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from app.db.deps import get_db
 from app.api.security import Principal, require_user
-from app.services import billing, sales_returns
+from app.services import billing, invoice_data, sales_returns
+from app.services.gst_states import state_line
 from app.services.errors import ServiceError
+from app.services.receipt_render import _money as _fmt_money, _rate as _fmt_rate
 from app.services.return_note_render import render_return_note
 
 router = APIRouter(prefix="/api", tags=["returns"])
@@ -78,11 +80,26 @@ def print_credit_note(return_id: int, db=Depends(get_db)):
     lines = []
     for line in returned["lines"]:
         original = bill_lines.get(int(line["bill_line_id"]), {})
-        lines.append({**line, "product": original.get("product") or "Item", "hsn": original.get("hsn"), "unit": original.get("unit")})
+        rate_text = None
+        if original.get("unit_price") is not None and original.get("gst_rate_bp") is not None:
+            rate_text = f"{_fmt_money(original['unit_price'])} @ {_fmt_rate(original['gst_rate_bp'])}"
+        lines.append({**line, "product": original.get("product") or "Item", "hsn": original.get("hsn"),
+                      "unit": original.get("unit"), "rate_text": rate_text})
+    gst, tax = bill.get("gst"), None
+    party_name = customer["name"] if customer else "Walk-in customer"
+    party_details = [customer.get("code"), customer.get("phone"), customer.get("address")] if customer else []
+    if gst is not None:          # parties and place of supply as saved with the original sale
+        shop = invoice_data.load_shop(db)
+        tax = {"shop_name": shop.get("shop_name"), "shop_address": shop.get("shop_address"), "shop_gstin": gst["shop_gstin"],
+               "place_of_supply": state_line(gst["pos_state_code"])}
+        party_name = gst["recipient_name"] or "Walk-in customer"
+        party_details = [f"GSTIN {gst['recipient_gstin']}" if gst["recipient_gstin"] else None, gst["recipient_address"],
+                         f"State: {state_line(gst['recipient_state_code'])}" if gst["recipient_state_code"] else None,
+                         f"Delivered to: {gst['delivery_address']}, {state_line(gst['delivery_state_code'])}"
+                         if gst["delivery_address"] else None]
     return HTMLResponse(render_return_note(
-        note_type="credit", number=returned["return_no"], note_date=returned["return_at"], party_label="Customer",
-        party_name=customer["name"] if customer else "Walk-in customer",
-        party_details=[customer.get("code"), customer.get("phone"), customer.get("address")] if customer else [],
+        tax=tax, note_type="credit", number=returned["return_no"], note_date=returned["return_at"], party_label="Customer",
+        party_name=party_name, party_details=party_details,
         source_label="Original sale invoice", source_number=bill["invoice_no"], source_date=bill["bill_at"],
         settlement=returned["refund_mode"], reason=returned["reason"], lines=lines, total=returned["refund_amount"]))
 

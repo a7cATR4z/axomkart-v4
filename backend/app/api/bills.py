@@ -30,6 +30,18 @@ class PaymentIn(BaseModel):
     ref: str | None = None
 
 
+class SupplyIn(BaseModel):
+    """Where the goods go and who buys. There is deliberately no field for tax type or special supplies."""
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    route: Literal["pickup", "delivery"] = "pickup"
+    recipient_name: str | None = Field(default=None, max_length=200)
+    recipient_address: str | None = Field(default=None, max_length=500)
+    recipient_state_code: str | None = Field(default=None, max_length=2)
+    delivery_address: str | None = Field(default=None, max_length=500)
+    delivery_state_code: str | None = Field(default=None, max_length=2)
+    save_delivery_to_customer: StrictBool = False
+
+
 class BillIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     customer_id: StrictInt | None = Field(default=None, gt=0)
@@ -39,6 +51,7 @@ class BillIn(BaseModel):
     place_of_supply_approved_by: StrictInt | None = Field(default=None, gt=0)   # manager/owner approving a buyer GSTIN from another state
     whole_bill_discount_paise: StrictInt = Field(default=0, ge=0)
     approver_pin: str | None = Field(default=None, min_length=1, max_length=32)   # the approver's own PIN when it is not you
+    supply: SupplyIn | None = None                                  # used only after the GST cutover
     lines: list[BillLineIn] = Field(min_length=1)
     payments: list[PaymentIn] | None = None                         # required to post; ignored by the preview
 

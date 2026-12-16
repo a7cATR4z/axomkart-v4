@@ -1,4 +1,4 @@
-"""Apply the supplied schema.sql without translating or modifying it."""
+"""Apply the frozen 0001 schema (schema_0001_frozen.sql) without translating or modifying it."""
 from pathlib import Path
 
 from alembic import op
@@ -10,7 +10,7 @@ depends_on = None
 
 
 def upgrade():
-    schema_path = Path(__file__).resolve().parents[3] / "schema.sql"
+    schema_path = Path(__file__).resolve().parents[3] / "schema_0001_frozen.sql"
     if not schema_path.is_file():
         raise FileNotFoundError(f"Expected frozen schema file at {schema_path}")
 

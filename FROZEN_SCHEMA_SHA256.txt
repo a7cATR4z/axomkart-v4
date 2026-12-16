@@ -1,2 +1,13 @@
-AxomKart V4 schema.sql SHA-256 (frozen 2026-11-08)
-35e06272409417af5c5edfbb6179da4d148874a937b8a7f0c6911b399d57b4c1  schema.sql
+AxomKart V4 frozen schema SHA-256
+schema.sql = head, revision 0006_sales_return_credit (frozen 2026-12-16, PENDING OWNER REVIEW)
+schema_0005_frozen.sql = revision 0005_gst_draft_bill_corrections (frozen 2026-12-16, PENDING OWNER REVIEW)
+schema_0004_frozen.sql = revision 0004_gst_draft_corrections (2026-12-15, PENDING OWNER REVIEW)
+schema_0003_frozen.sql = revision 0003_gst_filing_controls (2026-12-15, PENDING OWNER REVIEW)
+schema_0002_frozen.sql = revision 0002_gst_supply (2026-12-14, PENDING OWNER REVIEW)
+schema_0001_frozen.sql = revision 0001_schema_baseline (frozen 2026-11-08, unchanged)
+4bf22a6ec349176c884354617b1125b8a6895d308be1972cf8446ab4b95b7a79  schema.sql
+53d0e8eea0e47e325050f0a7679aeaceb708d1505e2d43065617e6b0d15fa395  schema_0005_frozen.sql
+90027e099f9ff6528a78881a17ff6fa8ef53d9bd2b026a5320ba0e1c7417c0eb  schema_0004_frozen.sql
+dd71383c6bc229857334c9d11fc9579ef69eb1fc66f7095a2da4d9c5aa29c0e9  schema_0003_frozen.sql
+62883237cd6d115cd946f8058e3be9675141cef056a9ba88eadba2ae257c4ab7  schema_0002_frozen.sql
+35e06272409417af5c5edfbb6179da4d148874a937b8a7f0c6911b399d57b4c1  schema_0001_frozen.sql

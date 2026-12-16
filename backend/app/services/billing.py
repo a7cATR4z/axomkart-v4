@@ -7,7 +7,9 @@ import json
 
 from app.services.errors import ServiceError
 from app.services import c6_support as support
-from app.services import auth
+from app.services import auth, customer_receipts, gst_supply, uqc_map
+from app.services.gst_supply import late_credit_note_warning
+from app.services.gst_states import state_name
 from app.services.ledger import atomic, now_ist, post_journal, require_active_user
 from app.services.money import div_half_up
 from app.services.place_of_supply import place_of_supply_check, shop_state_code
@@ -61,7 +63,24 @@ def get_bill(db, bill_id: int) -> dict:
         "SELECT id, mode, amount, ref, tendered, "
         "CASE WHEN tendered IS NULL THEN NULL ELSE tendered - amount END AS change "
         "FROM payments WHERE bill_id = :id ORDER BY id", {"id": bill_id})
+    settlement = db.one("SELECT allocated, credit_adjusted, outstanding FROM bill_outstanding WHERE bill_id = :id",
+                        {"id": bill_id})
+    if settlement is not None:
+        header["credit_allocated"] = settlement["allocated"]
+        header["credit_adjusted"] = settlement["credit_adjusted"]
+        header["credit_outstanding"] = settlement["outstanding"]
     header["change_due"] = sum(p["change"] or 0 for p in header["payments"])
+    snapshot = db.one("SELECT * FROM bill_gst WHERE bill_id = :id", {"id": bill_id})
+    if snapshot is not None:          # legacy bills keep exactly the shape they had
+        header["gst"] = snapshot
+        warning = late_credit_note_warning(str(header["bill_at"])[:10], now_ist()[:10])
+        if warning:
+            header["late_credit_note_warning"] = warning
+        saved = {r["id"]: r for r in db.all("SELECT id, tax_class, uqc_code, unit_label FROM bill_lines WHERE bill_id = :id",
+                                            {"id": bill_id})}
+        for line in header["lines"]:
+            extra = saved[line["id"]]
+            line.update(tax_class=extra["tax_class"], uqc_code=extra["uqc_code"], unit=extra["unit_label"])
     return header
 
 
@@ -193,7 +212,19 @@ def _split_line(base: dict, amounts: dict, parts: list[tuple[int, int]], item: d
     return out
 
 
-def _price(db, body: dict, today: str) -> dict:
+def _gst_context(db, body: dict, at: str) -> dict | None:
+    """The GST snapshot for this sale, or None before the cutover."""
+    if not gst_supply.active(db, at):
+        if body.get("supply") is not None:
+            raise ServiceError(409, "GST delivery details are not in use until the GST cutover")
+        return None
+    customer = None
+    if body.get("customer_id") is not None:
+        customer = db.one("SELECT id, name, address, gstin FROM customers WHERE id = :id", {"id": body["customer_id"]})
+    return gst_supply.resolve(db, body.get("supply"), customer)
+
+
+def _price(db, body: dict, at: str) -> dict:
     """Check the references and work out every line and the bill totals. Changes nothing."""
     settings = _settings(db)
     tax_mode = body.get("tax_mode") or settings.get("tax_mode_default") or "inclusive"
@@ -206,13 +237,16 @@ def _price(db, body: dict, today: str) -> dict:
         if not customer["active"]:
             raise ServiceError(400, "Customer is not active")
 
+    gst = _gst_context(db, body, at)
+    interstate = gst is not None and gst["supply_type"] == "inter"
+    today = at[:10]
     base_lines = []
     plans = _allocate_batches(db, body["lines"], today)
     discount_max = _setting_bp(settings, "discount_max_bp", 9999, 9999)
     for number, line in enumerate(body["lines"], start=1):
         item = db.one(
             "SELECT i.id, i.sku, i.name, i.active, i.allow_fraction, i.gst_rate_bp, i.hsn, i.sell_price, i.cost_price, "
-            "i.base_item_id, i.base_units_milli, b.cost_price AS base_cost_price "
+            "i.base_item_id, i.base_units_milli, i.unit, i.tax_class, b.cost_price AS base_cost_price "
             "FROM items i LEFT JOIN items b ON b.id = i.base_item_id WHERE i.id = :id", {"id": line["item_id"]})
         if item is None:
             raise ServiceError(400, f"Line {number}: item not found")
@@ -230,7 +264,7 @@ def _price(db, body: dict, today: str) -> dict:
         discount_bp = line.get("discount_bp") or 0
         if discount_bp > discount_max:
             raise ServiceError(400, f"Line {number}: discount exceeds the configured maximum of {discount_max} basis points")
-        amounts = sale_line_amounts(line["qty_milli"], price, discount_bp, item["gst_rate_bp"], tax_mode)
+        amounts = sale_line_amounts(line["qty_milli"], price, discount_bp, item["gst_rate_bp"], tax_mode, interstate)
         priced_line = {
             "item": item, "item_id": item["id"], "product": item["name"], "hsn": item["hsn"],
             "batch_id": line.get("batch_id"), "qty_milli": line["qty_milli"], "unit_price": price,
@@ -267,7 +301,7 @@ def _price(db, body: dict, today: str) -> dict:
         if remaining <= 0:
             raise ServiceError(400, f"Line {number}: discount must leave at least one paisa payable")
         approval_lines.append({"gross": before_discount, "discount": combined_discount})
-        amounts = sale_line_amounts(1000, remaining, 0, line["gst_rate_bp"], tax_mode)
+        amounts = sale_line_amounts(1000, remaining, 0, line["gst_rate_bp"], tax_mode, interstate)
         amounts["gross"] = before_discount
         amounts["discount"] = combined_discount
         amounts["whole_bill_discount_paise"] = allocation
@@ -284,12 +318,20 @@ def _price(db, body: dict, today: str) -> dict:
     is_cash = "cash" in modes if modes else True
     round_it = _yes(settings.get("round_bills_to_rupee")) and (is_cash or _yes(settings.get("round_noncash_too")))
     round_off = bill_round_off(sum_of_lines, round_it)
-    return {"tax_mode": tax_mode, "customer_id": body.get("customer_id"),
+    if gst is not None:
+        thresholds = gst_supply.buyer_details_thresholds(lines)
+        gst_supply.check_full_details(gst, thresholds["app_capture_paise"])
+    return {"gst": gst, "tax_mode": tax_mode, "customer_id": body.get("customer_id"),
             "gross_total": sum(l["gross"] for l in lines),
             "whole_bill_discount_paise": whole_discount, "discount_total": sum(l["discount"] for l in lines),
             "_approval_lines": approval_lines,
             "lines": lines, **totals, "sum_of_lines": sum_of_lines,
             "round_off": round_off, "net_total": sum_of_lines + round_off}
+
+
+def _line_class(line: dict) -> str | None:
+    """A rate above 0 is taxable; a 0% item carries the class from the item master, or None while unresolved."""
+    return "taxable" if line["gst_rate_bp"] > 0 else line["item"]["tax_class"]
 
 
 def _discount_exceeds_limit(priced: dict, limit: int) -> bool:
@@ -391,19 +433,28 @@ def _stock_shortfalls(db, lines: list[dict]) -> list[dict]:
 
 def preview(db, body: dict) -> dict:
     """What the screen shows before payment. Nothing is saved."""
-    today = now_ist()[:10]
-    priced = _price(db, body, today)
+    at = now_ist()
+    today = at[:10]
+    priced = _price(db, body, at)
     _check_batches(db, priced["lines"], today)
     required, _limit, _role = _approval_required(db, body, priced)
     shortfalls = _stock_shortfalls(db, priced["lines"])
     keep = ("item_id", "product", "batch_id", "qty_milli", "unit_price", "discount_bp", "gross", "discount",
             "whole_bill_discount_paise", "taxable",
             "gst_rate_bp", "cgst", "sgst", "line_total")
+    gst = priced.pop("gst")
+    if gst is not None:
+        keep += ("igst",)
     priced["lines"] = [{k: l[k] for k in keep} for l in priced["lines"]]
     priced.pop("_approval_lines", None)
     priced["approval_required"] = required
     priced["stock_shortfalls"] = shortfalls
-    priced["place_of_supply_check"] = _customer_check(db, body)[1]
+    if gst is None:
+        priced["place_of_supply_check"] = _customer_check(db, body)[1]
+    else:
+        priced["place_of_supply_check"] = {"status": "ok"}
+        priced["gst"] = {"supply_type": gst["supply_type"], "pos_state_code": gst["pos_state_code"],
+                         "pos_state_name": state_name(gst["pos_state_code"]), "recipient_type": gst["recipient_type"]}
     return priced
 
 
@@ -509,9 +560,21 @@ def _check_batches(db, lines: list[dict], today: str) -> None:
 CREATE_ENDPOINT = "POST /api/bills"
 
 
+def _save_delivery(db, body: dict, gst: dict, invoice_no: str) -> None:
+    """The cashier's explicit choice: only the two delivery columns change, in the sale's own transaction."""
+    customer_id = body.get("customer_id")
+    if customer_id is None or not gst["delivery_address"]:
+        raise ServiceError(400, "Saving a delivery address needs a customer and a delivery address")
+    db.execute("UPDATE customers SET delivery_address = :a, delivery_state_code = :s WHERE id = :id",
+               {"a": gst["delivery_address"], "s": gst["delivery_state_code"], "id": customer_id})
+    support.audit(db, user_id=body["cashier_id"], action="customer_delivery_address_saved", reference=invoice_no,
+                  details={"customer_id": customer_id, "delivery_state_code": gst["delivery_state_code"]})
+
+
 def create_bill(db, body: dict, idempotency_key: str | None) -> tuple[dict, bool]:
     key = support.require_key(idempotency_key)
-    digest_body = {k: v for k, v in body.items() if k != "approver_pin"}
+    # "supply" is left out when absent, so requests saved before this field existed still replay.
+    digest_body = {k: v for k, v in body.items() if k != "approver_pin" and not (k == "supply" and v is None)}
     digest = support.request_hash(digest_body)
     refusal = None
     document = None
@@ -546,21 +609,25 @@ def _create_bill_locked(db, body: dict) -> tuple[dict | None, tuple[int, str] | 
 
     moved_at = now_ist()
     today = moved_at[:10]
-    priced = _price(db, body, today)
+    priced = _price(db, body, moved_at)
+    gst = priced["gst"]
     approval_required, _limit, actor_role = _approval_required(db, body, priced)
     approved_by, refusal = _discount_approval(db, body, priced, approval_required, actor_role)
     if refusal is not None:
         return None, refusal
     customer, pos_check = _customer_check(db, body)
+    if gst is not None:
+        pos_check = {"status": "ok"}          # tax follows place of supply; there is nothing to approve
     pos_approved_by, refusal = _place_of_supply_approval(db, body, pos_check, actor_role, approved_by)
     if refusal is not None:
         return None, refusal
     payments = _check_payments(body, priced)
     _check_batches(db, priced["lines"], today)
     override_shortfalls = _stock_shortfalls(db, priced["lines"]) if override_by is not None else []
+    customer_id = body.get("customer_id")
     credit_due = sum(p["amount"] for p in payments if p["mode"] == "credit")
 
-    invoice_no = _next_invoice_no(db)
+    invoice_no = _next_invoice_no(db) if gst is None else gst_supply.next_number(db, "sale_invoice", today)
     bill_id = db.execute(
         "INSERT INTO bills(invoice_no, bill_at, customer_id, cashier_id, tax_mode, taxable, cgst, sgst, igst, "
         "round_off, net_total, credit_due) VALUES (:inv, :at, :cust, :cashier, :mode, :taxable, :cgst, :sgst, "
@@ -569,27 +636,40 @@ def _create_bill_locked(db, body: dict) -> tuple[dict | None, tuple[int, str] | 
          "mode": priced["tax_mode"], "taxable": priced["taxable"], "cgst": priced["cgst"], "sgst": priced["sgst"],
          "igst": priced["igst"], "ro": priced["round_off"], "net": priced["net_total"], "credit": credit_due},
     ).lastrowid
+    units = {}
+    if gst is not None:
+        db.execute(f"INSERT INTO bill_gst(bill_id, {', '.join(gst)}) VALUES (:bill_id, {', '.join(':' + k for k in gst)})",
+                   {**gst, "bill_id": bill_id})
+        units = uqc_map.load_rows(db)[0]
     total_cogs = 0
     for number, line in enumerate(priced["lines"], start=1):
         cogs = _take_stock(db, line, bill_id, moved_at, body["cashier_id"], override_by)
         total_cogs += cogs
+        unit_label = line["item"]["unit"] if gst is not None else None
+        uqc = uqc_map.resolve(units.get(uqc_map.normalize_unit_key(unit_label), []), today) if gst is not None else None
         db.execute(
             "INSERT INTO bill_lines(bill_id, line_no, item_id, product, hsn, batch_id, qty_milli, unit_price, "
-            "discount, taxable, gst_rate_bp, cgst, sgst, igst, line_total, unit_cost, cogs) VALUES (:bill, :no, "
-            ":item, :product, :hsn, :batch, :qty, :price, :discount, :taxable, :rate, :cgst, :sgst, :igst, "
-            ":total, :unit_cost, :cogs)",
+            "discount, taxable, gst_rate_bp, cgst, sgst, igst, line_total, unit_cost, cogs, tax_class, uqc_code, unit_label) "
+            "VALUES (:bill, :no, :item, :product, :hsn, :batch, :qty, :price, :discount, :taxable, :rate, :cgst, :sgst, "
+            ":igst, :total, :unit_cost, :cogs, :tax_class, :uqc, :unit_label)",
             {"bill": bill_id, "no": number, "item": line["item_id"], "product": line["product"], "hsn": line["hsn"],
              "batch": line["batch_id"], "qty": line["qty_milli"], "price": line["unit_price"],
              "discount": line["discount"], "taxable": line["taxable"], "rate": line["gst_rate_bp"],
              "cgst": line["cgst"], "sgst": line["sgst"], "igst": line["igst"], "total": line["line_total"],
-             "unit_cost": div_half_up(cogs * 1000, line["qty_milli"]), "cogs": cogs})
+             "unit_cost": div_half_up(cogs * 1000, line["qty_milli"]), "cogs": cogs,
+             "tax_class": _line_class(line) if gst is not None else None, "uqc": uqc, "unit_label": unit_label})
     for p in payments:
         db.execute("INSERT INTO payments(bill_id, mode, amount, ref, tendered) VALUES (:b, :m, :a, :r, :t)",
                    {"b": bill_id, "m": p["mode"], "a": p["amount"], "r": p.get("ref"), "t": p.get("tendered")})
     # The database checks that the header equals its lines and that payments equal the net total.
     db.execute("UPDATE bills SET status = 'posted' WHERE id = :id", {"id": bill_id})
+    if customer_id is not None and credit_due:
+        # Money already received is applied first (unchanged); unused return credit covers only what is left.
+        receipt_allocated = customer_receipts.apply_on_account_to_bill(db, bill_id, customer_id, credit_due,
+                                                                      body["cashier_id"], moved_at)
+        customer_receipts.apply_return_credit_to_bill(db, bill_id, customer_id, credit_due - receipt_allocated,
+                                                      body["cashier_id"], moved_at, invoice_no)
 
-    customer_id = body.get("customer_id")
     journal = []
     for p in payments:
         if p["mode"] == "credit":
@@ -598,11 +678,13 @@ def _create_bill_locked(db, body: dict) -> tuple[dict | None, tuple[int, str] | 
             journal.append((PAY_ACCOUNT[p["mode"]], p["amount"], 0, None, None))
     ro = priced["round_off"]
     journal += [("4000", 0, priced["taxable"], None, None), ("2100", 0, priced["cgst"], None, None),
-                ("2101", 0, priced["sgst"], None, None),
+                ("2101", 0, priced["sgst"], None, None), ("2102", 0, priced["igst"], None, None),
                 ("4900", max(-ro, 0), max(ro, 0), None, None),
                 ("5000", total_cogs, 0, None, None), ("1100", 0, total_cogs, None, None)]
     post_journal(db, journal_no=f"JE-SALE-{bill_id}", entry_date=today, source_type="sale", source_ref=str(bill_id),
                  memo=f"Sale invoice {invoice_no}", posted_by=body["cashier_id"], lines=journal)
+    if gst is not None and (body.get("supply") or {}).get("save_delivery_to_customer"):
+        _save_delivery(db, body, gst, invoice_no)
     document = get_bill(db, bill_id)
     if approved_by is not None:
         support.audit(db, user_id=approved_by, action="bill_discount_approved", reference=invoice_no,

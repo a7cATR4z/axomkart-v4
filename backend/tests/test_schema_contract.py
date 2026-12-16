@@ -8,7 +8,7 @@ import sys
 def test_frozen_schema_contract_reports_exact_expected_count(tmp_path: Path):
     project_root = Path(__file__).resolve().parents[2]
     schema_source = project_root / "schema.sql"
-    expected_sha256 = "35e06272409417af5c5edfbb6179da4d148874a937b8a7f0c6911b399d57b4c1"
+    expected_sha256 = "4bf22a6ec349176c884354617b1125b8a6895d308be1972cf8446ab4b95b7a79"
     actual_sha256 = hashlib.sha256(schema_source.read_bytes()).hexdigest()
     assert actual_sha256 == expected_sha256, (
         f"Frozen schema SHA-256 mismatch: expected {expected_sha256}, got {actual_sha256}"

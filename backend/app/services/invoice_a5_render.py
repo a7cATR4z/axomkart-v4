@@ -153,15 +153,17 @@ def _item_page_breaks(count: int, limit: int) -> set[int]:
 
 
 def _item_page_row_heights(count: int, limit: int, orientation: str, inline_tail: bool) -> list[int]:
-    """Expand multi-page item rows to use more of each A5 sheet without reducing type size."""
+    """Expand long multi-page item rows to use more of each A5 sheet without reducing type size."""
     # Keep just-over-one-sheet bills on the original packing rules; their closing block needs the room.
-    if orientation != "portrait" or count <= limit or count < 30:
+    if count <= limit or count < 30:
         return []
     portrait = orientation == "portrait"
     page_area = 748 if portrait else 499
-    first_header = 128 if portrait else 88
-    repeat_header = 28 if portrait else 20
-    closing = (170 if portrait else 110) if inline_tail else 0
+    # Landscape's wider columns do not reduce the height of the seller/buyer/details block.
+    # Keep the same measured header reservations as portrait so expanded rows don't spill onto a mostly empty page.
+    first_header = 128
+    repeat_header = 28
+    closing = 170 if inline_tail else 0
     max_row_height = 36
     ends = sorted(_item_page_breaks(count, limit)) + [count]
     heights = []
@@ -225,15 +227,23 @@ def _buyer(data) -> str:
         ids += f'<span data-row="buyer_state">State: {_e(buyer["state"])}</span>'
     if ids:
         rows.append(f'<div class="inline">{ids}</div>')
+    delivery = data.get("delivery")
+    if delivery:
+        rows.append(f'<div data-row="delivery">Deliver to: {_multiline(delivery["address"])} · State: {_e(delivery["state"])}</div>')
     return f'<div class="buyer" data-block="buyer">{"".join(rows)}</div>'
 
 
 def _line_row(line, keep: bool = False, portrait: bool = False, page_break: bool = False,
-              row_height: int | None = None) -> str:
+              row_height: int | None = None, interstate: bool = False) -> str:
     rate = half_rate_text(line["gst_rate_bp"])
     # Portrait: rate and amount are two no-break pieces, so a narrow cell wraps between them, never inside a number.
     cgst = f'<span class="nb">{rate}</span> <span class="nb">{plain_money(line["cgst"])}</span>' if portrait else f'{rate} {plain_money(line["cgst"])}'
     sgst = f'<span class="nb">{rate}</span> <span class="nb">{plain_money(line["sgst"])}</span>' if portrait else f'{rate} {plain_money(line["sgst"])}'
+    if interstate:          # one IGST cell across the two tax columns, so the sheet layout stays the same
+        full = half_rate_text(int(line["gst_rate_bp"]) * 2)
+        tax_cells = f'<td class="n" data-col="igst" colspan="2">{full} {plain_money(line["igst"])}</td>'
+    else:
+        tax_cells = f'<td class="n" data-col="cgst">{cgst}</td><td class="n" data-col="sgst">{sgst}</td>'
     classes = " ".join(name for name, enabled in (("keep", keep), ("item-page-break", page_break)) if enabled)
     class_attr = f' class="{classes}"' if classes else ""
     height_attr = f' data-row-height="{row_height}" style="height:{row_height}px"' if row_height else ""
@@ -247,18 +257,18 @@ def _line_row(line, keep: bool = False, portrait: bool = False, page_break: bool
         f'<td class="n" data-col="rate">{plain_money(line["unit_price"])}</td>'
         f'<td class="n" data-col="discount">{plain_money(line["discount"])}</td>'
         f'<td class="n" data-col="taxable">{plain_money(line["taxable"])}</td>'
-        f'<td class="n" data-col="cgst">{cgst}</td>'
-        f'<td class="n" data-col="sgst">{sgst}</td>'
+        f'{tax_cells}'
         f'<td class="n" data-col="total">{plain_money(line["line_total"])}</td></tr>'
     )
 
 
 def _arithmetic(data) -> str:
     t = data["totals"]
+    taxes = ((("igst", "IGST", plain_money(t["igst"])),) if data.get("interstate") else
+             (("cgst", "CGST", plain_money(t["cgst"])), ("sgst", "SGST", plain_money(t["sgst"]))))
     rows = (
         ("taxable", "Taxable value", plain_money(t["taxable"])),
-        ("cgst", "CGST", plain_money(t["cgst"])),
-        ("sgst", "SGST", plain_money(t["sgst"])),
+        *taxes,
         ("round_off", "Round off", plain_money(t["round_off"])),
     )
     body = "".join(f'<div class="arow" data-row="{k}"><span>{label}</span><b>{value}</b></div>' for k, label, value in rows)
@@ -275,7 +285,16 @@ def _hsn_summary(data, closing: str = "", repeat_invoice_meta: bool = False,
         when = f'{_e(data["date"])} {_e(data["time"])}'.strip()
         invoice_meta = (f'<tr class="meta"><th colspan="5">HSN summary · Invoice no. '
                         f'{_e(data["invoice_no"])} · {when}</th></tr>')
-    head = (f"<thead>{invoice_meta}<tr><th>HSN</th><th>Taxable value</th><th>CGST</th><th>SGST</th>"
+    interstate = bool(data.get("interstate"))
+    tax_head = '<th colspan="2">IGST</th>' if interstate else "<th>CGST</th><th>SGST</th>"
+
+    def group_tax(g):
+        if interstate:
+            return f'<td class="n" data-col="h_igst" colspan="2">{half_rate_text(g["rate_bp"] * 2)} {plain_money(g.get("igst", 0))}</td>'
+        return (f'<td class="n" data-col="h_cgst">{half_rate_text(g["rate_bp"])} {plain_money(g["cgst"])}</td>'
+                f'<td class="n" data-col="h_sgst">{half_rate_text(g["rate_bp"])} {plain_money(g["sgst"])}</td>')
+
+    head = (f"<thead>{invoice_meta}<tr><th>HSN</th><th>Taxable value</th>{tax_head}"
             "<th>Total tax</th></tr></thead>")
     groups = data["hsn_groups"]
     page_breaks = page_breaks or set()
@@ -283,16 +302,17 @@ def _hsn_summary(data, closing: str = "", repeat_invoice_meta: bool = False,
     rows = "".join(
         f'<tr data-hsn-row{" class=\"" + " ".join(c for c, enabled in (("keep", n >= keep_from), ("hsn-page-break", n + 1 in page_breaks)) if enabled) + "\"" if n >= keep_from or n + 1 in page_breaks else ""}><td data-col="h_hsn">{_e(g["hsn"])}</td>'
         f'<td class="n" data-col="h_taxable">{plain_money(g["taxable"])}</td>'
-        f'<td class="n" data-col="h_cgst">{half_rate_text(g["rate_bp"])} {plain_money(g["cgst"])}</td>'
-        f'<td class="n" data-col="h_sgst">{half_rate_text(g["rate_bp"])} {plain_money(g["sgst"])}</td>'
+        f'{group_tax(g)}'
         f'<td class="n" data-col="h_tax">{plain_money(g["total_tax"])}</td></tr>'
         for n, g in enumerate(groups)
     )
+    total_tax = (f'<td class="n" colspan="2"><b>{plain_money(sum(g.get("igst", 0) for g in groups))}</b></td>' if interstate else
+                 f'<td class="n"><b>{plain_money(sum(g["cgst"] for g in groups))}</b></td>'
+                 f'<td class="n"><b>{plain_money(sum(g["sgst"] for g in groups))}</b></td>')
     total = (
         f'<tr{" class=keep" if closing else ""}><td><b>Total</b></td>'
         f'<td class="n"><b>{plain_money(sum(g["taxable"] for g in groups))}</b></td>'
-        f'<td class="n"><b>{plain_money(sum(g["cgst"] for g in groups))}</b></td>'
-        f'<td class="n"><b>{plain_money(sum(g["sgst"] for g in groups))}</b></td>'
+        f'{total_tax}'
         f'<td class="n"><b>{plain_money(sum(g["total_tax"] for g in groups))}</b></td></tr>'
     )
     last = f'<tr class="closerow"><td colspan="5">{closing}</td></tr>' if closing else ""
@@ -369,12 +389,14 @@ def render_invoice_a5(data: dict, orientation: str = "landscape") -> str:
     if str(buyer.get("gstin") or "").strip() and not str(buyer.get("address") or "").strip():
         banners += ('<div class="banner" data-banner="buyer_address">Buyer has a GSTIN but no address. '
                     'Ask the owner to add it to the customer.</div>')
+    tax_head = '<th colspan="2">IGST</th>' if data.get("interstate") else "<th>CGST</th><th>SGST</th>"
     head = (
         f'<tr class="meta"><th colspan="{COLUMNS}">Invoice no. {_e(data["invoice_no"])} · {when}</th></tr>'
         '<tr><th>Sl.</th><th>Description</th><th>HSN</th><th>Qty</th><th>Unit</th>'
         f'<th>Rate <small>{rate_note}</small></th><th>Discount</th><th>Taxable value</th>'
-        '<th>CGST</th><th>SGST</th><th>Total</th></tr>'
+        f'{tax_head}<th>Total</th></tr>'
     )
+    interstate = bool(data.get("interstate"))
     count = len(data["lines"])
     item_limit = 20 if portrait else 15
     page_breaks = _item_page_breaks(count, item_limit)
@@ -383,7 +405,7 @@ def render_invoice_a5(data: dict, orientation: str = "landscape") -> str:
     body = "".join(
         _line_row(line, keep=n >= count - 3, portrait=portrait,
                   page_break=n + 1 in page_breaks,
-                  row_height=row_heights[n] if row_heights else None)
+                  row_height=row_heights[n] if row_heights else None, interstate=interstate)
         for n, line in enumerate(data["lines"])
     )
     css += "\n" + _item_table_css(orientation, count, data["lines"])
@@ -392,7 +414,8 @@ def render_invoice_a5(data: dict, orientation: str = "landscape") -> str:
     closing = _closing(data)
     if not inline_tail:                    # totals, words and closing travel with the HSN summary
         closing = f'<div class="foot stack">{_arithmetic(data)}{_summary_lines(data)}</div>' + closing
-    summary_breaks = _item_page_breaks(len(data["hsn_groups"]), 20) if orientation == "landscape" else set()
+    # The landscape HSN table has no seller block above it; 30 groups plus totals/closing fit on one A5 sheet.
+    summary_breaks = _item_page_breaks(len(data["hsn_groups"]), 30) if orientation == "landscape" else set()
     outside = "" if inline_tail else _hsn_summary(
         data, closing, repeat_invoice_meta=portrait, page_breaks=summary_breaks
     )

@@ -93,6 +93,11 @@ def main(argv=None, *, input_fn=input, out=print, environ=None) -> int:
             out(f"Members: {', '.join(result.members)}")
             if result.counts:
                 out("Row counts: " + ", ".join(f"{k} {v}" for k, v in result.counts.items()))
+            if result.alembic_revision and result.alembic_revision != br.EXPECTED_ALEMBIC_REVISION:
+                out(f"Schema revision {result.alembic_revision}: a restore upgrades a staged copy to {br.EXPECTED_ALEMBIC_REVISION} first.")
+            if result.last_invoice_no:
+                out(f"Last invoice number held in this archive: {result.last_invoice_no}. Compare it with the printed bill book "
+                    "before trading: a restore can re-issue numbers printed after this backup.")
             if result.key_only:
                 out("This archive contains a key and no database. It cannot be restored with this tool (to recover the key, unzip auth.key by hand).")
                 out(f"Key format valid: {'yes' if result.key_format_valid else 'no'}")

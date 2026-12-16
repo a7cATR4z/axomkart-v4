@@ -16,6 +16,17 @@ router = APIRouter(prefix="/api/items", tags=["items"])
 # Money is integer paise, rates are integer basis points, quantities are integer milli-units.
 Paise = StrictInt
 Flag = Literal[0, 1]
+TaxClass = Literal["taxable", "nil_rated", "exempt", "non_gst"]
+CLASS_DISAGREES = "A rate above 0 is taxable; only a 0% item can be nil-rated, exempt or non-GST"
+
+
+def _class_for(rate: int, requested: str | None, current: str | None) -> str | None:
+    """The class to store: taxable above 0; for a 0% item the requested class, else what it has (never taxable)."""
+    if requested is not None and (requested == "taxable") != (rate > 0):
+        raise ServiceError(422, CLASS_DISAGREES)
+    if rate > 0:
+        return "taxable"
+    return requested or (None if current == "taxable" else current)
 
 
 class ItemCreate(BaseModel):
@@ -31,6 +42,7 @@ class ItemCreate(BaseModel):
     cost_price: Paise = Field(default=0, ge=0)
     gst_rate_bp: StrictInt = Field(default=0, ge=0, le=10000)
     hsn: str | None = None
+    tax_class: TaxClass | None = None
     reorder_level_milli: StrictInt = Field(default=0, ge=0)
     default_supplier_id: StrictInt | None = None
     track_expiry: Flag = 0
@@ -51,6 +63,7 @@ class ItemUpdate(BaseModel):
     cost_price: Paise | None = Field(default=None, ge=0)
     gst_rate_bp: StrictInt | None = Field(default=None, ge=0, le=10000)
     hsn: str | None = None
+    tax_class: TaxClass | None = None
     reorder_level_milli: StrictInt | None = Field(default=None, ge=0)
     default_supplier_id: StrictInt | None = None
     track_expiry: Flag | None = None
@@ -61,6 +74,7 @@ class ItemUpdate(BaseModel):
 @router.post("", status_code=201)
 def create_item(body: ItemCreate, conn=Depends(get_conn)):
     data = body.model_dump(exclude={"barcode"})
+    data["tax_class"] = _class_for(data["gst_rate_bp"], data["tax_class"], None)
     db = Db(conn)
     with atomic(db, immediate=True):
         base_id = data.get("base_item_id")
@@ -101,6 +115,12 @@ def update_item(item_id: int, body: ItemUpdate, conn=Depends(get_conn)):
     db = Db(conn)
     with atomic(db, immediate=True):
         current = fetch_one(conn, "items", item_id, "Item")
+        rate = data.get("gst_rate_bp")
+        if rate is None:
+            rate = current["gst_rate_bp"]
+        if "tax_class" in data or "gst_rate_bp" in data:
+            explicit_clear = "tax_class" in data and data["tax_class"] is None
+            data["tax_class"] = _class_for(rate, data.get("tax_class"), None if explicit_clear else current["tax_class"])
         identity_fields = ("sku", "unit", "allow_fraction", "track_expiry", "base_item_id", "base_units_milli")
         changed = any(field in data and data[field] != current[field] for field in identity_fields)
         if changed and item_has_history(db, item_id):

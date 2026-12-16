@@ -1,0 +1,426 @@
+"""Customer credit from credit-adjust sales returns: how much a return leaves unused, and how it settles later bills.
+
+Every test uses a throwaway database built from schema.sql and posts documents through the real API. The fixture
+buys stock through a real purchase. Bills are credit bills (credit_due = net total) or cash bills.
+"""
+import sqlite3
+import sys
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+
+BACKEND = Path(__file__).resolve().parents[1]
+ROOT = BACKEND.parent
+sys.path.insert(0, str(BACKEND))
+
+SEED = """
+INSERT INTO users(id,name,role) VALUES (1,'Owner','owner'),(2,'Cashier','cashier'),(3,'Viewer','viewer'),(4,'Manager','manager');
+INSERT INTO customers(id,code,name) VALUES (1,'C001','Regular customer'),(2,'C002','Other customer');
+INSERT INTO suppliers(id,code,name,state_code,credit_days) VALUES (1,'SUP001','Distributor','18',15);
+INSERT INTO items(id,sku,name,unit,sell_price,cost_price,gst_rate_bp) VALUES (3,'TEA','Tea Gold','Pack',22000,18900,500);
+"""
+UNIT = 22000          # 1 pack of Tea Gold at 5% inclusive = Rs 220.00
+
+
+@pytest.fixture()
+def env(tmp_path):
+    from authkit import authed_client
+    from app.db.deps import get_conn
+    from app.db.engine import build_engine
+    from app.main import app
+
+    db_path = tmp_path / "return-credit.db"
+    con = sqlite3.connect(db_path)
+    con.executescript((ROOT / "schema.sql").read_text(encoding="utf-8"))
+    con.executescript(SEED)
+    con.commit()
+    con.close()
+    engine = build_engine(f"sqlite:///{db_path.as_posix()}")
+
+    def override():
+        with engine.connect() as conn:
+            yield conn
+
+    app.dependency_overrides[get_conn] = override
+    try:
+        with authed_client(app, db_path, tmp_path) as client:
+            buy(client, 20000)
+            yield client, db_path
+    finally:
+        app.dependency_overrides.clear()
+        engine.dispose()
+
+
+def q(db_path, sql, params=()):
+    con = sqlite3.connect(db_path)
+    try:
+        return con.execute(sql, params).fetchall()
+    finally:
+        con.close()
+
+
+def buy(client, qty_milli):
+    body = {"supplier_id": 1, "bill_no": "T1", "bill_date": "2026-11-01", "supply_type": "intra",
+            "payment_mode": "cash", "lines": [{"item_id": 3, "qty_milli": qty_milli, "unit_cost": 18900}]}
+    pid = client.post("/api/purchases", json=body).json()["id"]
+    assert client.post(f"/api/purchases/{pid}/review", json={"user_id": 1}).status_code == 200
+    assert client.post(f"/api/purchases/{pid}/post", json={"user_id": 1}).status_code == 200
+
+
+def bill(client, units, mode="credit", customer_id=1, key=None):
+    body = {"cashier_id": 2, "customer_id": customer_id, "lines": [{"item_id": 3, "qty_milli": units * 1000}],
+            "payments": [{"mode": mode, "amount": units * UNIT}]}
+    response = client.post("/api/bills", json=body, headers={"Idempotency-Key": key or f"credit-bill-{uuid4()}"})
+    assert response.status_code == 201, response.text
+    return body, response.json()
+
+
+def receipt(client, amount, allocations=None, mode="upi"):
+    response = client.post("/api/customer-receipts", json={
+        "customer_id": 1, "amount": amount, "mode": mode, "cashier_id": 2, "allocations": allocations or [],
+    }, headers={"Idempotency-Key": f"credit-receipt-{uuid4()}"})
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def ret(client, bill_document, units, mode="credit_adjust"):
+    line = bill_document["lines"][0]
+    response = client.post("/api/returns", json={
+        "bill_id": bill_document["id"], "cashier_id": 2, "refund_mode": mode, "approved_by": 4,
+        "lines": [{"bill_line_id": line["id"], "qty_milli": units * 1000}],
+    }, headers={"Idempotency-Key": f"credit-return-{uuid4()}"})
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def void(client, bill_document, mode="credit_adjust"):
+    response = client.post(f"/api/bills/{bill_document['id']}/void", json={
+        "voided_by": 2, "refund_mode": mode, "approved_by": 4, "reason": "Customer cancelled",
+    }, headers={"Idempotency-Key": f"credit-void-{uuid4()}"})
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def credit_row(db_path, return_id):
+    rows = q(db_path, "SELECT refund_amount, consumed_by_original_bill, applied_to_bills, available_credit "
+                      "FROM sales_return_credit WHERE return_id=?", (return_id,))
+    assert len(rows) == 1
+    return dict(zip(("refund", "consumed", "applied", "available"), rows[0]))
+
+
+def outstanding(db_path, bill_id):
+    rows = q(db_path, "SELECT allocated, credit_adjusted, outstanding FROM bill_outstanding WHERE bill_id=?", (bill_id,))
+    return dict(zip(("allocated", "credit_adjusted", "outstanding"), rows[0])) if rows else None
+
+
+def balance(db_path, customer_id=1):
+    return q(db_path, "SELECT balance FROM customer_balance WHERE customer_id=?", (customer_id,))[0][0]
+
+
+def return_credit(db_path, customer_id=1):
+    rows = q(db_path, "SELECT available_credit, applied_to_bills FROM customer_return_credit WHERE customer_id=?",
+             (customer_id,))
+    return dict(zip(("available", "applied"), rows[0]))
+
+
+def on_account(db_path, customer_id=1):
+    rows = q(db_path, "SELECT on_account FROM customer_unallocated WHERE customer_id=?", (customer_id,))
+    return rows[0][0] if rows else 0
+
+
+def outstanding_total(db_path, customer_id=1):
+    return q(db_path, "SELECT COALESCE(SUM(outstanding),0) FROM bill_outstanding WHERE customer_id=?",
+             (customer_id,))[0][0]
+
+
+def assert_reconciled(client, db_path, customer_id=1):
+    """The balance equals the 1200 ledger, and equals what the bills, receipt money and return credit say."""
+    detail = client.get(f"/api/receivables/balances/{customer_id}").json()
+    assert detail["ok"] is True and detail["difference"] == 0, detail
+    statement = client.get(f"/api/receivables/balances/{customer_id}/ledger").json()
+    assert statement["ok"] is True and statement["closing_balance"] == detail["balance"], statement
+    opening = q(db_path, "SELECT opening_balance FROM customers WHERE id=?", (customer_id,))[0][0]
+    expected = opening + outstanding_total(db_path, customer_id) - on_account(db_path, customer_id) \
+        - return_credit(db_path, customer_id)["available"]
+    assert balance(db_path, customer_id) == expected
+    return detail
+
+
+def assert_books_ok(client, db_path):
+    recon = client.get("/api/stock/reconciliation").json()
+    assert recon["difference"] == 0 and recon["unbalanced_entries"] == [] and recon["ok"] is True, recon
+    assert q(db_path, "SELECT COUNT(*) FROM unbalanced_entries") == [(0,)]
+
+
+# ---------- how much of a return is reusable ----------
+def test_return_against_a_fully_paid_bill_leaves_all_of_it_as_credit(env):
+    client, db = env
+    _body, invoice = bill(client, 3)
+    receipt(client, 3 * UNIT, [{"bill_id": invoice["id"], "amount": 3 * UNIT}])
+    assert outstanding(db, invoice["id"])["outstanding"] == 0
+
+    returned = ret(client, invoice, 1)
+    row = credit_row(db, returned["id"])
+    assert row["consumed"] == 0 and row["applied"] == 0 and row["available"] == returned["refund_amount"]
+    # The paid bill is never pushed into a negative outstanding: the excess is customer credit instead.
+    assert outstanding(db, invoice["id"])["outstanding"] == 0
+    detail = assert_reconciled(client, db)
+    assert detail["balance"] == -returned["refund_amount"] and detail["return_credit"] == returned["refund_amount"]
+    assert_books_ok(client, db)
+
+
+def test_return_against_a_partly_unpaid_bill_absorbs_only_what_it_owed(env):
+    client, db = env
+    _body, invoice = bill(client, 3)
+    receipt(client, 20000, [{"bill_id": invoice["id"], "amount": 20000}])
+
+    returned = ret(client, invoice, 3)
+    row = credit_row(db, returned["id"])
+    assert row["consumed"] == 3 * UNIT - 20000          # the bill only owed Rs 460.00 after the receipt
+    assert row["available"] == 20000                     # the receipt-paid part comes back as store credit
+    assert outstanding(db, invoice["id"])["outstanding"] == 0
+    assert balance(db) == -20000 and return_credit(db)["available"] == 20000
+    assert_reconciled(client, db)
+    assert_books_ok(client, db)
+
+
+def test_credit_remaining_after_the_original_bill_is_settled_is_reusable(env):
+    client, db = env
+    _body, invoice = bill(client, 3)
+    first = ret(client, invoice, 1)                      # while the bill is still unpaid: this credit is used up first
+    assert credit_row(db, first["id"])["available"] == 0
+    unpaid = outstanding(db, invoice["id"])["outstanding"]
+    assert unpaid == 3 * UNIT - first["refund_amount"]
+    receipt(client, unpaid, [{"bill_id": invoice["id"], "amount": unpaid}])
+    assert outstanding(db, invoice["id"])["outstanding"] == 0
+
+    second = ret(client, invoice, 1)                     # the bill is settled now, so this one is all credit
+    row = credit_row(db, second["id"])
+    assert row["consumed"] == 0 and row["available"] == second["refund_amount"]
+    # the first return is absorbed by its bill; only the second one remains as customer credit
+    assert balance(db) == -second["refund_amount"]
+    assert return_credit(db)["available"] == second["refund_amount"]
+    assert_reconciled(client, db)
+    assert_books_ok(client, db)
+
+
+# ---------- applying credit to later bills ----------
+def test_multiple_credits_apply_oldest_first_and_never_exceed_the_bill(env):
+    client, db = env
+    receipt(client, 3 * UNIT)                            # money on account, applied when the bill posts
+    _b1, older_bill = bill(client, 3)
+    assert outstanding(db, older_bill["id"])["outstanding"] == 0
+    older = ret(client, older_bill, 2)                   # fully paid bill: the whole refund is store credit
+    receipt(client, 3 * UNIT)
+    _b2, newer_bill = bill(client, 3)
+    newer = ret(client, newer_bill, 1)
+    assert credit_row(db, older["id"])["available"] == older["refund_amount"]
+    assert credit_row(db, newer["id"])["available"] == newer["refund_amount"]
+
+    entries_before = q(db, "SELECT COALESCE(MAX(id),0) FROM journal_entries")[0][0]
+    _b3, target = bill(client, 2)                        # Rs 440.00 due, no receipt money left on account
+    applications = q(db, "SELECT return_id, amount, applied_by, applied_at FROM sales_return_allocations "
+                         "WHERE bill_id=? ORDER BY id", (target["id"],))
+    assert [row[0] for row in applications] == [older["id"], newer["id"]]      # oldest return first
+    assert applications[0][1] == older["refund_amount"]
+    assert applications[1][1] == 2 * UNIT - older["refund_amount"]             # capped by what the bill still owed
+    assert all(row[2] == 2 and row[3] for row in applications)
+    assert credit_row(db, older["id"])["available"] == 0
+    assert credit_row(db, newer["id"])["available"] == newer["refund_amount"] - applications[1][1]
+    assert outstanding(db, target["id"])["outstanding"] == 0
+    assert outstanding(db, target["id"])["credit_adjusted"] == 2 * UNIT
+
+    # No journal entry is written for using the credit: only the new sale's own entry exists.
+    new_entries = q(db, "SELECT id, source_type FROM journal_entries WHERE id > ? ORDER BY id", (entries_before,))
+    assert new_entries == [(entries_before + 1, "sale")]
+    assert q(db, "SELECT COUNT(*) FROM audit_log WHERE action='sales_return_credit_applied'") == [(2,)]
+    assert_reconciled(client, db)
+    assert_books_ok(client, db)
+
+
+def test_partial_then_full_application_of_one_return(env):
+    client, db = env
+    _body, paid = bill(client, 3)
+    receipt(client, 3 * UNIT, [{"bill_id": paid["id"], "amount": 3 * UNIT}])
+    returned = ret(client, paid, 3)
+
+    _b2, first_target = bill(client, 2)                  # partial: the credit is larger than this bill
+    assert q(db, "SELECT amount FROM sales_return_allocations WHERE bill_id=?", (first_target["id"],)) == \
+        [(2 * UNIT,)]
+    assert outstanding(db, first_target["id"])["outstanding"] == 0
+    assert credit_row(db, returned["id"])["available"] == returned["refund_amount"] - 2 * UNIT
+
+    _b3, second_target = bill(client, 1)                 # full: the rest settles this bill
+    assert q(db, "SELECT amount FROM sales_return_allocations WHERE bill_id=?", (second_target["id"],)) == \
+        [(returned["refund_amount"] - 2 * UNIT,)]
+    assert credit_row(db, returned["id"])["available"] == 0
+    assert assert_reconciled(client, db)["return_credit"] == 0
+    assert_books_ok(client, db)
+
+
+def test_receipt_money_is_applied_before_return_credit(env):
+    client, db = env
+    _body, paid = bill(client, 3)
+    receipt(client, 3 * UNIT, [{"bill_id": paid["id"], "amount": 3 * UNIT}])
+    returned = ret(client, paid, 1)
+    on_account_receipt = receipt(client, 10000)
+    assert on_account_receipt["unallocated"] == 10000
+
+    _b2, target = bill(client, 1)                        # Rs 220.00 due
+    assert q(db, "SELECT amount FROM receipt_allocations WHERE bill_id=?", (target["id"],)) == [(10000,)]
+    assert q(db, "SELECT amount FROM sales_return_allocations WHERE bill_id=?", (target["id"],)) == \
+        [(UNIT - 10000,)]
+    assert outstanding(db, target["id"])["outstanding"] == 0
+    assert credit_row(db, returned["id"])["available"] == returned["refund_amount"] - (UNIT - 10000)
+    assert q(db, "SELECT COALESCE(SUM(amount),0) FROM receipt_allocations WHERE receipt_id=?",
+             (on_account_receipt["id"],)) == [(10000,)]
+    assert_reconciled(client, db)
+    assert_books_ok(client, db)
+
+
+def test_balance_and_statement_reconcile_with_open_bills_on_account_and_credit(env):
+    client, db = env
+    _body, paid = bill(client, 3)
+    receipt(client, 3 * UNIT, [{"bill_id": paid["id"], "amount": 3 * UNIT}])
+    returned = ret(client, paid, 1)
+    _b2, target = bill(client, 3)                        # Rs 660.00 bill, partly covered by the return credit
+    assert outstanding(db, target["id"])["outstanding"] == 3 * UNIT - returned["refund_amount"]
+    receipt(client, 5000)                                # received after the bill: money still on account
+
+    # open bills less unapplied receipt money less unused return credit is the customer's net balance
+    assert on_account(db) == 5000 and return_credit(db)["available"] == 0
+    detail = assert_reconciled(client, db)
+    assert detail["on_account"] == 5000
+    assert detail["balance"] == 3 * UNIT - returned["refund_amount"] - 5000
+    assert_books_ok(client, db)
+
+
+# ---------- replay and void ----------
+def test_bill_replay_does_not_apply_the_same_credit_twice(env):
+    client, db = env
+    _body, paid = bill(client, 3)
+    receipt(client, 3 * UNIT, [{"bill_id": paid["id"], "amount": 3 * UNIT}])
+    returned = ret(client, paid, 1)
+
+    key = f"replay-credit-{uuid4()}"
+    body, posted = bill(client, 3, key=key)
+    amount_applied = q(db, "SELECT SUM(amount) FROM sales_return_allocations WHERE bill_id=?", (posted["id"],))[0][0]
+    assert amount_applied == returned["refund_amount"]
+    available_after = credit_row(db, returned["id"])["available"]
+
+    replay = client.post("/api/bills", json=body, headers={"Idempotency-Key": key})
+    assert replay.status_code == 200, replay.text
+    assert replay.headers.get("Idempotent-Replay") == "true"
+    assert replay.json()["id"] == posted["id"]
+    assert q(db, "SELECT COUNT(*) FROM sales_return_allocations WHERE bill_id=?", (posted["id"],)) == [(1,)]
+    assert q(db, "SELECT COUNT(*) FROM bill_lines WHERE bill_id=?", (posted["id"],)) == [(1,)]
+    assert credit_row(db, returned["id"])["available"] == available_after
+    assert_reconciled(client, db)
+    assert_books_ok(client, db)
+
+
+def test_voiding_a_bill_returns_its_applied_credit_to_the_customer(env):
+    client, db = env
+    _body, paid = bill(client, 3)
+    receipt(client, 3 * UNIT, [{"bill_id": paid["id"], "amount": 3 * UNIT}])
+    returned = ret(client, paid, 3)                      # the whole Rs 660.00 becomes store credit
+    assert credit_row(db, returned["id"])["available"] == 3 * UNIT
+
+    _b2, target = bill(client, 2)
+    assert q(db, "SELECT amount FROM sales_return_allocations WHERE bill_id=?", (target["id"],)) == [(2 * UNIT,)]
+    assert credit_row(db, returned["id"])["available"] == UNIT
+
+    voided = void(client, target)
+    assert voided["amount_reversed"] == 2 * UNIT
+    assert q(db, "SELECT COUNT(*) FROM bill_voids WHERE bill_id=?", (target["id"],)) == [(1,)]
+    # The application is released, not deleted: the voided bill no longer consumes the credit.
+    assert q(db, "SELECT effective FROM sales_return_credit_application WHERE bill_id=?", (target["id"],)) == [(0,)]
+    assert credit_row(db, returned["id"])["available"] == 3 * UNIT
+    assert outstanding(db, target["id"])["outstanding"] == 0
+    assert balance(db) == -3 * UNIT
+
+    _b3, next_target = bill(client, 1)                   # the restored credit is usable again
+    assert q(db, "SELECT amount FROM sales_return_allocations WHERE bill_id=?", (next_target["id"],)) == [(UNIT,)]
+    assert credit_row(db, returned["id"])["available"] == 2 * UNIT
+    assert_reconciled(client, db)
+    assert_books_ok(client, db)
+
+
+def test_cash_and_upi_refunds_never_become_reusable_credit(env):
+    client, db = env
+    _body, paid = bill(client, 3)
+    receipt(client, 3 * UNIT, [{"bill_id": paid["id"], "amount": 3 * UNIT}])
+    assert ret(client, paid, 1, mode="cash")["refund_mode"] == "cash"
+    assert ret(client, paid, 1, mode="upi")["refund_mode"] == "upi"
+    assert return_credit(db)["available"] == 0
+    assert q(db, "SELECT COUNT(*) FROM sales_return_credit") == [(0,)]
+    _b2, target = bill(client, 1)
+    assert q(db, "SELECT COUNT(*) FROM sales_return_allocations WHERE bill_id=?", (target["id"],)) == [(0,)]
+    assert outstanding(db, target["id"])["outstanding"] == UNIT
+    assert_reconciled(client, db)
+    assert_books_ok(client, db)
+
+
+def test_a_receipt_allocation_cannot_settle_a_bill_twice(env):
+    """Once return credit has reduced a bill, receipt money may only fill what is genuinely left."""
+    client, db = env
+    _body, paid = bill(client, 3)
+    receipt(client, 3 * UNIT, [{"bill_id": paid["id"], "amount": 3 * UNIT}])
+    returned = ret(client, paid, 2)
+    _b2, target = bill(client, 2)                        # Rs 440.00 due, Rs 439.99 covered by return credit
+    assert outstanding(db, target["id"])["outstanding"] == 2 * UNIT - returned["refund_amount"]
+
+    con = sqlite3.connect(db)
+    try:
+        receipt_id = con.execute(
+            "INSERT INTO customer_receipts(receipt_no, received_at, customer_id, amount, mode, cashier_id) "
+            "VALUES ('CR-DIRECT', '2026-12-15 12:00:00', 1, ?, 'upi', 2)", (3 * UNIT,)).lastrowid
+        with pytest.raises(sqlite3.IntegrityError, match="still owed"):
+            con.execute("INSERT INTO receipt_allocations(receipt_id, bill_id, amount, allocated_at, allocated_by) "
+                        "VALUES (?, ?, ?, '2026-12-15 12:00:00', 2)", (receipt_id, target["id"], 3 * UNIT))
+        con.execute("INSERT INTO receipt_allocations(receipt_id, bill_id, amount, allocated_at, allocated_by) "
+                    "VALUES (?, ?, ?, '2026-12-15 12:00:00', 2)",
+                    (receipt_id, target["id"], 2 * UNIT - returned["refund_amount"]))
+    finally:
+        con.rollback()
+        con.close()
+
+
+def test_credit_adjust_return_on_a_bill_that_used_credit_gives_it_back(env):
+    client, db = env
+    _body, paid = bill(client, 3)
+    receipt(client, 3 * UNIT, [{"bill_id": paid["id"], "amount": 3 * UNIT}])
+    source = ret(client, paid, 3)                        # the whole Rs 660.00 becomes store credit
+    _b2, target = bill(client, 3)                        # settled entirely by that credit
+    assert credit_row(db, source["id"])["available"] == 0
+
+    returned = ret(client, target, 1, mode="credit_adjust")
+    # The bill no longer needs that part of the credit, so it goes back to the source return.
+    assert credit_row(db, source["id"])["available"] == returned["refund_amount"]
+    assert q(db, "SELECT effective FROM sales_return_credit_application WHERE bill_id=? AND return_id=?",
+             (target["id"], source["id"])) == [(3 * UNIT - returned["refund_amount"],)]
+    assert outstanding(db, target["id"])["outstanding"] == 0
+    assert balance(db) == -returned["refund_amount"]
+    assert_reconciled(client, db)
+    assert_books_ok(client, db)
+
+
+def test_a_cash_void_is_refused_when_return_credit_settled_the_bill(env):
+    client, db = env
+    _body, paid = bill(client, 3)
+    receipt(client, 3 * UNIT, [{"bill_id": paid["id"], "amount": 3 * UNIT}])
+    ret(client, paid, 3)
+    _b2, target = bill(client, 2)
+
+    refusal = client.post(f"/api/bills/{target['id']}/void", json={
+        "voided_by": 2, "refund_mode": "cash", "approved_by": 4, "reason": "Customer cancelled",
+    }, headers={"Idempotency-Key": f"credit-void-cash-{uuid4()}"})
+    assert refusal.status_code == 409, refusal.text
+    assert "credit adjustment" in refusal.json()["detail"]
+    assert q(db, "SELECT COUNT(*) FROM bill_voids WHERE bill_id=?", (target["id"],)) == [(0,)]
+
+    void(client, target, mode="credit_adjust")          # the safe path restores the credit
+    assert credit_row(db, 1)["available"] == 3 * UNIT
+    assert_reconciled(client, db)
+    assert_books_ok(client, db)

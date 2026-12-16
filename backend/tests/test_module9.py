@@ -205,14 +205,15 @@ def test_base_item_with_active_packs_cannot_be_deactivated_and_stock_survives(en
 def test_inactive_customer_is_rejected_for_new_bill_but_can_pay_receipt(env):
     client, _ = env
     customer = client.post("/api/customers", json={"code":"OLD","name":"Old","opening_balance":10000}).json()["id"]
-    assert client.post("/api/opening", json={"as_of":"2026-11-01","user_id":1,"cash":1}).status_code == 201
+    assert client.post("/api/opening", json={"as_of":"2026-11-01","user_id":1,"cash":100000}).status_code == 201
     assert client.post(f"/api/customers/{customer}/deactivate").status_code == 200
     line = {"item_id": make_item(client), "qty_milli":1000}
     bill = {"cashier_id":2,"customer_id":customer,"lines":[line],"payments":[{"mode":"cash","amount":65000}]}
     assert client.post("/api/bills/preview", json=bill).status_code == 400
     assert client.post("/api/bills", json=bill,
                        headers={"Idempotency-Key": f"m9-inactive-customer-{uuid4()}"}).status_code == 400
-    receipt = client.post("/api/customer-receipts", json={"customer_id":customer,"amount":1000,"mode":"cash","cashier_id":2})
+    receipt = client.post("/api/customer-receipts", json={"customer_id":customer,"amount":1000,"mode":"cash","cashier_id":2},
+                          headers={"Idempotency-Key": f"m9-receipt-{uuid4()}"})
     assert receipt.status_code == 201, receipt.text
 
 

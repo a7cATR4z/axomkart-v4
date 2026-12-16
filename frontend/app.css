@@ -300,3 +300,4 @@ html[data-theme="dark"] *::-webkit-scrollbar-thumb{background:var(--scroll-thumb
 html[data-theme="dark"] *::-webkit-scrollbar-thumb:hover{background:var(--scroll-thumb-hover)}
 html[data-theme="dark"] option,html[data-theme="dark"] optgroup{background-color:var(--surface);color:var(--ink)}
 html[data-theme="dark"] select{background-color:var(--control-bg);color:var(--ink);border-color:var(--control-line)}
+.customer-receipt-detail{margin-top:17px}.customer-receipt-detail h3{font-size:14px;margin:18px 0 8px}.customer-receipt-allocation-form{border-top:1px solid var(--line);padding-top:16px;margin-top:14px;display:flex;flex-direction:column;gap:12px}.customer-receipt-allocation-form .primary{align-self:flex-start;padding:0 16px}

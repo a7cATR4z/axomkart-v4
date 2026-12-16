@@ -104,7 +104,7 @@
     const b = H.bill;
     if (!b) { $("#bill-detail").hidden = true; return; }
     const isVoided = Boolean(b.voided), returnable = b.lines.reduce((n, x) => n + Number(x.returnable_qty_milli || 0), 0);
-    const returnsSupported = b.lines.every((x) => Number(x.igst || 0) === 0);
+    const returnsSupported = Boolean(b.gst) || b.lines.every((x) => Number(x.igst || 0) === 0);   // inter-state needs the sale-time snapshot
     const returnsHtml = H.returns.length ? '<div class="bill-return-history"><h3>Credit notes · recorded sales returns</h3>' + H.returns.map((r) => '<p><b>' + esc(r.return_no) + '</b> · ' + esc(fmtDate(r.return_at)) + ' · ' + moneyText(r.refund_amount) + (r.reason ? ' · ' + esc(r.reason) : "") + ' <button type="button" class="purchase-action" data-credit-note="' + Number(r.id) + '">Print credit note</button></p>').join("") + '</div>' : "";
     const lines = b.lines.map((x) => '<tr><td>' + esc(x.product) + '<div class="mini">' + esc(x.hsn || "") + '</div></td><td>' + qtext(x.qty_milli) + ' ' + esc(x.unit || "") + '</td><td>' + moneyText(x.line_total) + '</td><td>' + qtext(x.returned_qty_milli) + '</td><td>' + qtext(x.returnable_qty_milli) + '</td></tr>').join("");
     const methods = b.payments.map((p) => '<div><span>' + esc(p.mode) + '</span><b>' + moneyText(p.amount) + '</b></div>').join("");
@@ -129,7 +129,7 @@
       (canAct() && b.status === "posted" && !isVoided && returnable > 0 && returnsSupported ? '<button type="button" class="secondary" data-return-open>Record return</button><button type="button" class="secondary danger" data-void-open>Void bill</button>' : "") + '</div>' +
       (canAct() && !returnsSupported ? '<p class="form-hint">Returns and voids for inter-state sales are not supported yet.</p>' : "") +
       '<div class="table-wrap"><table class="master-table"><thead><tr><th>ITEM</th><th>SOLD</th><th class="amount">LINE TOTAL</th><th>RETURNED</th><th>RETURNABLE</th></tr></thead><tbody>' + lines + '</tbody></table></div>' +
-      '<div class="bill-total-row"><span>Bill total</span><b>' + moneyText(b.net_total) + '</b></div><div class="bill-payments"><b>Payment</b>' + methods + (Number(b.credit_due) ? '<div><span>Credit due</span><b>' + moneyText(b.credit_due) + '</b></div>' : "") + '</div>' + returnsHtml +
+      '<div class="bill-total-row"><span>Bill total</span><b>' + moneyText(b.net_total) + '</b></div><div class="bill-payments"><b>Payment</b>' + methods + (Number(b.credit_due) ? '<div><span>Credit sale</span><b>' + moneyText(b.credit_due) + '</b></div>' + (Number(b.credit_allocated) ? '<div><span>Receipts applied</span><b>' + moneyText(b.credit_allocated) + '</b></div>' : '') + (Number(b.credit_adjusted) ? '<div><span>Credit notes applied</span><b>' + moneyText(b.credit_adjusted) + '</b></div>' : '') + '<div><span>Remaining due</span><b>' + moneyText(b.credit_outstanding == null ? b.credit_due : b.credit_outstanding) + '</b></div>' : "") + '</div>' + returnsHtml +
       '<section id="bill-return-form" class="bill-action-form" hidden></section><section id="bill-void-form" class="bill-action-form" hidden></section>';
   }
 
@@ -147,7 +147,7 @@
   function openReturnForm() {
     H.preview = null;
     const target = $("#bill-return-form"); target.hidden = false;
-    target.innerHTML = '<h3>Record a return</h3><p class="form-hint">Enter quantities to return. The server calculates the refund from the saved bill values.</p><form id="bill-return-submit"><div class="table-wrap"><table class="master-table"><thead><tr><th>ITEM</th><th>SOLD</th><th>RETURNABLE</th><th>RETURN QTY</th></tr></thead><tbody>' +
+    target.innerHTML = '<h3>Record a return</h3><p class="form-hint">Enter quantities to return. The server calculates the refund from the saved bill values.</p>' + (H.bill && H.bill.late_credit_note_warning ? '<p class="form-hint">' + esc(H.bill.late_credit_note_warning) + '</p>' : "") + '<form id="bill-return-submit"><div class="table-wrap"><table class="master-table"><thead><tr><th>ITEM</th><th>SOLD</th><th>RETURNABLE</th><th>RETURN QTY</th></tr></thead><tbody>' +
       H.bill.lines.filter((x) => Number(x.returnable_qty_milli) > 0).map((x) => '<tr><td>' + esc(x.product) + '</td><td>' + qtext(x.qty_milli) + ' ' + esc(x.unit || "") + '</td><td>' + qtext(x.returnable_qty_milli) + '</td><td><input class="bill-return-qty" data-line-id="' + x.id + '" data-max="' + x.returnable_qty_milli + '" inputmode="decimal" placeholder="0" aria-label="Return quantity for ' + esc(x.product) + '"></td></tr>').join("") +
       '</tbody></table></div><div class="form-grid"><label class="field">Refund method<select name="refund_mode">' + refundOptions() + '</select></label><label class="field">Reason (optional)<input name="reason" maxlength="200"></label></div>' + approvalMarkup() + '<div class="bill-action-buttons"><button type="button" class="secondary" data-return-preview>Preview refund</button><button type="submit" class="primary" data-return-save disabled>Confirm return</button><button type="button" class="link" data-action-cancel>Cancel</button></div><div class="bill-preview-result" id="return-preview-result" aria-live="polite"></div></form>';
   }
@@ -171,7 +171,7 @@
       const body = returnBody(form);
       const result = await api("/api/returns/preview", { method: "POST", body: JSON.stringify(body) });
       H.preview = JSON.stringify(body);
-      $("#return-preview-result").innerHTML = '<b>Refund preview: ' + moneyText(result.refund_amount) + '</b> · Taxable ' + moneyText(result.taxable) + ' · GST ' + moneyText(Number(result.cgst || 0) + Number(result.sgst || 0));
+      $("#return-preview-result").innerHTML = '<b>Refund preview: ' + moneyText(result.refund_amount) + '</b> · Taxable ' + moneyText(result.taxable) + ' · GST ' + moneyText(Number(result.cgst || 0) + Number(result.sgst || 0) + Number(result.igst || 0));
       form.querySelector("[data-return-save]").disabled = false;
     } catch (e) { H.preview = null; form.querySelector("[data-return-save]").disabled = true; $("#return-preview-result").textContent = e.message; }
   }
@@ -205,7 +205,7 @@
 
   function openVoidForm() {
     const target = $("#bill-void-form"); target.hidden = false;
-    target.innerHTML = '<h3>Void bill</h3><p class="form-hint">This reverses all quantities still unreturned and cannot be undone. The server will post the reversal.</p><form id="bill-void-submit"><div class="form-grid"><label class="field">Refund method<select name="refund_mode">' + refundOptions() + '</select></label><label class="field">Reason *<input name="reason" maxlength="200" required></label></div>' + approvalMarkup() + '<div class="bill-action-buttons"><button type="submit" class="primary">Void bill</button><button type="button" class="link" data-action-cancel>Cancel</button></div></form>';
+    target.innerHTML = '<h3>Void bill</h3><p class="form-hint">This reverses all quantities still unreturned and cannot be undone. The server will post the reversal.</p>' + (H.bill && H.bill.late_credit_note_warning ? '<p class="form-hint">' + esc(H.bill.late_credit_note_warning) + '</p>' : "") + (Number(H.bill && H.bill.round_off) ? '<p class="form-hint">This bill was rounded by ' + moneyText(H.bill.round_off) + '. A void refunds the line amounts only; the round-off is not reversed.</p>' : "") + '<form id="bill-void-submit"><div class="form-grid"><label class="field">Refund method<select name="refund_mode">' + refundOptions() + '</select></label><label class="field">Reason *<input name="reason" maxlength="200" required></label></div>' + approvalMarkup() + '<div class="bill-action-buttons"><button type="submit" class="primary">Void bill</button><button type="button" class="link" data-action-cancel>Cancel</button></div></form>';
   }
 
   async function saveVoid(event) {

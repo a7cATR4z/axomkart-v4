@@ -7,9 +7,9 @@ const test = require("node:test");
 // Each bills.js cache token is pinned to the SHA-256 of the file it was issued for (line endings normalised).
 // Editing bills.js without issuing a new token in index.html fails here; then add the new token and hash below.
 const PINNED_TOKENS = {
-  "bill-history-search-server-names-20261213": "0a834b7e557f1e51353815c37d084dc4085bf871e669eae5f8550b510056ba34",
+  "gst-late-note-20261214": "29d02422a63260e102909fffc3a77b450e8b32df22a51c07139ac246323c6343",
 };
-const RETIRED_TOKENS = ["credit-note-print-20261120", "sales-return-recovery-20261205", "sales-return-refusal-20261205", "sales-return-retry-refusal-20261205", "bill-history-search-20261213"];
+const RETIRED_TOKENS = ["bill-history-search-server-names-20261213", "credit-note-print-20261120", "sales-return-recovery-20261205", "sales-return-refusal-20261205", "sales-return-retry-refusal-20261205", "bill-history-search-20261213"];
 
 const read = (name) => fs.readFileSync(path.join(__dirname, "..", name), "utf8");
 

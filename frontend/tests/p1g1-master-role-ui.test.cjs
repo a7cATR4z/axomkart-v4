@@ -80,5 +80,5 @@ test("when the server refuses a deactivate with 403 the screen shows the server'
 
 test("index.html loads a new masters.js token", () => {
   const html = fs.readFileSync(path.join(frontend, "index.html"), "utf8");
-  assert.match(html, /masters\.js\?v=p1g1-approvals-20261206/);
+  assert.match(html, /masters\.js\?v=gst-supply-20261213/);
 });

@@ -1,17 +1,18 @@
 /* Stock & expiry screen (C5). Uses the helpers and state defined in app.js: S, $, api, esc, money, qtext, parseQty, notice. */
 const ST = { expiry: [], key: null, busy: false };
-const STOCK_VIEWS = { pane: "onhand", stock: [], suppliers: [], customers: [], ready: false };
+const STOCK_VIEWS = { pane: "onhand", stock: [], suppliers: [], customers: [], batches: [], ready: false };
 
 function ensureStockViewers() {
   if (STOCK_VIEWS.ready) return;
   const view = $("#stock-view"), operations = view.querySelector(".master-layout");
   if (!operations) return;
   const tabs = document.createElement("div"); tabs.className = "master-tabs stock-view-tabs"; tabs.setAttribute("role", "tablist");
-  tabs.innerHTML = '<button type="button" class="master-tab" data-stock-pane="onhand" role="tab">Stock on hand</button><button type="button" class="master-tab" data-stock-pane="suppliers" role="tab">Supplier balances</button><button type="button" class="master-tab" data-stock-pane="customers" role="tab">Customer balances</button><button type="button" class="master-tab" data-stock-pane="expiry" role="tab">Expiry and adjustments</button>';
+  tabs.innerHTML = '<button type="button" class="master-tab" data-stock-pane="onhand" role="tab">Stock on hand</button><button type="button" class="master-tab" data-stock-pane="batches" role="tab">Batch stock</button><button type="button" class="master-tab" data-stock-pane="suppliers" role="tab">Supplier balances</button><button type="button" class="master-tab" data-stock-pane="customers" role="tab">Customer balances</button><button type="button" class="master-tab" data-stock-pane="expiry" role="tab">Expiry and adjustments</button>';
   const panels = document.createElement("div"); panels.id = "stock-viewers";
   panels.innerHTML = '<section class="stock-view-panel" data-stock-content="onhand"><div class="stats"><article><span>Inventory value</span><b id="stock-value-total">₹0.00</b><small>Current stock valuation</small></article><article><span>Items in stock</span><b id="stock-items-count">0</b><small>Products with positive quantity</small></article><article><span>At or below reorder level</span><b id="stock-reorder-count">0</b><small>Active products to replenish</small></article></div><section class="panel"><div class="panel-head"><div><h2>Stock on hand</h2><p>Read-only quantities and values from posted stock movements.</p></div><span id="stock-row-count" class="pill">0 records</span></div><label class="search">⌕ <input id="stock-search" placeholder="Search product or SKU"></label><div class="table-wrap"><table class="master-table"><thead><tr><th>PRODUCT / SKU</th><th>STATUS</th><th>UNIT</th><th class="amount">ON HAND</th><th class="amount">REORDER AT</th><th class="amount">AVG COST / UNIT</th><th class="amount">STOCK VALUE</th></tr></thead><tbody id="stock-onhand-rows"></tbody></table></div></section></section>' +
-    '<section class="stock-view-panel" data-stock-content="suppliers" hidden><div class="stats"><article><span>Payable to suppliers</span><b id="supplier-owed-total">₹0.00</b><small>Positive supplier balances</small></article><article><span>Supplier advances</span><b id="supplier-advance-total">₹0.00</b><small>Negative supplier balances</small></article></div><section class="panel"><div class="panel-head"><div><h2>Supplier balances</h2><p>Positive means the store owes the supplier; negative means an advance.</p></div><span id="supplier-row-count" class="pill">0 records</span></div><label class="search">⌕ <input id="supplier-balance-search" placeholder="Search supplier or code"></label><div class="table-wrap"><table class="master-table"><thead><tr><th>SUPPLIER</th><th class="amount">BALANCE</th><th>MEANING</th></tr></thead><tbody id="supplier-balance-rows"></tbody></table></div></section></section>' +
-    '<section class="stock-view-panel" data-stock-content="customers" hidden><div class="stats"><article><span>Customer receivables</span><b id="customer-receivable-total">₹0.00</b><small>Positive customer balances</small></article><article><span>On-account receipts</span><b id="customer-onaccount-total">₹0.00</b><small>Receipts not allocated to a bill</small></article><article><span>Reconciliation differences</span><b id="customer-difference-count">0</b><small>Rows needing review</small></article></div><section class="panel"><div class="panel-head"><div><h2>Customer balances</h2><p>Read-only balances, on-account receipts and ledger check.</p></div><span id="customer-row-count" class="pill">0 records</span></div><label class="search">⌕ <input id="customer-balance-search" placeholder="Search customer or code"></label><div class="table-wrap"><table class="master-table"><thead><tr><th>CUSTOMER</th><th class="amount">BALANCE DUE</th><th class="amount">ON ACCOUNT</th><th>LEDGER CHECK</th></tr></thead><tbody id="customer-balance-rows"></tbody></table></div></section></section>';
+    '<section class="stock-view-panel" data-stock-content="suppliers" hidden><div class="stats"><article><span>Payable to suppliers</span><b id="supplier-owed-total">₹0.00</b><small>Positive supplier balances</small></article><article><span>Supplier advances</span><b id="supplier-advance-total">₹0.00</b><small>Negative supplier balances</small></article></div><section class="panel"><div class="panel-head"><div><h2>Supplier balances</h2><p>Positive means the store owes the supplier; negative means an advance.</p></div><span id="supplier-row-count" class="pill">0 records</span></div><label class="search">⌕ <input id="supplier-balance-search" placeholder="Search supplier or code"></label><div class="table-wrap"><table class="master-table"><thead><tr><th>SUPPLIER</th><th class="amount">BALANCE</th><th>MEANING</th><th></th></tr></thead><tbody id="supplier-balance-rows"></tbody></table></div></section></section>' +
+    '<section class="stock-view-panel" data-stock-content="customers" hidden><div class="stats"><article><span>Customer receivables</span><b id="customer-receivable-total">₹0.00</b><small>Positive customer balances</small></article><article><span>On-account receipts</span><b id="customer-onaccount-total">₹0.00</b><small>Receipts not allocated to a bill</small></article><article><span>Return credit</span><b id="customer-returncredit-total">₹0.00</b><small>Unused store credit from sales returns</small></article><article><span>Reconciliation differences</span><b id="customer-difference-count">0</b><small>Rows needing review</small></article></div><section class="panel"><div class="panel-head"><div><h2>Customer balances</h2><p>Read-only balances, on-account receipts, return credit and ledger check.</p></div><span id="customer-row-count" class="pill">0 records</span></div><label class="search">⌕ <input id="customer-balance-search" placeholder="Search customer or code"></label><div class="table-wrap"><table class="master-table"><thead><tr><th>CUSTOMER</th><th class="amount">BALANCE DUE</th><th class="amount">ON ACCOUNT</th><th class="amount">RETURN CREDIT</th><th>LEDGER CHECK</th><th></th></tr></thead><tbody id="customer-balance-rows"></tbody></table></div></section></section>' +
+    '<section class="stock-view-panel" data-stock-content="batches" hidden><section class="panel"><div class="panel-head"><div><h2>Batch stock</h2><p>Read-only quantities by batch, including expiry dates beyond the watch window.</p></div><span id="batch-stock-count" class="pill">0 batches</span></div><label class="search">⌕ <input id="batch-stock-search" placeholder="Search item, SKU or batch"></label><div class="table-wrap"><table class="master-table"><thead><tr><th>ITEM / SKU</th><th>BATCH</th><th>EXPIRY DATE</th><th class="amount">QTY ON HAND</th></tr></thead><tbody id="batch-stock-rows"></tbody></table></div></section></section>';
   view.insertBefore(tabs, operations); view.insertBefore(panels, operations);
   STOCK_VIEWS.ready = true; setStockPane("onhand");
 }
@@ -47,7 +48,7 @@ function renderSupplierBalances() {
   const advances = STOCK_VIEWS.suppliers.reduce((n, x) => n + Math.max(-Number(x.balance || 0), 0), 0);
   $("#supplier-owed-total").textContent = money(owed); $("#supplier-advance-total").textContent = money(advances); $("#supplier-row-count").textContent = rows.length + " records";
   $("#supplier-balance-rows").innerHTML = rows.length ? rows.map(x => '<tr><td>' + esc(x.name) + '<div class="mini">' + esc(x.code) + '</div></td><td class="amount">' + money(x.balance) +
-    '</td><td>' + (Number(x.balance) > 0 ? "We owe supplier" : Number(x.balance) < 0 ? "Supplier advance" : "Settled") + "</td></tr>").join("") : '<tr><td colspan="3" class="empty">No supplier balances match that search.</td></tr>';
+    '</td><td>' + (Number(x.balance) > 0 ? "We owe supplier" : Number(x.balance) < 0 ? "Supplier advance" : "Settled") + '</td><td><button type="button" class="purchase-action" data-party-statement="supplier:' + Number(x.supplier_id) + '">Statement</button></td></tr>').join("") : '<tr><td colspan="4" class="empty">No supplier balances match that search.</td></tr>';
 }
 
 function renderCustomerBalances() {
@@ -55,21 +56,33 @@ function renderCustomerBalances() {
   const rows = STOCK_VIEWS.customers.filter(x => (x.name + " " + x.code).toLowerCase().includes(q));
   const receivable = STOCK_VIEWS.customers.reduce((n, x) => n + Math.max(Number(x.balance || 0), 0), 0);
   const onAccount = STOCK_VIEWS.customers.reduce((n, x) => n + Number(x.on_account || 0), 0);
+  const returnCredit = STOCK_VIEWS.customers.reduce((n, x) => n + Number(x.return_credit || 0), 0);
   const differences = STOCK_VIEWS.customers.filter(x => !x.ok || Number(x.difference || 0) !== 0).length;
   $("#customer-receivable-total").textContent = money(receivable); $("#customer-onaccount-total").textContent = money(onAccount);
+  $("#customer-returncredit-total").textContent = money(returnCredit);
   $("#customer-difference-count").textContent = String(differences); $("#customer-row-count").textContent = rows.length + " records";
   $("#customer-balance-rows").innerHTML = rows.length ? rows.map(x =>
     '<tr><td>' + esc(x.name) + '<div class="mini">' + esc(x.code) + '</div></td><td class="amount">' + money(x.balance) +
-    '</td><td class="amount">' + money(x.on_account) + '</td><td>' + (x.ok && Number(x.difference || 0) === 0 ? '<span class="badge">OK</span>' : '<span class="badge bad">Review · ' + money(x.difference) + '</span>') + "</td></tr>"
-  ).join("") : '<tr><td colspan="4" class="empty">No customer balances match that search.</td></tr>';
+    '</td><td class="amount">' + money(x.on_account) + '</td><td class="amount">' + money(x.return_credit) + '</td><td>' + (x.ok && Number(x.difference || 0) === 0 ? '<span class="badge">OK</span>' : '<span class="badge bad">Review · ' + money(x.difference) + '</span>') + '</td><td><button type="button" class="purchase-action" data-party-statement="customer:' + Number(x.customer_id) + '">Statement</button></td></tr>'
+  ).join("") : '<tr><td colspan="6" class="empty">No customer balances match that search.</td></tr>';
+}
+
+function renderBatchStock() {
+  const q = $("#batch-stock-search").value.trim().toLowerCase();
+  const rows = STOCK_VIEWS.batches.filter(x => (x.name + " " + x.sku + " " + (x.batch_no || "")).toLowerCase().includes(q));
+  $("#batch-stock-count").textContent = rows.length + " batches";
+  $("#batch-stock-rows").innerHTML = rows.length ? rows.map(x =>
+    "<tr><td>" + esc(x.name) + '<div class="mini">' + esc(x.sku) + "</div></td><td>" + esc(x.batch_no || "No batch no.") +
+    "</td><td>" + (x.expiry_date ? esc(x.expiry_date) : "No expiry date") + '</td><td class="amount">' + qtext(x.qty_milli) + "</td></tr>"
+  ).join("") : '<tr><td colspan="4" class="empty">' + (STOCK_VIEWS.batches.length ? "No batches match that search." : "No batches currently hold stock.") + "</td></tr>";
 }
 
 async function loadStockBalances() {
   ensureStockViewers();
   try {
-    const d = await Promise.all([api("/api/stock"), api("/api/payables/balances"), api("/api/receivables/balances")]);
-    STOCK_VIEWS.stock = d[0]; STOCK_VIEWS.suppliers = d[1]; STOCK_VIEWS.customers = d[2];
-    renderStockOnhand(); renderSupplierBalances(); renderCustomerBalances();
+    const d = await Promise.all([api("/api/stock"), api("/api/payables/balances"), api("/api/receivables/balances"), api("/api/batches")]);
+    STOCK_VIEWS.stock = d[0]; STOCK_VIEWS.suppliers = d[1]; STOCK_VIEWS.customers = d[2]; STOCK_VIEWS.batches = d[3];
+    renderStockOnhand(); renderSupplierBalances(); renderCustomerBalances(); renderBatchStock();
   } catch (e) { notice("Could not load stock and balance viewers: " + e.message); }
 }
 
@@ -187,6 +200,15 @@ document.addEventListener("change", e => {
 document.addEventListener("input", e => { if (e.target.closest && e.target.closest("#adjust-form")) ST.key = null; });
 
 document.addEventListener("click", async e => {
+  const statement = e.target.closest("[data-party-statement]");
+  if (statement) {
+    const parts = String(statement.dataset.partyStatement).split(":");
+    const kind = parts[0], id = Number(parts[1]);
+    if ((kind === "customer" || kind === "supplier") && id > 0) {
+      window.open("/api/" + (kind === "customer" ? "receivables" : "payables") + "/balances/" + id + "/ledger/print", "_blank", "noopener");
+    }
+    return;
+  }
   const pane = e.target.closest("[data-stock-pane]");
   if (pane) { setStockPane(pane.dataset.stockPane); return; }
   const w = e.target.closest("[data-writeoff]");
@@ -210,6 +232,7 @@ document.addEventListener("click", async e => {
 document.addEventListener("submit", e => { if (e.target.id === "adjust-form") postAdjustment(e); });
 document.addEventListener("input", e => {
   if (e.target.id === "stock-search") renderStockOnhand();
+  if (e.target.id === "batch-stock-search") renderBatchStock();
   if (e.target.id === "supplier-balance-search") renderSupplierBalances();
   if (e.target.id === "customer-balance-search") renderCustomerBalances();
 });

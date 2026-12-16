@@ -11,8 +11,10 @@ CREATE_ENDPOINT = "POST /api/supplier-payments"
 
 def _allocations(db, payment_id: int) -> list[dict]:
     return db.all(
-        "SELECT id, payment_id, purchase_id, amount, allocated_at, allocated_by "
-        "FROM supplier_payment_allocations WHERE payment_id = :id ORDER BY id", {"id": payment_id})
+        "SELECT a.id, a.payment_id, a.purchase_id, a.amount, a.allocated_at, a.allocated_by, "
+        "p.bill_no AS purchase_ref "
+        "FROM supplier_payment_allocations a LEFT JOIN purchases p ON p.id = a.purchase_id "
+        "WHERE a.payment_id = :id ORDER BY a.id", {"id": payment_id})
 
 
 def get_payment(db, payment_id: int) -> dict:
@@ -21,6 +23,18 @@ def get_payment(db, payment_id: int) -> dict:
         raise ServiceError(404, "Supplier payment not found")
     payment["allocations"] = _allocations(db, payment_id)
     payment["unallocated"] = payment["amount"] - sum(a["amount"] for a in payment["allocations"])
+    return payment
+
+
+def voucher(db, payment_id: int) -> dict:
+    """Read-only printable-voucher payload: the saved payment, its party, who recorded it, and bill references."""
+    payment = get_payment(db, payment_id)
+    payment["party"] = db.one(
+        "SELECT code, name, phone, address FROM suppliers WHERE id = :id", {"id": payment["supplier_id"]}
+    ) or {}
+    cashier = db.one("SELECT name FROM users WHERE id = :id", {"id": payment["cashier_id"]})
+    payment["recorded_by"] = cashier["name"] if cashier else None
+    payment["allocated_total"] = sum(a["amount"] for a in payment["allocations"])
     return payment
 
 

@@ -80,7 +80,7 @@ def test_create_receipt_posts_journal_allocates_and_reconciles_balance(env):
     response = client.post("/api/customer-receipts", json={
         "customer_id": 1, "amount": 20000, "mode": "upi", "cashier_id": 2,
         "allocations": [{"bill_id": bill["id"], "amount": 15000}],
-    })
+    }, headers={"Idempotency-Key": f"m7-receipt-{uuid4()}"})
     assert response.status_code == 201, response.text
     receipt = response.json()
     assert receipt["receipt_no"] == "CR-1" and receipt["unallocated"] == 5000
@@ -101,8 +101,8 @@ def test_unallocated_receipt_can_be_allocated_later_and_limits_are_enforced(env)
     client, db = env
     bill = make_bill(client)
     receipt = client.post("/api/customer-receipts", json={
-        "customer_id": 1, "amount": 10000, "mode": "cash", "cashier_id": 2,
-    }).json()
+        "customer_id": 1, "amount": 10000, "mode": "upi", "cashier_id": 2,
+    }, headers={"Idempotency-Key": f"m7-receipt-{uuid4()}"}).json()
     assert receipt["unallocated"] == 10000
     assert client.get("/api/customer-receipts/unallocated?customer_id=1").json()[0]["on_account"] == 10000
 
@@ -122,12 +122,30 @@ def test_unallocated_receipt_can_be_allocated_later_and_limits_are_enforced(env)
     })
     assert duplicate.status_code == 409  # one allocation row per receipt/bill pair
     mismatch = client.post("/api/customer-receipts", json={
-        "customer_id": 2, "amount": 1000, "mode": "cash", "cashier_id": 2,
+        "customer_id": 2, "amount": 1000, "mode": "upi", "cashier_id": 2,
         "allocations": [{"bill_id": bill["id"], "amount": 1000}],
-    })
+    }, headers={"Idempotency-Key": f"m7-receipt-{uuid4()}"})
     assert mismatch.status_code == 400 and "different customers" in mismatch.json()["detail"]
     assert q(db, "SELECT COUNT(*) FROM customer_receipts") == [(1,)]  # rejected allocation rolled its receipt back
     assert q(db, "SELECT COUNT(*) FROM journal_entries WHERE source_type='customer_receipt'") == [(1,)]
+
+
+def test_on_account_receipt_is_applied_to_next_credit_bill(env):
+    client, db = env
+    older = client.post("/api/customer-receipts", json={
+        "customer_id": 1, "amount": 10000, "mode": "upi", "cashier_id": 2,
+    }, headers={"Idempotency-Key": f"m7-receipt-{uuid4()}"}).json()
+    bill = make_bill(client)
+
+    receipt = client.get(f"/api/customer-receipts/{older['id']}").json()
+    detail = client.get(f"/api/bills/{bill['id']}").json()
+    assert receipt["unallocated"] == 0
+    assert receipt["allocations"][0]["bill_id"] == bill["id"]
+    assert receipt["allocations"][0]["amount"] == 10000
+    assert detail["credit_due"] == 66000
+    assert detail["credit_allocated"] == 10000
+    assert detail["credit_outstanding"] == 56000
+    assert q(db, "SELECT on_account FROM customer_unallocated WHERE customer_id=1") == [(0,)]
 
 
 def test_bill_detail_reports_remaining_returnable_quantity(env):

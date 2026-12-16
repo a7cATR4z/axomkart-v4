@@ -16,10 +16,14 @@ def _date(value) -> str:
 
 def render_return_note(*, note_type: str, number: str, note_date: str, party_label: str,
                        party_name: str, party_details: list, source_label: str, source_number: str,
-                       source_date: str, settlement: str, reason: str | None, lines: list[dict], total: int) -> str:
+                       source_date: str, settlement: str, reason: str | None, lines: list[dict], total: int,
+                       tax: dict | None = None) -> str:
     if note_type not in ("credit", "debit"):
         raise ValueError("note_type must be credit or debit")
     title = "OPERATIONAL CREDIT NOTE" if note_type == "credit" else "OPERATIONAL DEBIT NOTE"
+    if tax is not None:          # a GST credit note for a sale billed under the GST rules
+        title = "CREDIT NOTE"
+    show_rate = any(line.get("rate_text") for line in lines)
     rows, totals = [], {key: 0 for key in ("taxable", "cgst", "sgst", "igst")}
     for line in lines:
         for key in totals:
@@ -27,10 +31,11 @@ def render_return_note(*, note_type: str, number: str, note_date: str, party_lab
         unit = _text(line.get("unit") or "")
         quantity = _quantity(line.get("qty_milli") or 0) + (" " + unit if unit else "")
         line_total = sum(int(line.get(key) or 0) for key in totals)
+        rate_cell = '<td class="amount">' + _text(line.get("rate_text")) + "</td>" if show_rate else ""
         rows.append(
             '<tr><td><b>' + _text(line.get("product") or "Item") + '</b><small>HSN/SAC ' +
-            _text(line.get("hsn") or "—") + '</small></td><td class="qty">' + quantity +
-            '</td><td class="amount">' + _money(line.get("taxable")) +
+            _text(line.get("hsn") or "—") + '</small></td><td class="qty">' + quantity + '</td>' + rate_cell +
+            '<td class="amount">' + _money(line.get("taxable")) +
             '</td><td class="amount">' + _money(line.get("cgst")) +
             '</td><td class="amount">' + _money(line.get("sgst")) +
             '</td><td class="amount">' + _money(line.get("igst")) +
@@ -56,7 +61,7 @@ footer{margin-top:18px;padding-top:9px;border-top:1px solid #bdc7d2;font-size:10
 <section class="meta"><div><b>##PARTY_LABEL##</b><span class="party"><strong>##PARTY_NAME##</strong><small>##PARTY_DETAILS##</small></span></div>
 <div><b>##SOURCE_LABEL##</b><span class="party"><strong>##SOURCE_NUMBER##</strong><small>##SOURCE_DATE##</small></span></div>
 <div><b>Settlement</b><span>##SETTLEMENT##</span></div><div><b>Reason</b><span>##REASON##</span></div></section>
-<table><thead><tr><th>ITEM</th><th>QTY RETURNED</th><th class="amount">TAXABLE</th><th class="amount">CGST</th><th class="amount">SGST</th><th class="amount">IGST</th><th class="amount">TOTAL</th></tr></thead><tbody>##LINES##</tbody></table>
+<table><thead><tr><th>ITEM</th><th>QTY RETURNED</th>##RATE_HEAD##<th class="amount">TAXABLE</th><th class="amount">CGST</th><th class="amount">SGST</th><th class="amount">IGST</th><th class="amount">TOTAL</th></tr></thead><tbody>##LINES##</tbody></table>
 <section class="totals"><div><span>Taxable</span><b>##TAXABLE##</b></div><div><span>CGST</span><b>##CGST##</b></div><div><span>SGST</span><b>##SGST##</b></div><div><span>IGST</span><b>##IGST##</b></div><div class="grand"><span>Return total</span><b>##TOTAL##</b></div></section>
 <footer><b>Operational record only.</b> This note documents a return already recorded in AxomKart. It is not a GST tax document and printing it creates no additional refund, stock movement, or accounting entry.</footer></main></body></html>'''
     values = {
@@ -65,8 +70,18 @@ footer{margin-top:18px;padding-top:9px;border-top:1px solid #bdc7d2;font-size:10
         "PARTY_DETAILS": party_extra, "SOURCE_LABEL": _text(source_label),
         "SOURCE_NUMBER": _text(source_number), "SOURCE_DATE": _date(source_date),
         "SETTLEMENT": _text((settlement or "").replace("_", " ").title()),
-        "REASON": _text(reason or "—"), "LINES": "".join(rows) or '<tr><td colspan="7">No return lines.</td></tr>',
+        "RATE_HEAD": '<th class="amount">RATE</th>' if show_rate else "",
+        "REASON": _text(reason or "—"), "LINES": "".join(rows) or ('<tr><td colspan="8">No return lines.</td></tr>' if show_rate else '<tr><td colspan="7">No return lines.</td></tr>'),
         "TAXABLE": _money(totals["taxable"]), "CGST": _money(totals["cgst"]),
         "SGST": _money(totals["sgst"]), "IGST": _money(totals["igst"]), "TOTAL": _money(total),
     }
+    if tax is not None:
+        supplier = "<br>".join(_text(part) for part in (
+            *str(tax["shop_address"] or "").splitlines(), f"GSTIN: {tax['shop_gstin']}",
+            f"Place of supply: {tax['place_of_supply']}") if part)
+        template = template.replace(
+            '<div class="brand">AxomKart</div>', f'<div class="brand">{_text(tax["shop_name"])}</div><div>{supplier}</div>')
+        start, end = template.index("<footer>"), template.index("</footer>")
+        template = (template[:start] + f"<footer><b>For {_text(tax['shop_name'])}</b><br><br>Authorised Signatory"
+                    + template[end:])
     return re.sub(r"##([A-Z_]+)##", lambda match: values.get(match.group(1), match.group(0)), template)

@@ -21,5 +21,5 @@ test("leaving the new product purchase cost blank still saves zero", () => {
 test("index.html changes the masters.js cache token for the updated reset behavior", () => {
   const match = html.match(/<script src="\/masters\.js\?v=([^"]+)"/);
   assert.ok(match, "masters.js script tag exists");
-  assert.equal(match[1], "p1g1-approvals-20261206");
+  assert.equal(match[1], "gst-supply-20261213");
 });

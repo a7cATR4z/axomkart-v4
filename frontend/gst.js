@@ -67,7 +67,7 @@
 
   function setBusy(flag) {
     busy = flag;
-    ["#gst-so-submit", "#gst-co-submit", "#gst-pay-submit", "#gst-refresh"].forEach(function (selector) { $(selector).disabled = flag; });
+    ["#gst-so-submit", "#gst-co-submit", "#gst-pay-submit", "#gst-refresh", "#gst-draft-preview"].forEach(function (selector) { var node = $(selector); if (node) node.disabled = flag; });
   }
 
   // ---------- A. Workings (read-only) ----------
@@ -99,6 +99,11 @@
     parts.push("<h3>GST opening</h3><p>" + esc(words(opening.status)) + "</p>");
     parts.push("<h3>Counts</h3>" + pairs(report.counts));
     parts.push("<h3>Data gaps</h3>" + pairs(report.data_gaps));
+    var waiting = report.classification_pending || [];
+    if (waiting.length) parts.push("<h3>Classification pending</h3>" + table(["BILL", "DATE", "ITEM", "TAXABLE"], waiting.map(function (row) {
+      return "<tr><td>" + esc(row.invoice_no) + "</td><td>" + esc(row.bill_date) + "</td><td>" + esc(row.product) +
+        '</td><td class="amount">' + money(row.taxable_paise) + "</td></tr>";
+    }).join("")));
     parts.push("<h3>Ledger bridge</h3>" + table(["ACCOUNT", "OPENING", "DEBIT", "CREDIT", "CLOSING"], (report.ledger_bridge || []).map(function (row) {
       return "<tr><td><b>" + esc(row.account_code) + '</b><div class="sku">' + esc(ACCOUNTS[row.account_code] || "") + "</div></td>" +
         '<td class="amount">' + money(row.opening_signed_paise) + '</td><td class="amount">' + money(row.debit_paise) +
@@ -139,6 +144,190 @@
       if (mine !== workingsSeq) return;
       $("#gst-wk-result").innerHTML = '<div class="empty error">' + esc(error.message) + "</div>";
     }
+  }
+
+  // ---------- A2. Draft GSTR-1 JSON download (guarded; readiness stays not_ready_to_file) ----------
+  var lastDraftBody = null;
+  function draftBody() {
+    var data = new FormData($("#gst-draft-form"));
+    return {
+      period_type: $("#gst-wk-type").value,
+      period_key: String($("#gst-wk-key").value || "").trim(),
+      attestations: {
+        no_reverse_charge_supplies: Boolean(data.get("att_no_reverse_charge_supplies")),
+        no_sez_or_deemed_export_supplies: Boolean(data.get("att_no_sez_or_deemed_export_supplies")),
+        no_ecommerce_supplies: Boolean(data.get("att_no_ecommerce_supplies")),
+        no_differential_percent_supplies: Boolean(data.get("att_no_differential_percent_supplies")),
+        no_export_supplies: Boolean(data.get("att_no_export_supplies")),
+        no_cess_supplies: Boolean(data.get("att_no_cess_supplies")),
+        aato_band: String(data.get("aato_band") || "")
+      }
+    };
+  }
+  function blockerHtml(blocker) {
+    var labels = { correctable_in_app: "Correctable in app", requires_source_correction: "Needs source correction", not_yet_mapped: "Not yet mapped to verified format" };
+    var html = '<div class="empty error"><b>' + esc(labels[blocker.category] || blocker.category) + ":</b> " + esc(blocker.message);
+    if (blocker.invoice_no) html += "<br>Invoice/credit note: " + esc(blocker.invoice_no) + (blocker.line_id ? " · line " + esc(blocker.line_id) : "");
+    if (blocker.current_value != null) html += "<br>Current value: " + esc(typeof blocker.current_value === "object" ? JSON.stringify(blocker.current_value) : blocker.current_value);
+    if (blocker.correction && blocker.correction.route) html += "<br>" + esc(blocker.correction.route);
+    if (blocker.correction && blocker.correction.type === "reclassify") {
+      var id = blocker.correction.bill_line_id;
+      html += '<form class="gst-reclass-form" data-line-id="' + esc(id) + '"><label class="field">New class<select id="gst-reclass-class-' + esc(id) + '"><option value="nil_rated">Nil-rated</option><option value="exempt">Exempt</option><option value="non_gst">Non-GST</option></select></label>' +
+        '<label class="field">Reason *<input id="gst-reclass-reason-' + esc(id) + '" maxlength="300"></label>' +
+        '<label class="field"><input type="checkbox" id="gst-reclass-confirm-' + esc(id) + '"> I confirm this reclassification (recorded with actor, before/after and timestamp)</label>' +
+        '<button type="button" class="secondary gst-reclass-btn" data-line-id="' + esc(id) + '">Reclassify line</button></form>';
+    }
+    if (blocker.correction && blocker.correction.type === "draft_field") {
+      var lineId = blocker.correction.bill_line_id, field = blocker.correction.field, key = esc(field) + "-" + esc(lineId);
+      html += '<form class="gst-draftcorr-form"><label class="field">Correct ' + esc(field) + ' in draft<input id="gst-draftcorr-value-' + key + '" maxlength="30"></label>' +
+        '<label class="field">Reason *<input id="gst-draftcorr-reason-' + key + '" maxlength="300"></label>' +
+        '<label class="field"><input type="checkbox" id="gst-draftcorr-confirm-' + key + '"> I confirm (posted bill stays unchanged; correction is audited)</label>' +
+        '<button type="button" class="secondary gst-draftcorr-btn" data-line-id="' + esc(lineId) + '" data-field="' + esc(field) + '">Save draft correction</button></form>';
+    }
+    if (blocker.correction && blocker.correction.type === "draft_bill_field") {
+      var billId = blocker.correction.bill_id, billField = blocker.correction.field, billKey = esc(billField) + "-" + esc(billId);
+      html += '<form class="gst-draftbill-form"><label class="field">Correct buyer GSTIN in draft<input id="gst-draftbill-value-' + billKey + '" maxlength="30"></label>' +
+        '<label class="field">Reason *<input id="gst-draftbill-reason-' + billKey + '" maxlength="300"></label>' +
+        '<label class="field"><input type="checkbox" id="gst-draftbill-confirm-' + billKey + '"> I confirm (posted bill stays unchanged; correction is audited)</label>' +
+        '<button type="button" class="secondary gst-draftbill-btn" data-bill-id="' + esc(billId) + '" data-field="' + esc(billField) + '">Save draft correction</button></form>';
+    }
+    return html + "</div>";
+  }
+  function correctionsHtml(data) {
+    var rows = (data && data.draft_corrections) || [];
+    if (!rows.length) return "";
+    return "<h3>Draft correction history</h3>" + table(["WHEN", "ACTOR", "INVOICE", "FIELD", "BEFORE → AFTER", "REASON"], rows.map(function (r) {
+      return "<tr><td>" + esc(r.at) + "</td><td>" + esc(r.actor_name) + "</td><td>" + esc(r.invoice_no) + (r.line_no ? " line " + esc(r.line_no) : "") +
+        "</td><td>" + esc(r.field_name) + "</td><td>" + esc((r.old_value == null ? "" : r.old_value) + " → " + r.new_value) +
+        "</td><td>" + esc(r.reason) + "</td></tr>";
+    }).join(""));
+  }
+  async function runPreview(body) {
+    var box = $("#gst-draft-result");
+    var response = await fetch("/api/gst/gstr1-preview", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    });
+    var data = {};
+    try { data = await response.json(); } catch (_ignored) { /* shown below */ }
+    if (!response.ok) throw new Error((data && data.detail) || ("Preview failed (" + response.status + ")"));
+    lastDraftBody = body;
+    var download = $("#gst-draft-download");
+    if (download) download.disabled = !data.ready_to_download;
+    if (data.blockers && data.blockers.length) {
+      box.innerHTML = '<p class="footnote"><b>Preview blocked — ' + data.blockers.length +
+        ' issue(s) to correct. Download stays refused until they are resolved. Filing readiness stays NOT READY TO FILE.</b></p>' +
+        data.blockers.map(blockerHtml).join("") + correctionsHtml(data);
+    } else {
+      box.innerHTML = '<div class="empty">Preview ready (DRAFT only — NOT READY TO FILE; Offline Tool CSV round-trip not yet verified). Download is unlocked.</div>' +
+        "<details><summary>Preview JSON</summary><pre>" + esc(JSON.stringify(data.payload, null, 2).slice(0, 6000)) + "</pre></details>" + correctionsHtml(data);
+    }
+    return data;
+  }
+  async function previewDraft(event) {
+    event.preventDefault();
+    if (busy) return;
+    setBusy(true);
+    try { await runPreview(draftBody()); }
+    catch (error) { $("#gst-draft-result").innerHTML = '<div class="empty error">' + esc(error.message) + "</div>"; }
+    finally { setBusy(false); }
+  }
+  async function downloadDraft() {
+    if (busy || !lastDraftBody) return;
+    var box = $("#gst-draft-result");
+    setBusy(true);
+    try {
+      var response = await fetch("/api/gst/gstr1-draft", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(lastDraftBody)
+      });
+      if (!response.ok) {
+        var detail = "";
+        try { detail = (await response.json()).detail || ""; } catch (_ignored) { /* shown below */ }
+        throw new Error(typeof detail === "string" && detail ? detail : "Draft refused (" + response.status + ")");
+      }
+      var disposition = (response.headers && response.headers.get && response.headers.get("Content-Disposition")) || "";
+      var match = /filename="([^"]+)"/.exec(disposition);
+      var filename = match ? match[1] : "gstr1-DRAFT-NOT-UPLOAD-READY.json";
+      var url = URL.createObjectURL(await response.blob());
+      var anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = filename;
+      document.body.appendChild(anchor);
+      anchor.click();
+      // Delay BOTH anchor removal and revocation: doing either immediately can
+      // cancel the download in some browsers before it starts.
+      var cleanup = function () { anchor.remove(); URL.revokeObjectURL(url); };
+      if (window.setTimeout) window.setTimeout(cleanup, 60000);
+      else cleanup();
+      box.innerHTML = '<div class="empty">Draft downloaded as <b>' + esc(filename) + "</b> — DRAFT ONLY, NOT READY TO FILE. Do not upload or file it; validation via the Offline Tool CSV import path is still pending.</div>";
+    } catch (error) {
+      box.innerHTML = '<div class="empty error">' + esc(error.message) + "</div>";
+    } finally { setBusy(false); }
+  }
+  async function onDraftResultClick(event) {
+    var target = event.target;
+    if (!target) return;
+    if (String(target.className || "").indexOf("gst-draftbill-btn") >= 0) {
+      var billId = Number(target.dataset && target.dataset.billId), billField = String(target.dataset && target.dataset.field || "");
+      var billKey = billField + "-" + billId;
+      var billValue = String(($("#gst-draftbill-value-" + billKey) || {}).value || "").trim();
+      var billReason = String(($("#gst-draftbill-reason-" + billKey) || {}).value || "").trim();
+      if (!billValue) { notice("Enter the corrected buyer GSTIN."); return; }
+      if (!billReason) { notice("Give a reason for the draft correction."); return; }
+      if (!($("#gst-draftbill-confirm-" + billKey) || {}).checked) { notice("Tick the confirmation before saving the draft correction."); return; }
+      if (busy) return;
+      setBusy(true);
+      try {
+        await api("/api/gst/draft-bill-corrections", {
+          method: "POST",
+          body: JSON.stringify({ bill_id: billId, field: billField, new_value: billValue, reason: billReason })
+        });
+        notice("Draft correction saved (posted bill unchanged; correction audited). Preview refreshed.", true);
+        await runPreview(lastDraftBody || draftBody());
+      } catch (error) { notice(error.message); }
+      finally { setBusy(false); }
+      return;
+    }
+    if (String(target.className || "").indexOf("gst-draftcorr-btn") >= 0) {
+      var corrLineId = Number(target.dataset && target.dataset.lineId), corrField = String(target.dataset && target.dataset.field || "");
+      var corrKey = corrField + "-" + corrLineId;
+      var corrValue = String(($("#gst-draftcorr-value-" + corrKey) || {}).value || "").trim();
+      var corrReason = String(($("#gst-draftcorr-reason-" + corrKey) || {}).value || "").trim();
+      if (!corrValue) { notice("Enter the corrected " + corrField + " value."); return; }
+      if (!corrReason) { notice("Give a reason for the draft correction."); return; }
+      if (!($("#gst-draftcorr-confirm-" + corrKey) || {}).checked) { notice("Tick the confirmation before saving the draft correction."); return; }
+      if (busy) return;
+      setBusy(true);
+      try {
+        await api("/api/gst/draft-corrections", {
+          method: "POST",
+          body: JSON.stringify({ bill_line_id: corrLineId, field: corrField, new_value: corrValue, reason: corrReason })
+        });
+        notice("Draft correction saved (posted bill unchanged; correction audited). Preview refreshed.", true);
+        await runPreview(lastDraftBody || draftBody());
+      } catch (error) { notice(error.message); }
+      finally { setBusy(false); }
+      return;
+    }
+    if (String(target.className || "").indexOf("gst-reclass-btn") < 0) return;
+    var lineId = Number(target.dataset && target.dataset.lineId);
+    var reason = String(($("#gst-reclass-reason-" + lineId) || {}).value || "").trim();
+    if (!reason) { notice("Give a reason for the reclassification."); return; }
+    if (!($("#gst-reclass-confirm-" + lineId) || {}).checked) { notice("Tick the confirmation before reclassifying."); return; }
+    if (busy) return;
+    setBusy(true);
+    try {
+      await api("/api/gst/reclassifications", {
+        method: "POST",
+        body: JSON.stringify({ bill_line_ids: [lineId], new_class: $("#gst-reclass-class-" + lineId).value, reason: reason, confirm: true })
+      });
+      notice("Line reclassified (recorded with actor, before/after and timestamp). Preview refreshed.", true);
+      await runPreview(lastDraftBody || draftBody());
+    } catch (error) { notice(error.message); }
+    finally { setBusy(false); }
   }
 
   // ---------- B. Set-offs ----------
@@ -317,6 +506,9 @@
     if (!keyInput.value) keyInput.value = currentPeriodKey("month");
     $("#gst-wk-type").addEventListener("change", function () { keyInput.value = currentPeriodKey($("#gst-wk-type").value); });
     $("#gst-wk-form").addEventListener("submit", loadWorkings);
+    $("#gst-draft-form").addEventListener("submit", previewDraft);
+    $("#gst-draft-download").addEventListener("click", downloadDraft);
+    $("#gst-draft-result").addEventListener("click", onDraftResultClick);
     $("#gst-so-form").addEventListener("submit", submitSetoff);
     $("#gst-co-form").addEventListener("submit", submitCorrection);
     $("#gst-pay-form").addEventListener("submit", submitPayment);

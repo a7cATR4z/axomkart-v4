@@ -106,7 +106,8 @@ def world(env):
                                            "payments": [{"mode": "cash", "amount": 65000}]},
                        headers={"Idempotency-Key": f"react-bill-{uuid4()}"})
     assert bill.status_code == 201, bill.text
-    receipt = client.post("/api/customer-receipts", json={"customer_id": customer, "amount": 1000, "mode": "cash", "cashier_id": 2})
+    receipt = client.post("/api/customer-receipts", json={"customer_id": customer, "amount": 1000, "mode": "cash", "cashier_id": 2},
+                          headers={"Idempotency-Key": f"react-receipt-{uuid4()}"})
     assert receipt.status_code == 201, receipt.text
     payment = client.post("/api/supplier-payments", json={"supplier_id": supplier, "amount": 1000, "mode": "upi", "cashier_id": 2},
                           headers={"Idempotency-Key": f"react-pay-{uuid4()}"})

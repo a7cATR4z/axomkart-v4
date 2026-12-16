@@ -97,7 +97,7 @@
     if (!p) { box.hidden = true; return; }
     box.hidden = false;
     const s = supplier(p.supplier_id), allocations = p.allocations || [];
-    box.innerHTML = '<div class="panel-head"><div><h2>' + esc(p.payment_no) + '</h2><p>' + esc(p.paid_at) + ' · ' + esc(s ? s.name : "Supplier") + ' · ' + esc(p.mode) + '</p></div><button type="button" class="link" data-payment-close>Close</button></div>' +
+    box.innerHTML = '<div class="panel-head"><div><h2>' + esc(p.payment_no) + '</h2><p>' + esc(p.paid_at) + ' · ' + esc(s ? s.name : "Supplier") + ' · ' + esc(p.mode) + '</p></div><div><button type="button" class="purchase-action" data-payment-print="' + Number(p.id) + '">Print voucher</button> <button type="button" class="link" data-payment-close>Close</button></div></div>' +
       '<div class="supplier-payment-summary"><div><span>Payment</span><b>' + money(p.amount) + '</b></div><div><span>Allocated</span><b>' + money(p.amount - p.unallocated) + '</b></div><div><span>Unallocated</span><b>' + money(p.unallocated) + '</b></div></div>' +
       (p.notes ? '<p class="form-hint">Notes: ' + esc(p.notes) + '</p>' : "") +
       '<h3>Bill allocations</h3><div class="table-wrap"><table class="master-table"><thead><tr><th>PURCHASE</th><th class="amount">ALLOCATED</th><th>DATE</th></tr></thead><tbody>' +
@@ -256,6 +256,7 @@
     const tab = event.target.closest("[data-purchase-pane]"); if (tab) { setPane(tab.dataset.purchasePane); return; }
     const view = event.target.closest("[data-payment-view]"); if (view) { openPayment(Number(view.dataset.paymentView)); return; }
     const debitNote = event.target.closest("[data-debit-note]"); if (debitNote) { window.open("/api/purchase-returns/" + Number(debitNote.dataset.debitNote) + "/debit-note", "_blank", "noopener"); return; }
+    const paymentPrint = event.target.closest("[data-payment-print]"); if (paymentPrint) { window.open("/api/supplier-payments/" + Number(paymentPrint.dataset.paymentPrint) + "/voucher", "_blank", "noopener"); return; }
     if (event.target.closest("[data-payment-close]")) { L.payment = null; $("#supplier-payment-detail").hidden = true; $("#supplier-payment-detail").dataset.paymentId = ""; return; }
     const bill = event.target.closest("[data-allocate-bill]"); if (bill) {
       setPane("payments", false);

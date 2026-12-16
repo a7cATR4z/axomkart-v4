@@ -2,11 +2,13 @@ from datetime import datetime
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Response
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
 from app.db.deps import get_db
 from app.api.security import Principal, require_user
-from app.services import payments
+from app.services import payments, print_identity
+from app.services.payment_voucher_render import render_supplier_payment_voucher
 
 router = APIRouter(prefix="/api/supplier-payments", tags=["supplier-payments"])
 
@@ -54,6 +56,13 @@ def list_payments(supplier_id: int | None = None, db=Depends(get_db)):
 @router.get("/{payment_id}")
 def get_payment(payment_id: int, db=Depends(get_db)):
     return payments.get_payment(db, payment_id)
+
+
+@router.get("/{payment_id}/voucher", response_class=HTMLResponse)
+def print_payment_voucher(payment_id: int, db=Depends(get_db)):
+    """Printable voucher for an already-posted supplier payment. Read-only; creates nothing."""
+    return HTMLResponse(render_supplier_payment_voucher(
+        payments.voucher(db, payment_id), print_identity.load_print_identity(db)))
 
 
 @router.post("/{payment_id}/allocations", status_code=201)

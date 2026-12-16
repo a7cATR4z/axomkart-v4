@@ -129,8 +129,10 @@ Endpoints (see `/docs`): `POST /api/customer-receipts`, `GET /api/customer-recei
 `GET /api/receivables/balances`, `/api/receivables/balances/{customer_id}`.
 
 A receipt records cash, UPI, card or bank money received from a customer and posts Dr Cash/Bank, Cr Customer
-Receivables (1200). It may be allocated immediately to posted credit bills or left on account and allocated later.
-The frozen schema enforces customer matching and allocation limits. Receipt and allocation rows are immutable.
+Receivables (1200). At a new credit sale, available on-account receipts are automatically allocated oldest first,
+up to that bill's credit due. Older open bills can be settled from Receipts & khata → Recent receipts → View / allocate.
+Allocations are settlement records only; they do not create another receipt or move cash/bank. The frozen schema
+enforces customer matching and allocation limits. Receipt and allocation rows are immutable.
 Receivable readouts compare the `customer_balance` view with the posted 1200 ledger balance; differences are reported,
 not used to block a receipt. `GET /api/bills/{id}` includes returned and returnable quantity per bill line.
 
@@ -382,3 +384,15 @@ python tools\c8_backup_admin.py restore <archive> --replace-live --dest D:\AxomK
 - **Exit codes:** 0 done · 1 refused or failed, live files unchanged · 2 usage · 3 archive valid but not restorable (for example key only) · 4 rollback failed, follow the printed steps · 5 done, but an old file could not be cleaned up (the path is printed).
 - **Key-only or mismatched archives** (made as a pre-restore copy when the live pair was already broken) cannot be restored by this tool; unzip `auth.key` or `axomkart.db` from them by hand.
 - If a replacement fails half-way it can leave files named `*.replaced-*`, `*.stray-*` or a `.axomkart-restore-*` folder beside the live files. They may contain the database or the key, so `.gitignore` excludes them everywhere in the project (a test checks the patterns against the real filenames and that `git add -A` stages none of them). Delete them yourself once the pre-restore archive is confirmed.
+
+## GST: domestic IGST (revisions 0002_gst_supply, 0003_gst_filing_controls)
+Upgrade order: stop the API, take a verified backup with the CURRENT code (`tools/c8_backup_admin.py`; the new code only backs
+up an upgraded database), update the code, then run
+`alembic -c backend\alembic.ini upgrade head`. The new code does not run on an older database. There is no downgrade: recovery is
+the pre-upgrade backup and the previous code.
+
+Nothing changes for billing until the owner switches the GST rules on with `python tools/gst_cutover.py set --by <owner id>`.
+That step is written once and cannot be undone. Do not run it until the release checks are signed off: GST filing readiness
+stays disabled and there is no portal JSON export. An unresolved 0% line on a saved bill is classified by an owner or manager
+through `POST /api/gst/reclassifications` (there is no screen for it yet); the pending list is on the GST workings screen.
+SEZ buyers, exports, reverse charge and bill-to/ship-to sales are not supported and must not be billed here.

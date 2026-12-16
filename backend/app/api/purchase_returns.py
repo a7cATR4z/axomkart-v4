@@ -8,6 +8,7 @@ from app.db.deps import get_db
 from app.api.security import Principal, require_user
 from app.services import purchase_returns, purchasing
 from app.services.errors import ServiceError
+from app.services.receipt_render import _money as _fmt_money, _rate as _fmt_rate
 from app.services.return_note_render import render_return_note
 
 router = APIRouter(prefix="/api/purchase-returns", tags=["purchase-returns"])
@@ -62,7 +63,11 @@ def print_debit_note(return_id: int, db=Depends(get_db)):
         source = purchase_lines.get(int(line["purchase_line_id"]), {})
         item = db.one("SELECT sku, name, unit FROM items WHERE id = :id", {"id": line["item_id"]})
         product = (item["sku"] + " · " + item["name"]) if item else "Item"
-        lines.append({**line, "product": product, "hsn": source.get("hsn"), "unit": item.get("unit") if item else None})
+        rate_text = None
+        if source.get("unit_cost") is not None and source.get("gst_rate_bp") is not None:
+            rate_text = f"{_fmt_money(source['unit_cost'])} @ {_fmt_rate(source['gst_rate_bp'])}"
+        lines.append({**line, "product": product, "hsn": source.get("hsn"), "unit": item.get("unit") if item else None,
+                      "rate_text": rate_text})
     return HTMLResponse(render_return_note(
         note_type="debit", number=returned["return_no"], note_date=returned["return_at"], party_label="Supplier",
         party_name=supplier["name"] if supplier else "Supplier",

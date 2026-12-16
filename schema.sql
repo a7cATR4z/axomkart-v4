@@ -697,3 +697,349 @@ CREATE VIEW supplier_unallocated AS
          COALESCE(SUM((SELECT SUM(amount) FROM supplier_payment_allocations WHERE payment_id = p.id)), 0) AS allocated_total,
          SUM(p.amount) - COALESCE(SUM((SELECT SUM(amount) FROM supplier_payment_allocations WHERE payment_id = p.id)), 0) AS on_account
   FROM supplier_payments p GROUP BY p.supplier_id;
+
+-- ============================================================
+-- Revision 0002_gst_supply: domestic IGST, sale-time GST snapshot and 0% classification (GST Design Rev 3).
+-- Additive only. The 0001 text above is unchanged (kept byte for byte as schema_0001_frozen.sql).
+-- ============================================================
+ALTER TABLE customers ADD COLUMN delivery_address TEXT;
+ALTER TABLE customers ADD COLUMN delivery_state_code TEXT;
+-- taxable = rate above 0; the other classes = rate 0. NULL on a 0% item = unresolved until a person classifies it.
+ALTER TABLE items ADD COLUMN tax_class TEXT CHECK (tax_class IS NULL OR tax_class IN ('taxable','nil_rated','exempt','non_gst'));
+UPDATE items SET tax_class = 'taxable' WHERE gst_rate_bp > 0;
+-- Saved on bills that carry a GST snapshot; all NULL on legacy lines (never backfilled).
+ALTER TABLE bill_lines ADD COLUMN tax_class TEXT CHECK (tax_class IS NULL OR tax_class IN ('taxable','nil_rated','exempt','non_gst'));
+ALTER TABLE bill_lines ADD COLUMN uqc_code TEXT;
+ALTER TABLE bill_lines ADD COLUMN unit_label TEXT;
+
+CREATE TABLE bill_gst (                                       -- one row per bill billed under the GST rules; never edited
+  bill_id INTEGER PRIMARY KEY REFERENCES bills(id),
+  rules_version INTEGER NOT NULL,
+  supply_route TEXT NOT NULL CHECK (supply_route IN ('pickup','delivery')),
+  supply_type TEXT NOT NULL CHECK (supply_type IN ('intra','inter')),
+  pos_state_code TEXT NOT NULL CHECK (length(pos_state_code) = 2),
+  shop_state_code TEXT NOT NULL CHECK (length(shop_state_code) = 2),
+  shop_gstin TEXT NOT NULL CHECK (length(shop_gstin) = 15),
+  recipient_type TEXT NOT NULL CHECK (recipient_type IN ('registered','unregistered')),
+  recipient_name TEXT, recipient_address TEXT, recipient_gstin TEXT, recipient_state_code TEXT,
+  delivery_address TEXT, delivery_state_code TEXT,
+  CHECK ((supply_type = 'inter') = (pos_state_code <> shop_state_code)),
+  CHECK ((recipient_type = 'registered') = (recipient_gstin IS NOT NULL)),
+  CHECK (recipient_type = 'unregistered' OR (length(recipient_gstin) = 15 AND recipient_name IS NOT NULL
+         AND recipient_address IS NOT NULL AND recipient_state_code = substr(recipient_gstin, 1, 2))),
+  CHECK (supply_route = 'pickup' OR (delivery_address IS NOT NULL AND delivery_state_code IS NOT NULL))
+);
+CREATE TRIGGER bill_gst_only_open BEFORE INSERT ON bill_gst
+WHEN COALESCE((SELECT status FROM bills WHERE id = NEW.bill_id), '') <> 'open'
+  OR EXISTS (SELECT 1 FROM bill_gst WHERE bill_id = NEW.bill_id)
+BEGIN SELECT RAISE(ABORT,'A GST snapshot can only be added once, while the bill is open'); END;
+CREATE TRIGGER bill_gst_no_update BEFORE UPDATE ON bill_gst BEGIN SELECT RAISE(ABORT,'GST snapshots are immutable'); END;
+CREATE TRIGGER bill_gst_no_delete BEFORE DELETE ON bill_gst BEGIN SELECT RAISE(ABORT,'GST snapshots cannot be deleted'); END;
+
+-- Cutover switch: absent = legacy behaviour. Written once, never changed or removed.
+CREATE TRIGGER gst_cutover_insert BEFORE INSERT ON settings
+WHEN NEW.key = 'gst_cutover_at' AND (EXISTS (SELECT 1 FROM settings WHERE key = 'gst_cutover_at')
+     OR NEW.value IS NULL OR NEW.value NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]')
+BEGIN SELECT RAISE(ABORT,'The GST cutover is written once, as YYYY-MM-DD HH:MM:SS'); END;
+CREATE TRIGGER gst_cutover_no_update BEFORE UPDATE ON settings
+WHEN OLD.key = 'gst_cutover_at' OR NEW.key = 'gst_cutover_at'
+BEGIN SELECT RAISE(ABORT,'The GST cutover cannot be changed'); END;
+CREATE TRIGGER gst_cutover_no_delete BEFORE DELETE ON settings
+WHEN OLD.key = 'gst_cutover_at'
+BEGIN SELECT RAISE(ABORT,'The GST cutover cannot be removed'); END;
+
+-- Checked when a bill is posted, so the snapshot and the lines may be inserted in either order.
+CREATE TRIGGER bills_gst_post_check BEFORE UPDATE ON bills
+WHEN OLD.status = 'open' AND NEW.status = 'posted' AND (
+     ( EXISTS (SELECT 1 FROM settings WHERE key = 'gst_cutover_at' AND NEW.bill_at >= value)
+       AND NOT EXISTS (SELECT 1 FROM bill_gst WHERE bill_id = NEW.id) )
+  OR EXISTS (SELECT 1 FROM bill_gst g JOIN bill_lines l ON l.bill_id = g.bill_id WHERE g.bill_id = NEW.id AND (
+        (g.supply_type = 'inter' AND (l.cgst <> 0 OR l.sgst <> 0))
+     OR (g.supply_type = 'intra' AND (l.igst <> 0 OR l.cgst <> l.sgst))
+     OR (l.gst_rate_bp > 0 AND COALESCE(l.tax_class, '') <> 'taxable')
+     OR (l.gst_rate_bp = 0 AND COALESCE(l.tax_class, '') = 'taxable'))) )
+BEGIN SELECT RAISE(ABORT,'GST snapshot is missing or does not match the bill lines'); END;
+
+-- A return of a snapshot bill must add up head by head and use the heads of the original sale.
+CREATE TRIGGER sr_gst_post_check BEFORE UPDATE ON sales_returns
+WHEN OLD.status = 'open' AND NEW.status = 'posted' AND EXISTS (SELECT 1 FROM bill_gst WHERE bill_id = NEW.bill_id) AND (
+     (SELECT COALESCE(SUM(taxable),0) FROM sales_return_lines WHERE return_id = NEW.id) <> NEW.taxable
+  OR (SELECT COALESCE(SUM(cgst),0) FROM sales_return_lines WHERE return_id = NEW.id) <> NEW.cgst
+  OR (SELECT COALESCE(SUM(sgst),0) FROM sales_return_lines WHERE return_id = NEW.id) <> NEW.sgst
+  OR (SELECT COALESCE(SUM(igst),0) FROM sales_return_lines WHERE return_id = NEW.id) <> NEW.igst
+  OR EXISTS (SELECT 1 FROM bill_gst g WHERE g.bill_id = NEW.bill_id AND (
+        (g.supply_type = 'inter' AND (NEW.cgst <> 0 OR NEW.sgst <> 0)) OR (g.supply_type = 'intra' AND NEW.igst <> 0))) )
+BEGIN SELECT RAISE(ABORT,'Return tax heads do not match its lines or the original sale'); END;
+
+CREATE TRIGGER items_tax_class_insert BEFORE INSERT ON items
+WHEN (NEW.tax_class = 'taxable' AND NEW.gst_rate_bp <= 0) OR (NEW.tax_class IN ('nil_rated','exempt','non_gst') AND NEW.gst_rate_bp <> 0)
+BEGIN SELECT RAISE(ABORT,'Item tax class does not agree with its GST rate'); END;
+CREATE TRIGGER items_tax_class_update BEFORE UPDATE ON items
+WHEN (NEW.tax_class = 'taxable' AND NEW.gst_rate_bp <= 0) OR (NEW.tax_class IN ('nil_rated','exempt','non_gst') AND NEW.gst_rate_bp <> 0)
+BEGIN SELECT RAISE(ABORT,'Item tax class does not agree with its GST rate'); END;
+
+-- ============================================================
+-- Revision 0003_gst_filing_controls: audited classification of posted 0% lines and the filed-period record (Rev 3 section 9).
+-- ============================================================
+CREATE TABLE gst_filed_periods (                              -- append-only; a wrong entry is superseded, never edited
+  id INTEGER PRIMARY KEY,
+  return_type TEXT NOT NULL CHECK (return_type IN ('GSTR-1','GSTR-3B')),
+  period_start TEXT NOT NULL, period_end TEXT NOT NULL,
+  filed_on TEXT NOT NULL, arn TEXT,
+  totals_json TEXT NOT NULL,
+  unresolved_at_filing INTEGER NOT NULL CHECK (unresolved_at_filing >= 0),
+  recorded_by INTEGER NOT NULL REFERENCES users(id),
+  recorded_at TEXT NOT NULL,
+  supersedes_id INTEGER REFERENCES gst_filed_periods(id),
+  CHECK (period_start <= period_end)
+);
+CREATE TRIGGER gst_filed_locked BEFORE INSERT ON gst_filed_periods
+WHEN COALESCE((SELECT value FROM settings WHERE key = 'period_locked_through'), '') < NEW.period_end
+BEGIN SELECT RAISE(ABORT,'Lock the period through its end date before recording it as filed'); END;
+CREATE TRIGGER gst_filed_one_live BEFORE INSERT ON gst_filed_periods
+WHEN EXISTS (SELECT 1 FROM gst_filed_periods f WHERE f.return_type = NEW.return_type
+             AND f.period_start <= NEW.period_end AND f.period_end >= NEW.period_start
+             AND f.id IS NOT NEW.supersedes_id
+             AND NOT EXISTS (SELECT 1 FROM gst_filed_periods n WHERE n.supersedes_id = f.id))
+BEGIN SELECT RAISE(ABORT,'This period is already recorded as filed; supersede that record instead'); END;
+CREATE TRIGGER gst_filed_no_replace BEFORE INSERT ON gst_filed_periods
+WHEN EXISTS (SELECT 1 FROM gst_filed_periods WHERE id = NEW.id)
+BEGIN SELECT RAISE(ABORT,'Filed records are never replaced'); END;
+CREATE TRIGGER gst_filed_no_update BEFORE UPDATE ON gst_filed_periods BEGIN SELECT RAISE(ABORT,'Filed records are never edited'); END;
+CREATE TRIGGER gst_filed_no_delete BEFORE DELETE ON gst_filed_periods BEGIN SELECT RAISE(ABORT,'Filed records are never deleted'); END;
+
+CREATE TABLE gst_line_reclass (                               -- append-only corrections; the sale line is never edited
+  id INTEGER PRIMARY KEY,
+  bill_line_id INTEGER NOT NULL REFERENCES bill_lines(id),
+  old_class TEXT CHECK (old_class IS NULL OR old_class IN ('nil_rated','exempt','non_gst')),
+  new_class TEXT NOT NULL CHECK (new_class IN ('nil_rated','exempt','non_gst')),
+  reason TEXT NOT NULL CHECK (length(trim(reason)) > 0),
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  at TEXT NOT NULL,
+  batch_ref TEXT NOT NULL
+);
+CREATE TRIGGER gst_reclass_eligible BEFORE INSERT ON gst_line_reclass
+WHEN NOT EXISTS (SELECT 1 FROM bill_lines l JOIN bills b ON b.id = l.bill_id AND b.status = 'posted'
+                 JOIN bill_gst g ON g.bill_id = b.id
+                 WHERE l.id = NEW.bill_line_id AND l.gst_rate_bp = 0 AND COALESCE(l.tax_class, '') <> 'taxable')
+BEGIN SELECT RAISE(ABORT,'Only a 0% line of a posted GST bill can be classified'); END;
+CREATE TRIGGER gst_reclass_filed BEFORE INSERT ON gst_line_reclass
+WHEN EXISTS (
+  SELECT 1 FROM gst_filed_periods f
+  WHERE NOT EXISTS (SELECT 1 FROM gst_filed_periods n WHERE n.supersedes_id = f.id)
+    AND (EXISTS (SELECT 1 FROM bill_lines l JOIN bills b ON b.id = l.bill_id
+                 WHERE l.id = NEW.bill_line_id AND substr(b.bill_at, 1, 10) BETWEEN f.period_start AND f.period_end)
+      OR EXISTS (SELECT 1 FROM sales_return_lines rl JOIN sales_returns r ON r.id = rl.return_id AND r.status = 'posted'
+                 WHERE rl.bill_line_id = NEW.bill_line_id AND substr(r.return_at, 1, 10) BETWEEN f.period_start AND f.period_end)))
+BEGIN SELECT RAISE(ABORT,'The line belongs to a period already recorded as filed'); END;
+CREATE TRIGGER gst_reclass_no_replace BEFORE INSERT ON gst_line_reclass
+WHEN EXISTS (SELECT 1 FROM gst_line_reclass WHERE id = NEW.id)
+BEGIN SELECT RAISE(ABORT,'Classification records are never replaced'); END;
+CREATE TRIGGER gst_reclass_no_update BEFORE UPDATE ON gst_line_reclass BEGIN SELECT RAISE(ABORT,'Classification records are never edited'); END;
+CREATE TRIGGER gst_reclass_no_delete BEFORE DELETE ON gst_line_reclass BEGIN SELECT RAISE(ABORT,'Classification records are never deleted'); END;
+
+-- Reports read the class of a sale line here: the latest correction, else the class saved with the sale.
+CREATE VIEW gst_effective_line_class AS
+SELECT l.id AS bill_line_id,
+       COALESCE((SELECT c.new_class FROM gst_line_reclass c WHERE c.bill_line_id = l.id ORDER BY c.id DESC LIMIT 1),
+                l.tax_class) AS tax_class
+FROM bill_lines l;
+
+-- ============================================================
+-- Revision 0004_gst_draft_corrections: audited draft-only field corrections for the GSTR-1 preview.
+-- Posted bills, bill lines, journals and issued documents are never edited: the exporter overlays
+-- the latest correction per (bill_line_id, field) at serialization time only.
+-- ============================================================
+CREATE TABLE gst_draft_corrections (                          -- append-only; a wrong correction is superseded by a newer row
+  id INTEGER PRIMARY KEY,
+  bill_line_id INTEGER NOT NULL REFERENCES bill_lines(id),
+  field_name TEXT NOT NULL CHECK (field_name IN ('hsn', 'uqc_code')),
+  old_value TEXT,
+  new_value TEXT NOT NULL CHECK (length(trim(new_value)) > 0),
+  reason TEXT NOT NULL CHECK (length(trim(reason)) > 0),
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  at TEXT NOT NULL
+);
+CREATE TRIGGER gst_draft_corr_eligible BEFORE INSERT ON gst_draft_corrections
+WHEN NOT EXISTS (SELECT 1 FROM bill_lines l JOIN bills b ON b.id = l.bill_id AND b.status = 'posted'
+                 JOIN bill_gst g ON g.bill_id = b.id
+                 WHERE l.id = NEW.bill_line_id)
+BEGIN SELECT RAISE(ABORT,'Only a line of a posted GST bill can be draft-corrected'); END;
+CREATE TRIGGER gst_draft_corr_filed BEFORE INSERT ON gst_draft_corrections
+WHEN EXISTS (
+  SELECT 1 FROM gst_filed_periods f
+  WHERE f.return_type = 'GSTR-1'
+    AND NOT EXISTS (SELECT 1 FROM gst_filed_periods n WHERE n.supersedes_id = f.id)
+    AND (EXISTS (SELECT 1 FROM bill_lines l JOIN bills b ON b.id = l.bill_id
+                 WHERE l.id = NEW.bill_line_id AND substr(b.bill_at, 1, 10) BETWEEN f.period_start AND f.period_end)
+      OR EXISTS (SELECT 1 FROM sales_return_lines rl JOIN sales_returns r ON r.id = rl.return_id AND r.status = 'posted'
+                 WHERE rl.bill_line_id = NEW.bill_line_id AND substr(r.return_at, 1, 10) BETWEEN f.period_start AND f.period_end)))
+BEGIN SELECT RAISE(ABORT,'The line belongs to a period already recorded as filed'); END;
+CREATE TRIGGER gst_draft_corr_no_replace BEFORE INSERT ON gst_draft_corrections
+WHEN EXISTS (SELECT 1 FROM gst_draft_corrections WHERE id = NEW.id)
+BEGIN SELECT RAISE(ABORT,'Draft corrections are never replaced'); END;
+CREATE TRIGGER gst_draft_corr_no_update BEFORE UPDATE ON gst_draft_corrections BEGIN SELECT RAISE(ABORT,'Draft corrections are never edited'); END;
+CREATE TRIGGER gst_draft_corr_no_delete BEFORE DELETE ON gst_draft_corrections BEGIN SELECT RAISE(ABORT,'Draft corrections are never deleted'); END;
+
+-- The exporter reads draft-corrected HSN/UQC here: latest correction per field, else the saved sale-time value.
+CREATE VIEW gst_draft_line_values AS
+SELECT l.id AS bill_line_id,
+       COALESCE((SELECT c.new_value FROM gst_draft_corrections c WHERE c.bill_line_id = l.id AND c.field_name = 'hsn' ORDER BY c.id DESC LIMIT 1),
+                l.hsn) AS hsn,
+       COALESCE((SELECT c.new_value FROM gst_draft_corrections c WHERE c.bill_line_id = l.id AND c.field_name = 'uqc_code' ORDER BY c.id DESC LIMIT 1),
+                l.uqc_code) AS uqc_code
+FROM bill_lines l;
+
+-- ============================================================
+-- Revision 0005_gst_draft_bill_corrections: audited draft-only bill-level corrections for the GSTR-1 preview.
+-- Currently whitelisted: recipient_gstin (buyer GSTIN as serialized into B2B/CDNR). Posted bills, snapshots,
+-- journals and issued documents are never edited - the exporter overlays the latest correction at build time.
+-- ============================================================
+CREATE TABLE gst_draft_bill_corrections (                       -- append-only; a wrong correction is superseded by a newer row
+  id INTEGER PRIMARY KEY,
+  bill_id INTEGER NOT NULL REFERENCES bills(id),
+  field_name TEXT NOT NULL CHECK (field_name IN ('recipient_gstin')),
+  old_value TEXT,
+  new_value TEXT NOT NULL CHECK (length(trim(new_value)) > 0),
+  reason TEXT NOT NULL CHECK (length(trim(reason)) > 0),
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  at TEXT NOT NULL
+);
+CREATE TRIGGER gst_draft_bill_corr_eligible BEFORE INSERT ON gst_draft_bill_corrections
+WHEN NOT EXISTS (SELECT 1 FROM bills b JOIN bill_gst g ON g.bill_id = b.id
+                 WHERE b.id = NEW.bill_id AND b.status = 'posted')
+BEGIN SELECT RAISE(ABORT,'Only a posted GST bill can be draft-corrected'); END;
+CREATE TRIGGER gst_draft_bill_corr_filed BEFORE INSERT ON gst_draft_bill_corrections
+WHEN EXISTS (
+  SELECT 1 FROM gst_filed_periods f
+  WHERE f.return_type = 'GSTR-1'
+    AND NOT EXISTS (SELECT 1 FROM gst_filed_periods n WHERE n.supersedes_id = f.id)
+    AND (EXISTS (SELECT 1 FROM bills b WHERE b.id = NEW.bill_id
+                 AND substr(b.bill_at, 1, 10) BETWEEN f.period_start AND f.period_end)
+      OR EXISTS (SELECT 1 FROM sales_return_lines rl JOIN sales_returns r ON r.id = rl.return_id AND r.status = 'posted'
+                 JOIN bill_lines bl ON bl.id = rl.bill_line_id
+                 WHERE bl.bill_id = NEW.bill_id AND substr(r.return_at, 1, 10) BETWEEN f.period_start AND f.period_end)))
+BEGIN SELECT RAISE(ABORT,'The bill belongs to a period already recorded as filed'); END;
+CREATE TRIGGER gst_draft_bill_corr_no_replace BEFORE INSERT ON gst_draft_bill_corrections
+WHEN EXISTS (SELECT 1 FROM gst_draft_bill_corrections WHERE id = NEW.id)
+BEGIN SELECT RAISE(ABORT,'Draft bill corrections are never replaced'); END;
+CREATE TRIGGER gst_draft_bill_corr_no_update BEFORE UPDATE ON gst_draft_bill_corrections BEGIN SELECT RAISE(ABORT,'Draft bill corrections are never edited'); END;
+CREATE TRIGGER gst_draft_bill_corr_no_delete BEFORE DELETE ON gst_draft_bill_corrections BEGIN SELECT RAISE(ABORT,'Draft bill corrections are never deleted'); END;
+
+-- The exporter reads the draft-effective recipient GSTIN here: latest correction, else the sale-time snapshot.
+CREATE VIEW gst_draft_bill_values AS
+SELECT b.id AS bill_id,
+       COALESCE((SELECT c.new_value FROM gst_draft_bill_corrections c WHERE c.bill_id = b.id ORDER BY c.id DESC LIMIT 1),
+                g.recipient_gstin) AS recipient_gstin
+FROM bills b JOIN bill_gst g ON g.bill_id = b.id;
+
+-- ============================================================
+-- Revision 0006_sales_return_credit: unused credit-adjust sales-return credit settles later credit bills.
+-- A return reduces its own bill first (oldest return first, against what that bill still owed after receipt
+-- allocations). Only the remainder is reusable customer credit. Applying it never posts a journal entry: the
+-- return already credited Receivables once, so the credit moves between bills, it is not created again.
+-- Cash/UPI/card returns are refunds, not credit, and never appear here.
+-- ============================================================
+CREATE TABLE sales_return_allocations (                       -- one row per use of return credit on a later bill
+  id INTEGER PRIMARY KEY,
+  return_id INTEGER NOT NULL REFERENCES sales_returns(id),
+  bill_id INTEGER NOT NULL REFERENCES bills(id),
+  amount INTEGER NOT NULL CHECK (amount > 0),
+  applied_at TEXT NOT NULL,
+  applied_by INTEGER REFERENCES users(id),
+  UNIQUE (return_id, bill_id)
+);
+
+-- What each return credit really is: how much of it the original bill consumed, how much is live on other bills,
+-- and what is still available. Applications to a bill that was voided or returned in full release the credit.
+CREATE VIEW sales_return_credit_application AS
+  WITH live AS (
+    SELECT a.id, a.return_id, a.bill_id, a.amount, a.applied_at, a.applied_by,
+           b.credit_due,
+           COALESCE((SELECT SUM(ra.amount) FROM receipt_allocations ra WHERE ra.bill_id = a.bill_id), 0) AS bill_allocated,
+           COALESCE((SELECT SUM(r.refund_amount) FROM sales_returns r
+                      WHERE r.bill_id = a.bill_id AND r.refund_mode = 'credit_adjust' AND r.status = 'posted'), 0) AS bill_refunds,
+           COALESCE((SELECT SUM(p.amount) FROM sales_return_allocations p
+                      WHERE p.bill_id = a.bill_id
+                        AND (p.applied_at < a.applied_at OR (p.applied_at = a.applied_at AND p.id < a.id))), 0) AS prior_applied,
+           EXISTS (SELECT 1 FROM bill_voids v WHERE v.bill_id = a.bill_id) AS bill_voided
+    FROM sales_return_allocations a JOIN bills b ON b.id = a.bill_id
+  )
+  SELECT id, return_id, bill_id, amount, applied_at, applied_by,
+         CASE WHEN bill_voided THEN 0
+              ELSE MIN(amount, MAX(0, credit_due - bill_allocated - bill_refunds - prior_applied)) END AS effective
+  FROM live;
+CREATE VIEW sales_return_credit_basis AS
+  SELECT r.id AS return_id, r.return_no, r.return_at, r.bill_id, r.customer_id, r.refund_amount,
+         b.credit_due,
+         COALESCE((SELECT SUM(ra.amount) FROM receipt_allocations ra WHERE ra.bill_id = r.bill_id), 0) AS bill_allocated,
+         COALESCE((SELECT SUM(p.refund_amount) FROM sales_returns p
+                    WHERE p.bill_id = r.bill_id AND p.refund_mode = 'credit_adjust' AND p.status = 'posted'
+                      AND (p.return_at < r.return_at OR (p.return_at = r.return_at AND p.id < r.id))), 0) AS prior_refunds
+  FROM sales_returns r JOIN bills b ON b.id = r.bill_id
+  WHERE r.status = 'posted' AND r.refund_mode = 'credit_adjust';
+CREATE VIEW sales_return_credit AS
+  SELECT b.return_id, b.return_no, b.return_at, b.bill_id, b.customer_id, b.refund_amount,
+         MIN(b.refund_amount, MAX(0, MAX(0, b.credit_due - b.bill_allocated) - b.prior_refunds)) AS consumed_by_original_bill,
+         COALESCE((SELECT SUM(a.effective) FROM sales_return_credit_application a WHERE a.return_id = b.return_id), 0) AS applied_to_bills,
+         b.refund_amount
+           - MIN(b.refund_amount, MAX(0, MAX(0, b.credit_due - b.bill_allocated) - b.prior_refunds))
+           - COALESCE((SELECT SUM(a.effective) FROM sales_return_credit_application a WHERE a.return_id = b.return_id), 0) AS available_credit
+  FROM sales_return_credit_basis b;
+
+-- Per-bill outstanding: its own returns (capped at what the bill still owed) plus earlier return credit used on it.
+-- Never negative, and never counting the same credit on two bills.
+DROP VIEW bill_outstanding;
+CREATE VIEW bill_outstanding AS
+  SELECT b.id AS bill_id, b.invoice_no, b.customer_id, b.bill_at, b.credit_due,
+         COALESCE((SELECT SUM(a.amount) FROM receipt_allocations a WHERE a.bill_id = b.id), 0) AS allocated,
+         COALESCE((SELECT SUM(sc.consumed_by_original_bill) FROM sales_return_credit sc WHERE sc.bill_id = b.id), 0)
+           + COALESCE((SELECT SUM(a.effective) FROM sales_return_credit_application a WHERE a.bill_id = b.id), 0) AS credit_adjusted,
+         b.credit_due
+           - COALESCE((SELECT SUM(a.amount) FROM receipt_allocations a WHERE a.bill_id = b.id), 0)
+           - COALESCE((SELECT SUM(sc.consumed_by_original_bill) FROM sales_return_credit sc WHERE sc.bill_id = b.id), 0)
+           - COALESCE((SELECT SUM(a.effective) FROM sales_return_credit_application a WHERE a.bill_id = b.id), 0) AS outstanding
+  FROM bills b WHERE b.status = 'posted' AND b.credit_due > 0;
+CREATE VIEW customer_return_credit AS                       -- available store credit, kept apart from receipt money on account
+  SELECT c.id AS customer_id, c.code, c.name,
+         COALESCE((SELECT SUM(sc.available_credit) FROM sales_return_credit sc WHERE sc.customer_id = c.id), 0) AS available_credit,
+         COALESCE((SELECT SUM(sc.applied_to_bills) FROM sales_return_credit sc WHERE sc.customer_id = c.id), 0) AS applied_to_bills
+  FROM customers c;
+
+-- A receipt allocation must also respect return credit already used on the bill, so a bill can never be settled twice.
+DROP TRIGGER ra_within_bill;
+CREATE TRIGGER ra_within_bill BEFORE INSERT ON receipt_allocations
+WHEN NEW.amount > (SELECT credit_due FROM bills WHERE id = NEW.bill_id)
+                 - (SELECT COALESCE(SUM(amount),0) FROM receipt_allocations WHERE bill_id = NEW.bill_id)
+                 - (SELECT COALESCE(SUM(refund_amount),0) FROM sales_returns WHERE bill_id = NEW.bill_id AND refund_mode = 'credit_adjust' AND status = 'posted')
+                 - (SELECT COALESCE(SUM(amount),0) FROM sales_return_allocations WHERE bill_id = NEW.bill_id)
+BEGIN SELECT RAISE(ABORT,'Allocation exceeds what is still owed on the bill'); END;
+
+-- ---- the ledger of return credit is immutable and checked ----
+CREATE TRIGGER sra_same_customer BEFORE INSERT ON sales_return_allocations
+WHEN (SELECT b.customer_id FROM bills b WHERE b.id = NEW.bill_id)
+     IS NOT (SELECT r.customer_id FROM sales_returns r WHERE r.id = NEW.return_id)
+BEGIN SELECT RAISE(ABORT,'Return credit and bill belong to different customers'); END;
+CREATE TRIGGER sra_return_eligible BEFORE INSERT ON sales_return_allocations
+WHEN NOT EXISTS (SELECT 1 FROM sales_returns r
+                 WHERE r.id = NEW.return_id AND r.status = 'posted' AND r.refund_mode = 'credit_adjust')
+BEGIN SELECT RAISE(ABORT,'Only a posted credit-adjust return can fund a bill'); END;
+CREATE TRIGGER sra_bill_open_credit BEFORE INSERT ON sales_return_allocations
+WHEN NOT EXISTS (SELECT 1 FROM bills b WHERE b.id = NEW.bill_id AND b.status = 'posted' AND b.credit_due > 0)
+  OR EXISTS (SELECT 1 FROM bill_voids v WHERE v.bill_id = NEW.bill_id)
+BEGIN SELECT RAISE(ABORT,'Only a posted, unvoided credit bill can use return credit'); END;
+CREATE TRIGGER sra_not_original_bill BEFORE INSERT ON sales_return_allocations
+WHEN NEW.bill_id = (SELECT bill_id FROM sales_returns WHERE id = NEW.return_id)
+BEGIN SELECT RAISE(ABORT,'A return already reduced its own bill; its credit cannot be used on it again'); END;
+CREATE TRIGGER sra_within_available BEFORE INSERT ON sales_return_allocations
+WHEN NEW.amount > COALESCE((SELECT available_credit FROM sales_return_credit WHERE return_id = NEW.return_id), 0)
+BEGIN SELECT RAISE(ABORT,'Return credit applied exceeds what the return left unused'); END;
+CREATE TRIGGER sra_within_bill BEFORE INSERT ON sales_return_allocations
+WHEN NEW.amount > (SELECT credit_due FROM bills WHERE id = NEW.bill_id)
+                 - COALESCE((SELECT SUM(amount) FROM receipt_allocations WHERE bill_id = NEW.bill_id), 0)
+                 - COALESCE((SELECT SUM(refund_amount) FROM sales_returns
+                              WHERE bill_id = NEW.bill_id AND refund_mode = 'credit_adjust' AND status = 'posted'), 0)
+                 - COALESCE((SELECT SUM(amount) FROM sales_return_allocations WHERE bill_id = NEW.bill_id), 0)
+BEGIN SELECT RAISE(ABORT,'Return credit exceeds what the bill still owes'); END;
+CREATE TRIGGER sra_no_update BEFORE UPDATE ON sales_return_allocations BEGIN SELECT RAISE(ABORT,'Return credit applications are immutable'); END;
+CREATE TRIGGER sra_no_delete BEFORE DELETE ON sales_return_allocations BEGIN SELECT RAISE(ABORT,'Return credit applications are immutable'); END;

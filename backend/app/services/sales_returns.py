@@ -5,7 +5,7 @@ posted return of everything still unreturned, plus a bill_voids row (spec 5 rule
 as returns reduce the eligible amount paid on the bill.
 """
 from app.services.errors import ServiceError
-from app.services import auth, c6_support as support
+from app.services import auth, c6_support as support, gst_supply
 from app.services.ledger import atomic, next_document_no, now_ist, post_journal, require_active_user
 from app.services.sales_math import return_line_amounts
 
@@ -120,11 +120,11 @@ def _compute(db, bill: dict, lines: list[dict]) -> dict:
             "FROM bill_lines WHERE id = :id", {"id": req["bill_line_id"]})
         if bl is None or bl["bill_id"] != bill["id"]:
             raise ServiceError(400, f"Line {number}: bill line does not belong to this bill")
-        if bl["igst"] != 0:
+        if bl["igst"] != 0 and db.one("SELECT 1 AS found FROM bill_gst WHERE bill_id = :b", {"b": bill["id"]}) is None:
             raise ServiceError(400, f"Line {number}: returns of inter-state sales are not supported yet")
         prior = db.one(
             "SELECT COALESCE(SUM(qty_milli),0) AS qty, COALESCE(SUM(taxable),0) AS taxable, COALESCE(SUM(cgst),0) AS cgst, "
-            "COALESCE(SUM(sgst),0) AS sgst, COALESCE(SUM(cogs),0) AS cogs FROM sales_return_lines WHERE bill_line_id = :id",
+            "COALESCE(SUM(sgst),0) AS sgst, COALESCE(SUM(igst),0) AS igst, COALESCE(SUM(cogs),0) AS cogs FROM sales_return_lines WHERE bill_line_id = :id",
             {"id": bl["id"]})
         remaining = bl["qty_milli"] - prior["qty"]
         if req["qty_milli"] > remaining:
@@ -140,11 +140,11 @@ def _compute(db, bill: dict, lines: list[dict]) -> dict:
         if stock_qty <= 0:
             raise ServiceError(400, f"Line {number}: quantity is too small to return")
         amounts = return_line_amounts(bl["qty_milli"], bl, prior, req["qty_milli"])
-        if min(amounts["taxable"], amounts["cgst"], amounts["sgst"], amounts["cogs"]) < 0:
+        if min(amounts["taxable"], amounts["cgst"], amounts["sgst"], amounts["igst"], amounts["cogs"]) < 0:
             raise ServiceError(500, f"Line {number}: return amounts could not be split; nothing was saved")
         computed.append({"bill_line_id": bl["id"], "item_id": bl["item_id"], "batch_id": bl["batch_id"],
                          "qty_milli": req["qty_milli"], "stock_item_id": stock_item, "stock_qty": stock_qty, **amounts})
-    totals = {k: sum(l[k] for l in computed) for k in ("taxable", "cgst", "sgst", "cogs")}
+    totals = {k: sum(l[k] for l in computed) for k in ("taxable", "cgst", "sgst", "igst", "cogs")}
     totals["refund_amount"] = sum(l["refund"] for l in computed)
     return {"lines": computed, **totals}
 
@@ -154,6 +154,8 @@ def preview(db, body: dict) -> dict:
     bill = _get_bill(db, body["bill_id"])
     result = _compute(db, bill, body["lines"])
     keep = ("bill_line_id", "item_id", "qty_milli", "taxable", "cgst", "sgst", "refund", "cogs")
+    if result["igst"]:
+        keep += ("igst",)
     result["lines"] = [{k: l[k] for k in keep} for l in result["lines"]]
     return result
 
@@ -166,10 +168,10 @@ def _post(db, bill: dict, computed: dict, *, return_no: str, refund_mode: str, c
     return_id = db.execute(
         "INSERT INTO sales_returns(return_no, return_at, bill_id, customer_id, refund_mode, refund_amount, taxable, cgst, "
         "sgst, igst, cogs, reason, cashier_id, approved_by, loyalty_points_reversed) "
-        "VALUES (:no, :at, :bill, :cust, :mode, :refund, :taxable, :cgst, :sgst, 0, :cogs, :reason, :cashier, :approver, :points)",
+        "VALUES (:no, :at, :bill, :cust, :mode, :refund, :taxable, :cgst, :sgst, :igst, :cogs, :reason, :cashier, :approver, :points)",
         {"no": return_no, "at": at, "bill": bill["id"], "cust": bill["customer_id"], "mode": refund_mode,
          "refund": computed["refund_amount"], "taxable": computed["taxable"], "cgst": computed["cgst"],
-         "sgst": computed["sgst"], "cogs": computed["cogs"], "reason": reason, "cashier": cashier_id,
+         "sgst": computed["sgst"], "igst": computed["igst"], "cogs": computed["cogs"], "reason": reason, "cashier": cashier_id,
          "approver": approved_by, "points": points_reversed}).lastrowid
     if points_reversed:
         db.execute(
@@ -180,9 +182,9 @@ def _post(db, bill: dict, computed: dict, *, return_no: str, refund_mode: str, c
     for line in computed["lines"]:
         db.execute(
             "INSERT INTO sales_return_lines(return_id, bill_line_id, item_id, qty_milli, taxable, cgst, sgst, igst, cogs) "
-            "VALUES (:r, :bl, :item, :qty, :taxable, :cgst, :sgst, 0, :cogs)",
+            "VALUES (:r, :bl, :item, :qty, :taxable, :cgst, :sgst, :igst, :cogs)",
             {"r": return_id, "bl": line["bill_line_id"], "item": line["item_id"], "qty": line["qty_milli"],
-             "taxable": line["taxable"], "cgst": line["cgst"], "sgst": line["sgst"], "cogs": line["cogs"]})
+             "taxable": line["taxable"], "cgst": line["cgst"], "sgst": line["sgst"], "igst": line["igst"], "cogs": line["cogs"]})
         db.execute(
             "INSERT INTO stock_movements(item_id, batch_id, moved_at, qty_change_milli, value_change, reason, ref_table, "
             "ref_id, user_id) VALUES (:i, :batch, :at, :qty, :value, 'sale_return', 'sales_returns', :ref, :user)",
@@ -199,7 +201,7 @@ def _post(db, bill: dict, computed: dict, *, return_no: str, refund_mode: str, c
         db, journal_no=f"JE-SRET-{return_id}", entry_date=at[:10], source_type="sales_return", source_ref=str(return_id),
         memo=f"Return {return_no} of invoice {bill['invoice_no']}", posted_by=cashier_id,
         lines=[("4100", computed["taxable"], 0, None, None), ("2100", computed["cgst"], 0, None, None),
-               ("2101", computed["sgst"], 0, None, None), pay_line,
+               ("2101", computed["sgst"], 0, None, None), ("2102", computed["igst"], 0, None, None), pay_line,
                ("1100", computed["cogs"], 0, None, None), ("5000", 0, computed["cogs"], None, None)])
     return return_id
 
@@ -221,7 +223,8 @@ def create_return(db, body: dict, idempotency_key: str | None) -> tuple[dict, bo
         if refusal is None:
             _check_refund_mode(bill, body["refund_mode"])
             computed = _compute(db, bill, body["lines"])
-            return_no = next_document_no(db, "sales_return", "SR-")
+            return_no = (gst_supply.next_number(db, "credit_note", now_ist()[:10]) if gst_supply.active(db)
+                         else next_document_no(db, "sales_return", "SR-"))
             return_id = _post(db, bill, computed, return_no=return_no, refund_mode=body["refund_mode"],
                               cashier_id=body["cashier_id"], approved_by=body.get("approved_by"), reason=body.get("reason"))
             document = get_return(db, return_id)
@@ -254,6 +257,13 @@ def void_bill(db, bill_id: int, body: dict, idempotency_key: str | None) -> tupl
             if not reason:
                 raise ServiceError(422, "A void needs a reason")
             _check_refund_mode(bill, body["refund_mode"])
+            if body["refund_mode"] != "credit_adjust":
+                applied = db.one(
+                    "SELECT COALESCE(SUM(effective),0) AS amount FROM sales_return_credit_application "
+                    "WHERE bill_id = :b AND effective > 0", {"b": bill_id})
+                if applied["amount"] > 0:
+                    raise ServiceError(409, "This bill was settled with return credit; void it as a credit adjustment "
+                                            "so the credit goes back to the customer")
             if db.one("SELECT id FROM bill_voids WHERE bill_id = :b", {"b": bill_id}) is not None:
                 raise ServiceError(409, "Bill is already voided")
             left = db.all(
@@ -263,7 +273,9 @@ def void_bill(db, bill_id: int, body: dict, idempotency_key: str | None) -> tupl
             if not lines:
                 raise ServiceError(400, "Nothing is left to return on this bill")
             computed = _compute(db, bill, lines)
-            return_id = _post(db, bill, computed, return_no=f"VD-{bill['invoice_no']}-1", refund_mode=body["refund_mode"],
+            return_no = (gst_supply.next_number(db, "credit_note", now_ist()[:10]) if gst_supply.active(db)
+                         else f"VD-{bill['invoice_no']}-1")
+            return_id = _post(db, bill, computed, return_no=return_no, refund_mode=body["refund_mode"],
                               cashier_id=body["voided_by"], approved_by=body.get("approved_by"), reason=reason)
             voided_at = now_ist()
             db.execute(

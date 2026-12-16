@@ -5,6 +5,7 @@ from app.api.crud import deactivate_row, fetch_all, fetch_one, insert_row, react
 from app.api.security import Principal, require_master_admin
 from app.db.deps import get_conn
 from app.services import opening
+from app.services.gst_supply import clean_state
 from app.services.master_data import (
     CUSTOMER_LOCK_MESSAGE,
     customer_has_bills,
@@ -31,6 +32,8 @@ class CustomerCreate(BaseModel):
     phone: str | None = None
     gstin: str | None = None
     address: str | None = None
+    delivery_address: str | None = Field(default=None, max_length=500)
+    delivery_state_code: str | None = Field(default=None, max_length=2)
     opening_balance: StrictInt = 0  # paise; positive = customer owes us
     created_at: str | None = None
     notes: str | None = None
@@ -43,6 +46,8 @@ class CustomerUpdate(BaseModel):
     phone: str | None = None
     gstin: str | None = None
     address: str | None = None
+    delivery_address: str | None = Field(default=None, max_length=500)
+    delivery_state_code: str | None = Field(default=None, max_length=2)
     opening_balance: StrictInt | None = None
     created_at: str | None = None
     notes: str | None = None
@@ -51,6 +56,7 @@ class CustomerUpdate(BaseModel):
 @router.post("", status_code=201)
 def create_customer(body: CustomerCreate, conn=Depends(get_conn)):
     data = body.model_dump()
+    clean_state(data.get("delivery_state_code"), "delivery")
     if _has_text(data.get("gstin")) and not _has_text(data.get("address")):
         raise ServiceError(422, GSTIN_ADDRESS_REQUIRED)
     if not data["code"]:
@@ -85,6 +91,7 @@ def get_customer_locks(customer_id: int, conn=Depends(get_conn)):
 @router.put("/{customer_id}")
 def update_customer(customer_id: int, body: CustomerUpdate, conn=Depends(get_conn)):
     data = body.model_dump(exclude_unset=True)
+    clean_state(data.get("delivery_state_code"), "delivery")
     db = Db(conn)
     with atomic(db, immediate=True):
         current = fetch_one(conn, "customers", customer_id, "Customer")   # 404 if missing

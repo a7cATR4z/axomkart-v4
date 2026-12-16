@@ -560,7 +560,7 @@ def test_s2_adds_no_schema_migration_or_dependency():
     root = Path(__file__).resolve().parents[2]
     assert hashlib.sha256((root / "schema.sql").read_bytes()).hexdigest() in (root / "FROZEN_SCHEMA_SHA256.txt").read_text().lower()
     versions = sorted(p.name for p in (root / "backend" / "alembic" / "versions").glob("*.py") if p.name != "__init__.py")
-    assert versions == ["0001_schema_baseline.py"]
+    assert versions == ["0001_schema_baseline.py", "0002_gst_supply.py", "0003_gst_filing_controls.py", "0004_gst_draft_corrections.py", "0005_gst_draft_bill_corrections.py", "0006_sales_return_credit.py"]
     assert (root / "requirements.txt").read_text().split() == [
         "fastapi==0.115.12", "uvicorn[standard]==0.34.2", "SQLAlchemy==2.0.41", "alembic==1.16.1", "pytest==8.4.0",
         "httpx==0.28.1", "openpyxl==3.1.5"]
