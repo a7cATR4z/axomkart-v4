@@ -802,6 +802,15 @@ WHEN EXISTS (SELECT 1 FROM gst_filed_periods f WHERE f.return_type = NEW.return_
              AND f.id IS NOT NEW.supersedes_id
              AND NOT EXISTS (SELECT 1 FROM gst_filed_periods n WHERE n.supersedes_id = f.id))
 BEGIN SELECT RAISE(ABORT,'This period is already recorded as filed; supersede that record instead'); END;
+CREATE TRIGGER gst_filed_supersedes_live BEFORE INSERT ON gst_filed_periods
+WHEN NEW.supersedes_id IS NOT NULL
+ AND NOT EXISTS (SELECT 1 FROM gst_filed_periods f
+                 WHERE f.id = NEW.supersedes_id
+                   AND f.return_type = NEW.return_type
+                   AND f.period_start = NEW.period_start
+                   AND f.period_end = NEW.period_end
+                   AND NOT EXISTS (SELECT 1 FROM gst_filed_periods n WHERE n.supersedes_id = f.id))
+BEGIN SELECT RAISE(ABORT,'A filed period may only be superseded by a live record for the same return type and period'); END;
 CREATE TRIGGER gst_filed_no_replace BEFORE INSERT ON gst_filed_periods
 WHEN EXISTS (SELECT 1 FROM gst_filed_periods WHERE id = NEW.id)
 BEGIN SELECT RAISE(ABORT,'Filed records are never replaced'); END;
@@ -1041,5 +1050,9 @@ WHEN NEW.amount > (SELECT credit_due FROM bills WHERE id = NEW.bill_id)
                               WHERE bill_id = NEW.bill_id AND refund_mode = 'credit_adjust' AND status = 'posted'), 0)
                  - COALESCE((SELECT SUM(amount) FROM sales_return_allocations WHERE bill_id = NEW.bill_id), 0)
 BEGIN SELECT RAISE(ABORT,'Return credit exceeds what the bill still owes'); END;
+CREATE TRIGGER sra_no_replace BEFORE INSERT ON sales_return_allocations
+WHEN EXISTS (SELECT 1 FROM sales_return_allocations WHERE id = NEW.id)
+   OR EXISTS (SELECT 1 FROM sales_return_allocations WHERE return_id = NEW.return_id AND bill_id = NEW.bill_id)
+BEGIN SELECT RAISE(ABORT,'Return credit applications are never replaced'); END;
 CREATE TRIGGER sra_no_update BEFORE UPDATE ON sales_return_allocations BEGIN SELECT RAISE(ABORT,'Return credit applications are immutable'); END;
 CREATE TRIGGER sra_no_delete BEFORE DELETE ON sales_return_allocations BEGIN SELECT RAISE(ABORT,'Return credit applications are immutable'); END;

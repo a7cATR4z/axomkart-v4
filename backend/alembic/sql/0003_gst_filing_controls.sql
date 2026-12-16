@@ -23,6 +23,15 @@ WHEN EXISTS (SELECT 1 FROM gst_filed_periods f WHERE f.return_type = NEW.return_
              AND f.id IS NOT NEW.supersedes_id
              AND NOT EXISTS (SELECT 1 FROM gst_filed_periods n WHERE n.supersedes_id = f.id))
 BEGIN SELECT RAISE(ABORT,'This period is already recorded as filed; supersede that record instead'); END;
+CREATE TRIGGER gst_filed_supersedes_live BEFORE INSERT ON gst_filed_periods
+WHEN NEW.supersedes_id IS NOT NULL
+ AND NOT EXISTS (SELECT 1 FROM gst_filed_periods f
+                 WHERE f.id = NEW.supersedes_id
+                   AND f.return_type = NEW.return_type
+                   AND f.period_start = NEW.period_start
+                   AND f.period_end = NEW.period_end
+                   AND NOT EXISTS (SELECT 1 FROM gst_filed_periods n WHERE n.supersedes_id = f.id))
+BEGIN SELECT RAISE(ABORT,'A filed period may only be superseded by a live record for the same return type and period'); END;
 CREATE TRIGGER gst_filed_no_replace BEFORE INSERT ON gst_filed_periods
 WHEN EXISTS (SELECT 1 FROM gst_filed_periods WHERE id = NEW.id)
 BEGIN SELECT RAISE(ABORT,'Filed records are never replaced'); END;

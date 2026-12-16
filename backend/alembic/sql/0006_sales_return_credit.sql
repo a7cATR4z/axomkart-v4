@@ -107,5 +107,9 @@ WHEN NEW.amount > (SELECT credit_due FROM bills WHERE id = NEW.bill_id)
                               WHERE bill_id = NEW.bill_id AND refund_mode = 'credit_adjust' AND status = 'posted'), 0)
                  - COALESCE((SELECT SUM(amount) FROM sales_return_allocations WHERE bill_id = NEW.bill_id), 0)
 BEGIN SELECT RAISE(ABORT,'Return credit exceeds what the bill still owes'); END;
+CREATE TRIGGER sra_no_replace BEFORE INSERT ON sales_return_allocations
+WHEN EXISTS (SELECT 1 FROM sales_return_allocations WHERE id = NEW.id)
+   OR EXISTS (SELECT 1 FROM sales_return_allocations WHERE return_id = NEW.return_id AND bill_id = NEW.bill_id)
+BEGIN SELECT RAISE(ABORT,'Return credit applications are never replaced'); END;
 CREATE TRIGGER sra_no_update BEFORE UPDATE ON sales_return_allocations BEGIN SELECT RAISE(ABORT,'Return credit applications are immutable'); END;
 CREATE TRIGGER sra_no_delete BEFORE DELETE ON sales_return_allocations BEGIN SELECT RAISE(ABORT,'Return credit applications are immutable'); END;
