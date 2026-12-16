@@ -469,13 +469,19 @@ def test_bank_details_are_added_without_schema_or_dependency_changes():
     def sha(path):
         return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
 
-    assert sha(services / "invoice_a5_render.py") == "ba23c07dab35334c2aedd995db893b3beb81b9467d911ac04c965248953161a3"
-    assert sha(services / "invoice_data.py") == "573bf5b86cf4c1469daf312d263529982cc50ed0dc59e2a1a4b5fc482d5686e3"
-    assert sha(services / "return_note_render.py") == "dc324fb26982474eeef9d53a5ddaf35ba82266df8104f5f4966f7527ee64e108"
-    assert sha(BACKEND / "app" / "api" / "company_profile.py") == "f0194fad4ecc1825b53c5c91310df07931d05fd9be6f8a8774c6e214e7a476f5"
+    assert sha(services / "invoice_a5_render.py") == "72fcb818c00afaf481a90b6e18c66c3143b59a39f7659c714c00e7c536dfa5a7"
+    assert sha(services / "invoice_data.py") == "3235c140c5ae984bd50983e6396689566519465eaf28e66c2eebb3db78444233"
+    assert sha(services / "return_note_render.py") == "d219f7501403aaa0facbe6c6b850c52d8578c07d149ad64b6be7df150452b274"
+    assert sha(BACKEND / "app" / "api" / "company_profile.py") == "a0e233d887ff5c98ef134459b69ff9eef8a7e40a407169dc2c145ec2836880fe"
     assert hashlib.sha256((ROOT / "schema.sql").read_bytes()).hexdigest() in (ROOT / "FROZEN_SCHEMA_SHA256.txt").read_text().lower()
     versions = sorted(p.name for p in (BACKEND / "alembic" / "versions").glob("*.py") if p.name != "__init__.py")
-    assert versions == ["0001_schema_baseline.py"]
+    assert versions == [
+        "0001_schema_baseline.py",
+        "0002_gst_supply.py",
+        "0003_gst_filing_controls.py",
+        "0004_gst_draft_corrections.py",
+        "0005_gst_draft_bill_corrections.py",
+        "0006_sales_return_credit.py"]
     assert (ROOT / "requirements.txt").read_text().split() == [
         "fastapi==0.115.12", "uvicorn[standard]==0.34.2", "SQLAlchemy==2.0.41", "alembic==1.16.1", "pytest==8.4.0",
         "httpx==0.28.1", "openpyxl==3.1.5"]

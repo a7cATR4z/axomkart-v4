@@ -58,7 +58,7 @@ test("checkout helper loads before app.js while the print menu can cache-bust ap
   assert.ok(appTag, "app.js script tag exists");
   assert.ok(html.indexOf(checkoutTag[0]) < html.indexOf(appTag[0]), "checkout helper precedes app.js");
   assert.equal(checkoutTag[1], "pos-add-sound-20261210");
-  assert.equal(appTag[1], "pos-quantity-display-fix-20261211");
+  assert.equal(appTag[1], "sales-return-credit-20261216");
 });
 
 test("tender total sums the selected cash, non-cash, and credit remainder", () => {

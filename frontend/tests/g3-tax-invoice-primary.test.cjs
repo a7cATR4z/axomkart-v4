@@ -10,7 +10,6 @@ const read = (name) => fs.readFileSync(path.join(frontend, name), "utf8");
 const html = read("index.html");
 const css = read("app.css");
 const bills = read("bills.js");
-const PRINT_TOKEN = "appearance-presets-20261213";
 
 function panel() {
   const start = html.indexOf('id="print-last-sale"');
@@ -32,12 +31,12 @@ test("POS: landscape and portrait tax invoice actions come before receipts after
   const found = buttonsIn(panel()).filter((b) => /data-print-format=/.test(b.attrs));
   assert.deepEqual(
     found.map((b) => b.attrs.match(/data-print-format="([^"]+)"/)[1]),
-    ["invoice_a5", "invoice_a5_portrait", "80mm", "a5"],
+    ["invoice_a5", "invoice_a5", "invoice_a5_portrait", "invoice_a5_portrait", "80mm", "a5"],
   );
   assert.equal(panel().includes('<summary class="print-primary">Print A5 tax invoice</summary>'), true);
-  assert.deepEqual(found.slice(0, 2).map((b) => b.label), ["Landscape", "Portrait"]);
-  assert.equal(found[2].label, "Print 80 mm slip");
-  assert.equal(found[3].label, "Print A5 receipt");
+  assert.deepEqual(found.slice(0, 4).map((b) => b.label), ["Original", "Duplicate", "Original", "Duplicate"]);
+  assert.equal(found[4].label, "Print 80 mm slip");
+  assert.equal(found[5].label, "Print A5 receipt");
 });
 
 test("POS: the tax invoice button is visibly the primary action and the receipts are not", () => {
@@ -70,14 +69,14 @@ test("POS and bill history use the same tax-invoice-first order", () => {
   const pos = buttonsIn(panel()).filter((b) => /data-print-format=/.test(b.attrs))
     .map((b) => b.attrs.match(/data-print-format="([^"]+)"/)[1]);
   const hist = detailActions().map((b) => b.attrs.match(/data-format="([^"]+)"/)[1]);
-  assert.deepEqual(pos, ["invoice_a5", "invoice_a5_portrait", "80mm", "a5"]);
+  assert.deepEqual(pos, hist);
   assert.deepEqual(hist, ["invoice_a5", "invoice_a5", "invoice_a5_portrait", "invoice_a5_portrait", "80mm", "a5"]);
 });
 
 test("invoice CSS keeps its orientation token and changed scripts have fresh tokens", () => {
   const tag = (name) => html.match(new RegExp('(?:src|href)="/' + name.replace(".", "\\.") + '\\?v=([^"]+)"'))[1];
-  assert.equal(tag("bills.js"), "sales-return-retry-refusal-20261205");
-  assert.equal(tag("app.css"), PRINT_TOKEN);
-  assert.equal(tag("app.js"), "pos-quantity-display-fix-20261211");
+  assert.equal(tag("bills.js"), "credit-balance-display-20261216");
+  assert.equal(tag("app.css"), "customer-receipt-allocation-20261216");
+  assert.equal(tag("app.js"), "sales-return-credit-20261216");
   assert.equal(tag("sale-checkout.js"), "pos-add-sound-20261210");
 });

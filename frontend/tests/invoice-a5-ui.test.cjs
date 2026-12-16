@@ -29,7 +29,7 @@ test("POS panel offers A5 tax invoices in landscape and portrait before the rece
   const found = buttonsIn(panel()).filter((b) => /data-print-format=/.test(b.attrs));
   assert.deepEqual(
     found.map((b) => [b.attrs.match(/data-print-format="([^"]+)"/)[1], b.label]),
-    [["invoice_a5", "Landscape"], ["invoice_a5_portrait", "Portrait"],
+    [["invoice_a5", "Original"], ["invoice_a5", "Duplicate"], ["invoice_a5_portrait", "Original"], ["invoice_a5_portrait", "Duplicate"],
       ["80mm", "Print 80 mm slip"], ["a5", "Print A5 receipt"]],
   );
   assert.match(panel(), /<summary class="print-primary">Print A5 tax invoice<\/summary>/);
@@ -48,11 +48,10 @@ test("the POS panel starts hidden and keeps the bill id in the page, never in st
   assert.match(app, /\$\("#print-last-sale"\)\.dataset\.billId=b\.id/);
 });
 
-test("the POS click handler opens invoice_a5 as original first, then as duplicate for the same bill", () => {
+test("the POS click handler takes the copy from the button pressed", () => {
   assert.match(app, /invoice_a5/);
   assert.match(app, /invoice_a5_portrait/);
-  assert.match(app, /copy=original/);
-  assert.match(app, /copy=duplicate/);
+  assert.match(app, /print\.dataset\.printCopy\|\|"original"/);
   assert.match(app, /closest\("\[data-print-format\]"\)/);
 });
 
@@ -87,8 +86,8 @@ test("changed print scripts carry the orientation token; checkout keeps its exis
   const billsTag = html.match(/<script src="\/bills\.js\?v=([^"]+)"/);
   assert.ok(checkout && appTag && billsTag);
   assert.equal(checkout[1], NEW_TOKEN);
-  assert.equal(appTag[1], "pos-quantity-display-fix-20261211");
-  assert.equal(billsTag[1], "sales-return-retry-refusal-20261205");
+  assert.equal(appTag[1], "sales-return-credit-20261216");
+  assert.equal(billsTag[1], "credit-balance-display-20261216");
   assert.notEqual(billsTag[1], "credit-note-print-20261120");
 });
 

@@ -23,9 +23,9 @@ function posHarness() {
   };
   vm.runInNewContext(line, context);
   assert.equal(typeof listener, "function");
-  const click = (format) => {
+  const click = (format, copy) => {
     const menu = { open: true };
-    const button = { dataset: { printFormat: format }, closest: (s) => (s === "details" ? menu : null) };
+    const button = { dataset: copy ? { printFormat: format, printCopy: copy } : { printFormat: format }, closest: (s) => (s === "details" ? menu : null) };
     const target = { id: "", closest: (s) => (s === "[data-print-format]" ? button : null), matches: () => false };
     listener({ target });
     return { url: opened[opened.length - 1][0], flags: opened[opened.length - 1].slice(1), menuOpen: menu.open };
@@ -35,18 +35,19 @@ function posHarness() {
 
 const P = (fmt, copy) => `/api/bills/7/print?format=${fmt}` + (copy ? `&copy=${copy}` : "");
 
-test("POS: landscape first is Original, then portrait is Duplicate (bill-wide)", () => {
+test("POS: each tax invoice button opens the copy it is labelled with, in both orientations", () => {
   const h = posHarness();
-  assert.equal(h.click("invoice_a5").url, P("invoice_a5", "original"));
-  assert.equal(h.click("invoice_a5_portrait").url, P("invoice_a5_portrait", "duplicate"));
-  assert.equal(h.click("invoice_a5").url, P("invoice_a5", "duplicate"));
+  for (const fmt of ["invoice_a5", "invoice_a5_portrait"]) {
+    assert.equal(h.click(fmt, "original").url, P(fmt, "original"));
+    assert.equal(h.click(fmt, "duplicate").url, P(fmt, "duplicate"));
+  }
 });
 
-test("POS: portrait first is Original, then landscape is Duplicate (bill-wide)", () => {
+test("POS: Original can be printed again after a jam or cancel; no automatic switch to Duplicate", () => {
   const h = posHarness();
-  assert.equal(h.click("invoice_a5_portrait").url, P("invoice_a5_portrait", "original"));
-  assert.equal(h.click("invoice_a5").url, P("invoice_a5", "duplicate"));
-  assert.equal(h.click("invoice_a5_portrait").url, P("invoice_a5_portrait", "duplicate"));
+  assert.equal(h.click("invoice_a5", "original").url, P("invoice_a5", "original"));
+  assert.equal(h.click("invoice_a5", "original").url, P("invoice_a5", "original"));
+  assert.equal(h.click("invoice_a5_portrait", "original").url, P("invoice_a5_portrait", "original"));
 });
 
 test("POS: receipts never carry a copy flag and never use up the Original", () => {

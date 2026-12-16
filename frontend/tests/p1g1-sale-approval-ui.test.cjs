@@ -214,5 +214,5 @@ test("approver PINs are never kept in browser storage by checkout or the approva
 test("index.html loads new cache tokens for the changed checkout scripts", () => {
   const tag = name => (HTML.match(new RegExp(name.replace(".", "\\.") + "\\?v=([A-Za-z0-9-]+)")) || [])[1];
   assert.equal(tag("sale-checkout.js"), "pos-add-sound-20261210");
-  assert.equal(tag("app.js"), "pos-quantity-display-fix-20261211");
+  assert.equal(tag("app.js"), "sales-return-credit-20261216");
 });

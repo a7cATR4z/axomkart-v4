@@ -585,7 +585,8 @@ def test_m6_renderers_are_byte_for_byte_unchanged():
     # Updated again by print fix 2 (A5 totals group wrapped in one break-inside:avoid block); was 0cc98394...50aae (f39d24b).
     assert _lf_sha256(services / "receipt_render.py") == "cdf6cdd326147c8c602cc465afb4ccdc91b65768297ff051dcc1ef1274be7ce8"
     # return_note_render.py: updated for the GST credit note (legacy notes render as before); was dc324fb2...e108.
-    assert _lf_sha256(services / "return_note_render.py") == "bb83e3a2f82c2f68c7f50134e708ef97fecf47ab4994bb8c35cc55749f0ed9cd"
+    # Re-pinned for the sales return credit work at 02b3940; was bb83e3a2...ed9cd.
+    assert _lf_sha256(services / "return_note_render.py") == "d219f7501403aaa0facbe6c6b850c52d8578c07d149ad64b6be7df150452b274"
 
 
 # ---------- 30. API behaviour ----------
