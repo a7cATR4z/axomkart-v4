@@ -144,6 +144,48 @@ def test_startup_has_no_environment_bypass_for_an_older_revision(tmp_path):
     assert_refused(result, db, before=before, folder=db.parent)
 
 
+def test_guard_resolves_file_symlink_before_checking_wal_sidecars(tmp_path, monkeypatch):
+    """The guard must inspect sidecars beside the symlink target, not beside the link and fall back to immutable."""
+    from app.services import schema_guard
+
+    real = make_db(tmp_path / "real.db", rows=[])
+    writer = sqlite3.connect(real)
+    try:
+        writer.execute("INSERT INTO alembic_version VALUES (?)", (EXPECTED_ALEMBIC_REVISION,))
+        writer.commit()
+        real_wal = Path(str(real) + "-wal")
+        assert real_wal.is_file() and real_wal.stat().st_size > 0
+        assert Path(str(real) + "-shm").exists()
+
+        immutable = sqlite3.connect(real.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)
+        try:
+            assert immutable.execute("SELECT version_num FROM alembic_version").fetchall() == []
+        finally:
+            immutable.close()
+
+        link = tmp_path / "link.db"
+        try:
+            os.symlink(real, link)
+        except OSError as exc:
+            if os.name != "nt" or getattr(exc, "winerror", None) != 1314:
+                raise
+            # Windows without symlink privilege: emulate only the path redirect SQLite's symlink target creates.
+            link.write_bytes(b"symlink placeholder")
+            real_resolve = Path.resolve
+
+            def resolve(self, *args, **kwargs):
+                if self == link:
+                    return real_resolve(real, *args, **kwargs)
+                return real_resolve(self, *args, **kwargs)
+
+            monkeypatch.setattr(Path, "resolve", resolve)
+        assert not Path(str(link) + "-wal").exists()
+
+        schema_guard.require_current_revision(f"sqlite:///{link.as_posix()}")
+    finally:
+        writer.close()
+
+
 def test_guard_never_unlinks_sidecars_or_hides_rows_committed_by_a_concurrent_connection(tmp_path, monkeypatch):
     """Opening and reading a normal connection while the guard connects/closes must not lose its later commit."""
     from app.services import schema_guard

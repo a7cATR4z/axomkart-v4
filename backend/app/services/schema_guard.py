@@ -33,13 +33,19 @@ def _database_file(database_url: str) -> Path:
 
 def require_current_revision(database_url: str) -> None:
     """Raise a clear RuntimeError unless the configured database is at exactly EXPECTED_ALEMBIC_REVISION."""
-    db_path = _database_file(database_url)
-    if not db_path.is_file():
-        raise _refusal(f"database file {db_path} does not exist")
+    configured_path = _database_file(database_url)
+    if not configured_path.is_file():
+        raise _refusal(f"database file {configured_path} does not exist")
+    try:
+        db_path = configured_path.resolve()
+    except (OSError, RuntimeError) as exc:
+        raise _refusal(
+            f"database file {configured_path} could not be resolved ({type(exc).__name__}: {exc})"
+        ) from exc
     sidecars = [Path(str(db_path) + suffix) for suffix in ("-wal", "-shm", "-journal")]
     query = "?mode=ro" if any(path.exists() for path in sidecars) else "?mode=ro&immutable=1"
     try:
-        con = sqlite3.connect(Path(db_path).resolve().as_uri() + query, uri=True)
+        con = sqlite3.connect(db_path.as_uri() + query, uri=True)
     except sqlite3.Error as exc:
         raise _refusal(f"database file {db_path} could not be opened ({type(exc).__name__}: {exc})") from exc
     try:
