@@ -142,3 +142,70 @@ def test_startup_has_no_environment_bypass_for_an_older_revision(tmp_path):
         "AXOMKART_AUTO_UPGRADE": "1",
     })
     assert_refused(result, db, before=before, folder=db.parent)
+
+
+def test_guard_never_unlinks_sidecars_or_hides_rows_committed_by_a_concurrent_connection(tmp_path, monkeypatch):
+    """Opening and reading a normal connection while the guard connects/closes must not lose its later commit."""
+    from app.services import schema_guard
+
+    db = make_db(tmp_path / "race.db", rows=[EXPECTED_ALEMBIC_REVISION])
+    sidecars = [Path(str(db) + suffix) for suffix in ("-wal", "-shm", "-journal")]
+    assert not any(path.exists() for path in sidecars), [(p.name, p.stat().st_size) for p in db.parent.iterdir()]
+
+    real_connect = sqlite3.connect
+    concurrent = []
+    unlink_calls = []
+    original_unlink = Path.unlink
+
+    class GuardConnection:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def execute(self, *args, **kwargs):
+            return self._inner.execute(*args, **kwargs)
+
+        def close(self):
+            # The race: a second normal connection opens, reads and stays open while the guard probe ends.
+            second = real_connect(db)
+            assert second.execute("SELECT COUNT(*) FROM settings").fetchone()[0] > 0
+            concurrent.append(second)
+            self._inner.close()
+
+    def connect(*args, **kwargs):
+        return GuardConnection(real_connect(*args, **kwargs))
+
+    def recording_unlink(self, *args, **kwargs):
+        unlink_calls.append(self.name)
+        return original_unlink(self, *args, **kwargs)
+
+    monkeypatch.setattr(schema_guard.sqlite3, "connect", connect)
+    monkeypatch.setattr(Path, "unlink", recording_unlink)
+    try:
+        schema_guard.require_current_revision(f"sqlite:///{db.as_posix()}")
+        assert len(concurrent) == 1
+        writer = concurrent[0]
+        writer.execute("INSERT INTO settings(key, value) VALUES ('guard_race_probe', 'committed')")
+        writer.commit()
+
+        probe = (
+            "import sqlite3, sys\n"
+            "con = sqlite3.connect(sys.argv[1])\n"
+            "print(con.execute(\"SELECT value FROM settings WHERE key = 'guard_race_probe'\").fetchall())\n"
+            "con.close()\n"
+        )
+        observed = subprocess.run(
+            [sys.executable, "-c", probe, str(db)],
+            cwd=ROOT,
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=60,
+            check=False,
+        )
+        assert observed.returncode == 0, observed.stdout
+        assert observed.stdout.strip() == "[('committed',)]", observed.stdout
+        assert unlink_calls == [], f"guard attempted to unlink sidecars: {unlink_calls}"
+    finally:
+        for connection in concurrent:
+            connection.close()
+        monkeypatch.undo()
