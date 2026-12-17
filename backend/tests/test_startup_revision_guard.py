@@ -144,8 +144,48 @@ def test_startup_has_no_environment_bypass_for_an_older_revision(tmp_path):
     assert_refused(result, db, before=before, folder=db.parent)
 
 
-def test_guard_resolves_file_symlink_before_checking_wal_sidecars(tmp_path, monkeypatch):
-    """The guard must inspect sidecars beside the symlink target, not beside the link and fall back to immutable."""
+def test_guard_refuses_a_symlinked_database_path_before_opening_sqlite(tmp_path, monkeypatch):
+    """A configured database file that is a symlink must be refused without opening or changing any database file."""
+    from app.services import schema_guard
+
+    real = make_db(tmp_path / "real.db", rows=[])
+    writer = sqlite3.connect(real)
+    try:
+        writer.execute("INSERT INTO alembic_version VALUES (?)", (EXPECTED_ALEMBIC_REVISION,))
+        writer.commit()
+        real_wal = Path(str(real) + "-wal")
+        assert real_wal.is_file() and real_wal.stat().st_size > 0
+        assert Path(str(real) + "-shm").exists()
+
+        link = tmp_path / "link.db"
+        try:
+            os.symlink(real, link)
+        except OSError as exc:
+            if os.name == "nt" and getattr(exc, "winerror", None) == 1314:
+                pytest.skip(f"native file symlink creation unavailable on Windows (WinError 1314): {exc}")
+            raise
+
+        before = folder_snapshot(tmp_path)
+        opened = []
+
+        def forbidden_connect(*args, **kwargs):
+            opened.append(args)
+            raise AssertionError("guard opened SQLite before refusing a symlinked database path")
+
+        monkeypatch.setattr(schema_guard.sqlite3, "connect", forbidden_connect)
+        with pytest.raises(RuntimeError) as refused:
+            schema_guard.require_current_revision(f"sqlite:///{link.as_posix()}")
+        message = str(refused.value)
+        assert "symlink" in message.lower(), message
+        assert "DATABASE_URL" in message, message
+        assert opened == []
+        assert folder_snapshot(tmp_path) == before
+    finally:
+        writer.close()
+
+
+def test_guard_reads_the_current_revision_from_wal_on_a_direct_database_path(tmp_path):
+    """A direct database path with the required revision only in WAL must still start normally."""
     from app.services import schema_guard
 
     real = make_db(tmp_path / "real.db", rows=[])
@@ -163,25 +203,9 @@ def test_guard_resolves_file_symlink_before_checking_wal_sidecars(tmp_path, monk
         finally:
             immutable.close()
 
-        link = tmp_path / "link.db"
-        try:
-            os.symlink(real, link)
-        except OSError as exc:
-            if os.name != "nt" or getattr(exc, "winerror", None) != 1314:
-                raise
-            # Windows without symlink privilege: emulate only the path redirect SQLite's symlink target creates.
-            link.write_bytes(b"symlink placeholder")
-            real_resolve = Path.resolve
-
-            def resolve(self, *args, **kwargs):
-                if self == link:
-                    return real_resolve(real, *args, **kwargs)
-                return real_resolve(self, *args, **kwargs)
-
-            monkeypatch.setattr(Path, "resolve", resolve)
-        assert not Path(str(link) + "-wal").exists()
-
-        schema_guard.require_current_revision(f"sqlite:///{link.as_posix()}")
+        schema_guard.require_current_revision(f"sqlite:///{real.as_posix()}")
+        assert real_wal.is_file() and real_wal.stat().st_size > 0
+        assert Path(str(real) + "-shm").exists()
     finally:
         writer.close()
 

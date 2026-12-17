@@ -34,6 +34,10 @@ def _database_file(database_url: str) -> Path:
 def require_current_revision(database_url: str) -> None:
     """Raise a clear RuntimeError unless the configured database is at exactly EXPECTED_ALEMBIC_REVISION."""
     configured_path = _database_file(database_url)
+    if configured_path.is_symlink():
+        raise _refusal(
+            f"database path {configured_path} is a symlink; set DATABASE_URL to the real database file path directly"
+        )
     if not configured_path.is_file():
         raise _refusal(f"database file {configured_path} does not exist")
     try:
