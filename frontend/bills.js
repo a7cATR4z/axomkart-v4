@@ -107,7 +107,11 @@
     const returnsSupported = Boolean(b.gst) || b.lines.every((x) => Number(x.igst || 0) === 0);   // inter-state needs the sale-time snapshot
     const returnsHtml = H.returns.length ? '<div class="bill-return-history"><h3>Credit notes · recorded sales returns</h3>' + H.returns.map((r) => '<p><b>' + esc(r.return_no) + '</b> · ' + esc(fmtDate(r.return_at)) + ' · ' + moneyText(r.refund_amount) + (r.reason ? ' · ' + esc(r.reason) : "") + ' <button type="button" class="purchase-action" data-credit-note="' + Number(r.id) + '">Print credit note</button></p>').join("") + '</div>' : "";
     const lines = b.lines.map((x) => '<tr><td>' + esc(x.product) + '<div class="mini">' + esc(x.hsn || "") + '</div></td><td>' + qtext(x.qty_milli) + ' ' + esc(x.unit || "") + '</td><td>' + moneyText(x.line_total) + '</td><td>' + qtext(x.returned_qty_milli) + '</td><td>' + qtext(x.returnable_qty_milli) + '</td></tr>').join("");
-    const methods = b.payments.map((p) => '<div><span>' + esc(p.mode) + '</span><b>' + moneyText(p.amount) + '</b></div>').join("");
+    const methods = b.payments.map((p) => {
+      const ref = p.mode === "other" ? String(p.ref || "").trim() : "";
+      const refText = p.mode === "other" ? '<small>' + (ref ? 'Reference ' + esc(ref) : 'Reference not recorded.') + '</small>' : '';
+      return '<div><span>' + esc(p.mode) + '</span><b>' + moneyText(p.amount) + '</b>' + refText + '</div>';
+    }).join("");
     H.pendingActions = pendingActionsForBill(b.id);
     const pendingHtml = H.pendingActions.map(([signature, entry], index) => {
       const label = entry.kind === "void" ? "Void" : "Sales return";

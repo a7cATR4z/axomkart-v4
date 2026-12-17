@@ -5,8 +5,18 @@ from app.services.errors import ServiceError
 from app.services.print_identity import default_identity
 
 
+PAYMENT_REF_FALLBACK = "Reference not recorded."
+
+
 def _text(value) -> str:
     return escape("" if value is None else str(value), quote=True)
+
+
+def _payment_reference(payment: dict) -> str:
+    if payment.get("mode") != "other":
+        return ""
+    ref = str(payment.get("ref") or "").strip()
+    return f'<small>Reference {_text(ref)}</small>' if ref else f'<small>{PAYMENT_REF_FALLBACK}</small>'
 
 
 def _money(paise: int | None) -> str:
@@ -193,6 +203,7 @@ def render_posted_bill(bill: dict, print_format: str, identity: dict | None = No
     payment_html = "".join(
         '<div class="payment-row">'
         f'<span>{_text(payment["mode"])}</span><b>{_money(payment["amount"])}</b>'
+        + _payment_reference(payment)
         + (f'<small>Cash received {_money(payment["tendered"])} · Change {_money(payment["change"])}</small>'
            if payment.get("tendered") is not None else "")
         + "</div>"

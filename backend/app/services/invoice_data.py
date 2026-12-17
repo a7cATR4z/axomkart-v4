@@ -27,6 +27,7 @@ SHOP_KEYS = (
     "shop_bank_name", "shop_account_name", "shop_account_number", "shop_ifsc", "shop_bank_branch",
 )
 MODE_LABELS = {"cash": "Cash", "upi": "UPI", "card": "Card", "other": "Other"}
+PAYMENT_REF_FALLBACK = "Reference not recorded."
 WALK_IN = "Walk-in customer"
 
 
@@ -114,10 +115,16 @@ def _split_date_time(bill_at) -> tuple[str, str]:
 
 
 def _payment_lines(bill) -> tuple[str | None, str | None]:
-    paid = [
-        f"{MODE_LABELS.get(p['mode'], str(p['mode']).capitalize())} {plain_money(p['amount'])}"
-        for p in bill["payments"] if p["mode"] != "credit"
-    ]
+    paid = []
+    for p in bill["payments"]:
+        if p["mode"] == "credit":
+            continue
+        label = f"{MODE_LABELS.get(p['mode'], str(p['mode']).capitalize())} {plain_money(p['amount'])}"
+        if p["mode"] == "other":
+            ref = str(p.get("ref") or "").strip()
+            paid.append(f"{label} (Ref {ref})" if ref else f"{label} ({PAYMENT_REF_FALLBACK})")
+        else:
+            paid.append(label)
     credit = int(bill.get("credit_due") or 0)
     return ("Paid: " + ", ".join(paid) if paid else None,
             f"On credit: {plain_money(credit)}" if credit > 0 else None)

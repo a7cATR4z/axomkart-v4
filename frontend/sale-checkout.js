@@ -52,6 +52,10 @@
     return (rows || []).filter((row) => !(typeof row.amount === "number" && row.amount === 0));
   }
 
+  function normalizeReference(value) {
+    return typeof value === "string" ? value.trim() : "";
+  }
+
   function validateTenders(rows, payable, hasCustomer) {
     if (!Array.isArray(rows) || !rows.length || !Number.isInteger(payable) || payable <= 0) return false;
     const allowed = new Set(["cash", "upi", "card", "other", "credit"]);
@@ -60,6 +64,10 @@
       if (!row || !allowed.has(row.mode) || seen.has(row.mode) || !Number.isInteger(row.amount) || row.amount <= 0) return false;
       seen.add(row.mode);
       if (row.tendered != null && (row.mode !== "cash" || !Number.isInteger(row.tendered) || row.tendered < row.amount)) return false;
+      if (row.mode === "other") {
+        const ref = normalizeReference(row.ref);
+        if (!ref || ref.length > 100) return false;
+      }
       if (row.mode === "credit" && !hasCustomer) return false;
     }
     if (tenderTotal(rows) !== payable) return false;
@@ -189,6 +197,7 @@
 
   root.AxomSaleCheckout = {
     createPendingKeyStore, createAttemptStore, tenderTotal, validateTenders, dropZeroTenderRows, saleReviewMatches,
+    normalizeReference,
     placeOfSupplyView, pinNeeded, applyPlaceOfSupplyApproval,
     approversOf, stockApprovalView, describeShortfall, applyStockOverride, stockOverrideMissing, stockApprovalHtml,
   };

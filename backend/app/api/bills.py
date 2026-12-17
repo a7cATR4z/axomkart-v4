@@ -27,7 +27,7 @@ class PaymentIn(BaseModel):
     mode: Literal["cash", "upi", "card", "credit", "other"]
     amount: StrictInt = Field(gt=0)                                 # paise, counted towards the net total
     tendered: StrictInt | None = Field(default=None, ge=0)          # cash handed over (cash only); change = tendered - amount
-    ref: str | None = None
+    ref: str | None = Field(default=None, max_length=billing.PAYMENT_REF_MAX)
 
 
 class SupplyIn(BaseModel):

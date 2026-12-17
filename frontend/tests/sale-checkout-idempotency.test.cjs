@@ -57,8 +57,8 @@ test("checkout helper loads before app.js while the print menu can cache-bust ap
   assert.ok(checkoutTag, "sale-checkout.js script tag exists");
   assert.ok(appTag, "app.js script tag exists");
   assert.ok(html.indexOf(checkoutTag[0]) < html.indexOf(appTag[0]), "checkout helper precedes app.js");
-  assert.equal(checkoutTag[1], "pos-add-sound-20261210");
-  assert.equal(appTag[1], "sales-return-credit-20261216");
+  assert.equal(checkoutTag[1], "other-reference-20261217");
+  assert.equal(appTag[1], "other-reference-20261217");
 });
 
 test("tender total sums the selected cash, non-cash, and credit remainder", () => {
@@ -79,6 +79,21 @@ test("tender validation accepts exact split and credit remainder, rejects invali
   assert.equal(validate([{ mode: "cash", amount: 20 }, { mode: "upi", amount: 0 }], 20, true), false);
   assert.equal(validate([{ mode: "cash", amount: 20, tendered: 19 }], 20, true), false);
   assert.equal(validate([{ mode: "credit", amount: 20 }], 20, false), false);
+});
+
+test("Other tenders require a nonblank reference within the limit", () => {
+  const { window } = checkout();
+  const validate = window.AxomSaleCheckout.validateTenders;
+  assert.equal(window.AxomSaleCheckout.normalizeReference("  UTR-123  "), "UTR-123");
+  assert.equal(window.AxomSaleCheckout.normalizeReference(null), "");
+  assert.equal(window.AxomSaleCheckout.normalizeReference(123), "");
+  assert.equal(validate([{ mode: "other", amount: 20, ref: "  UTR-123  " }], 20, true), true);
+  assert.equal(validate([{ mode: "other", amount: 20 }], 20, true), false);
+  assert.equal(validate([{ mode: "other", amount: 20, ref: "   " }], 20, true), false);
+  assert.equal(validate([{ mode: "other", amount: 20, ref: 123 }], 20, true), false);
+  assert.equal(validate([{ mode: "other", amount: 20, ref: "x".repeat(100) }], 20, true), true);
+  assert.equal(validate([{ mode: "other", amount: 20, ref: "x".repeat(101) }], 20, true), false);
+  assert.equal(validate([{ mode: "cash", amount: 20 }], 20, true), true);
 });
 
 test("zero tender rows are dropped without changing the remaining tender order", () => {

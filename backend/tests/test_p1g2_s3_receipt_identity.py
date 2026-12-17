@@ -471,7 +471,7 @@ def test_bank_details_are_added_without_schema_or_dependency_changes():
         return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
 
     assert sha(services / "invoice_a5_render.py") == "72fcb818c00afaf481a90b6e18c66c3143b59a39f7659c714c00e7c536dfa5a7"
-    assert sha(services / "invoice_data.py") == "3235c140c5ae984bd50983e6396689566519465eaf28e66c2eebb3db78444233"
+    assert sha(services / "invoice_data.py") == "3ff81e8313947cc84c378ef2781a650cc6f5976acf3b15cdb71be38487d1c680"
     assert sha(services / "return_note_render.py") == "d219f7501403aaa0facbe6c6b850c52d8578c07d149ad64b6be7df150452b274"
     assert sha(BACKEND / "app" / "api" / "company_profile.py") == "a0e233d887ff5c98ef134459b69ff9eef8a7e40a407169dc2c145ec2836880fe"
     assert hashlib.sha256((ROOT / "schema.sql").read_bytes()).hexdigest() in (ROOT / "FROZEN_SCHEMA_SHA256.txt").read_text().lower()

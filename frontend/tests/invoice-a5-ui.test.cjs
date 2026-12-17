@@ -10,7 +10,7 @@ const read = (name) => fs.readFileSync(path.join(frontend, name), "utf8");
 const html = read("index.html");
 const app = read("app.js");
 const bills = read("bills.js");
-const NEW_TOKEN = "pos-add-sound-20261210";        // sale-checkout.js (changed by P1G1: stock override helpers)
+const NEW_TOKEN = "other-reference-20261217";        // sale-checkout.js (changed for Other payment reference validation)
 const PRINT_TOKEN = "appearance-presets-20261213"; // app.css
 
 function panel() {
@@ -86,8 +86,8 @@ test("changed print scripts carry the orientation token; checkout keeps its exis
   const billsTag = html.match(/<script src="\/bills\.js\?v=([^"]+)"/);
   assert.ok(checkout && appTag && billsTag);
   assert.equal(checkout[1], NEW_TOKEN);
-  assert.equal(appTag[1], "sales-return-credit-20261216");
-  assert.equal(billsTag[1], "credit-balance-display-20261216");
+  assert.equal(appTag[1], "other-reference-20261217");
+  assert.equal(billsTag[1], "other-reference-20261217");
   assert.notEqual(billsTag[1], "credit-note-print-20261120");
 });
 

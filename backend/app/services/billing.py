@@ -16,6 +16,7 @@ from app.services.place_of_supply import place_of_supply_check, shop_state_code
 from app.services.sales_math import bill_round_off, sale_line_amounts
 
 PAY_ACCOUNT = {"cash": "1000", "upi": "1010", "card": "1010", "other": "1010"}
+PAYMENT_REF_MAX = 100
 HEADER_COLUMNS = ("id, invoice_no, bill_at, customer_id, cashier_id, tax_mode, taxable, cgst, sgst, igst, "
                   "round_off, net_total, credit_due, status")
 LINE_COLUMNS = ("id, bill_id, line_no, item_id, product, hsn, batch_id, qty_milli, unit_price, discount, taxable, "
@@ -465,15 +466,26 @@ def _check_payments(body: dict, priced: dict) -> list[dict]:
     modes = [p["mode"] for p in payments]
     if len(set(modes)) != len(modes):
         raise ServiceError(422, "Use one payment row per mode")
+    checked = []
     for p in payments:
         if p.get("tendered") is not None and (p["mode"] != "cash" or p["tendered"] < p["amount"]):
             raise ServiceError(422, "Tendered applies to cash only and cannot be less than the cash amount")
-    paid = sum(p["amount"] for p in payments)
+        raw_ref = p.get("ref")
+        if raw_ref is not None and not isinstance(raw_ref, str):
+            raise ServiceError(422, "A payment reference must be text")
+        ref = raw_ref.strip() if isinstance(raw_ref, str) else None
+        ref = ref or None
+        if p["mode"] == "other" and not ref:
+            raise ServiceError(422, "An Other payment needs a reference, such as a transfer, cheque or wallet transaction ID")
+        if ref is not None and len(ref) > PAYMENT_REF_MAX:
+            raise ServiceError(422, f"A payment reference can be at most {PAYMENT_REF_MAX} characters")
+        checked.append({**p, "ref": ref})
+    paid = sum(p["amount"] for p in checked)
     if paid != priced["net_total"]:
         raise ServiceError(400, f"Payments add up to {paid} paise but the bill net total is {priced['net_total']} paise")
     if "credit" in modes and body.get("customer_id") is None:
         raise ServiceError(400, "A credit payment needs a customer")
-    return payments
+    return checked
 
 
 def _next_invoice_no(db) -> str:

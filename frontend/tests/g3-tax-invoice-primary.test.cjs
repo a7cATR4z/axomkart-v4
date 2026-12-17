@@ -75,8 +75,8 @@ test("POS and bill history use the same tax-invoice-first order", () => {
 
 test("invoice CSS keeps its orientation token and changed scripts have fresh tokens", () => {
   const tag = (name) => html.match(new RegExp('(?:src|href)="/' + name.replace(".", "\\.") + '\\?v=([^"]+)"'))[1];
-  assert.equal(tag("bills.js"), "credit-balance-display-20261216");
+  assert.equal(tag("bills.js"), "other-reference-20261217");
   assert.equal(tag("app.css"), "customer-receipt-allocation-20261216");
-  assert.equal(tag("app.js"), "sales-return-credit-20261216");
-  assert.equal(tag("sale-checkout.js"), "pos-add-sound-20261210");
+  assert.equal(tag("app.js"), "other-reference-20261217");
+  assert.equal(tag("sale-checkout.js"), "other-reference-20261217");
 });

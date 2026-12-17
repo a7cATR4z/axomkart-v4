@@ -9,6 +9,7 @@ const test = require("node:test");
 const PINNED_TOKENS = {
   "gst-late-note-20261214": "29d02422a63260e102909fffc3a77b450e8b32df22a51c07139ac246323c6343",
   "credit-balance-display-20261216": "bea0c8e081884bf5f69028d0dc409db3972ccec544e7f91bbbed27e32a5725bc",
+  "other-reference-20261217": "bcc27ee4ad7467cfd3e15e2526e10dc42692f5eaf87e181531697fea2624d6ed",
 };
 const RETIRED_TOKENS = ["bill-history-search-server-names-20261213", "credit-note-print-20261120", "sales-return-recovery-20261205", "sales-return-refusal-20261205", "sales-return-retry-refusal-20261205", "bill-history-search-20261213"];
 
