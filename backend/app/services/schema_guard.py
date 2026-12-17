@@ -3,7 +3,6 @@
 The API refuses to start unless the database has exactly one alembic_version row equal to the current head.
 Nothing here writes, creates or upgrades the database file: upgrading is always an explicit Alembic command.
 """
-import contextlib
 import sqlite3
 from pathlib import Path
 
@@ -38,9 +37,9 @@ def require_current_revision(database_url: str) -> None:
     if not db_path.is_file():
         raise _refusal(f"database file {db_path} does not exist")
     sidecars = [Path(str(db_path) + suffix) for suffix in ("-wal", "-shm", "-journal")]
-    existed = any(path.exists() for path in sidecars)
+    query = "?mode=ro" if any(path.exists() for path in sidecars) else "?mode=ro&immutable=1"
     try:
-        con = sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True)
+        con = sqlite3.connect(Path(db_path).resolve().as_uri() + query, uri=True)
     except sqlite3.Error as exc:
         raise _refusal(f"database file {db_path} could not be opened ({type(exc).__name__}: {exc})") from exc
     try:
@@ -50,12 +49,6 @@ def require_current_revision(database_url: str) -> None:
             raise _refusal(f"database {db_path} has no readable alembic_version ({type(exc).__name__}: {exc})") from exc
     finally:
         con.close()
-        if not existed:                                               # SQLite read-only probes can leave empty sidecars
-            wal, shm = Path(str(db_path) + "-wal"), Path(str(db_path) + "-shm")
-            with contextlib.suppress(OSError):
-                if not wal.exists() or wal.stat().st_size == 0:
-                    wal.unlink(missing_ok=True)
-                    shm.unlink(missing_ok=True)
     if len(rows) != 1:
         raise _refusal(f"alembic_version has {len(rows)} rows; exactly one is required")
     found = rows[0][0]
