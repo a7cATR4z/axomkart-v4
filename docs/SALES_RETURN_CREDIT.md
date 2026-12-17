@@ -80,8 +80,7 @@ built from `schema.sql` already includes the revision; no migration step is need
 
 - Applications are derived live from the views, so a later partial return or void on the target bill
   releases exactly the credit that bill no longer needs.
-- Cash/UPI/card returns on a bill partly settled by return credit do not release that credit (they must
-  not become reusable credit). Such a return should be recorded as `credit_adjust` when the credit needs
-  to go back to the customer.
+- Cash/UPI/card returns (preview or posting) on a bill settled by return credit are refused. Record the
+  return as `credit_adjust` so the credit goes back to the customer.
 - Voiding a bill that also has receipt allocations follows the pre-existing void behaviour for the
   receipt-paid part.

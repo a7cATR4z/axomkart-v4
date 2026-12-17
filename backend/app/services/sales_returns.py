@@ -71,9 +71,17 @@ def _verify_approver(db, user_id: int, approved_by: int | None, approver_pin: st
     return auth.verify_approver_in_transaction(db, approver_id=approved_by, pin=approver_pin)
 
 
-def _check_refund_mode(bill: dict, refund_mode: str) -> None:
-    if refund_mode == "credit_adjust" and bill["customer_id"] is None:
-        raise ServiceError(400, "credit_adjust needs a bill with a customer")
+def _check_refund_mode(db, bill: dict, refund_mode: str) -> None:
+    if refund_mode == "credit_adjust":
+        if bill["customer_id"] is None:
+            raise ServiceError(400, "credit_adjust needs a bill with a customer")
+        return
+    applied = db.one(
+        "SELECT COALESCE(SUM(effective), 0) AS amount FROM sales_return_credit_application "
+        "WHERE bill_id = :b AND effective > 0", {"b": bill["id"]})
+    if applied["amount"] > 0:
+        raise ServiceError(409, "Cash, UPI and card refunds are not allowed because this bill was settled with return credit; "
+                                "use a credit adjustment (Adjust customer credit) so the credit goes back to the customer")
 
 
 def _points_to_reverse(db, bill: dict, refund_amount: int) -> int:
@@ -152,6 +160,7 @@ def _compute(db, bill: dict, lines: list[dict]) -> dict:
 def preview(db, body: dict) -> dict:
     """The refund the cashier will hand over. Nothing is saved."""
     bill = _get_bill(db, body["bill_id"])
+    _check_refund_mode(db, bill, body["refund_mode"])
     result = _compute(db, bill, body["lines"])
     keep = ("bill_line_id", "item_id", "qty_milli", "taxable", "cgst", "sgst", "refund", "cogs")
     if result["igst"]:
@@ -221,7 +230,7 @@ def create_return(db, body: dict, idempotency_key: str | None) -> tuple[dict, bo
         _check_staff(db, body.get("approved_by"))
         refusal = _verify_approver(db, body["cashier_id"], body.get("approved_by"), body.get("approver_pin"))
         if refusal is None:
-            _check_refund_mode(bill, body["refund_mode"])
+            _check_refund_mode(db, bill, body["refund_mode"])
             computed = _compute(db, bill, body["lines"])
             return_no = (gst_supply.next_number(db, "credit_note", now_ist()[:10]) if gst_supply.active(db)
                          else next_document_no(db, "sales_return", "SR-"))
@@ -256,14 +265,7 @@ def void_bill(db, bill_id: int, body: dict, idempotency_key: str | None) -> tupl
             reason = (body.get("reason") or "").strip()
             if not reason:
                 raise ServiceError(422, "A void needs a reason")
-            _check_refund_mode(bill, body["refund_mode"])
-            if body["refund_mode"] != "credit_adjust":
-                applied = db.one(
-                    "SELECT COALESCE(SUM(effective),0) AS amount FROM sales_return_credit_application "
-                    "WHERE bill_id = :b AND effective > 0", {"b": bill_id})
-                if applied["amount"] > 0:
-                    raise ServiceError(409, "This bill was settled with return credit; void it as a credit adjustment "
-                                            "so the credit goes back to the customer")
+            _check_refund_mode(db, bill, body["refund_mode"])
             if db.one("SELECT id FROM bill_voids WHERE bill_id = :b", {"b": bill_id}) is not None:
                 raise ServiceError(409, "Bill is already voided")
             left = db.all(

@@ -61,6 +61,13 @@ def q(db_path, sql, params=()):
         con.close()
 
 
+def snapshot(db_path):
+    """Rows that a refused return must not touch."""
+    tables = ("sales_returns", "sales_return_lines", "stock_movements", "journal_entries", "journal_lines",
+              "sales_return_allocations", "document_sequences", "idempotency_keys", "audit_log")
+    return {table: q(db_path, f"SELECT * FROM {table} ORDER BY 1") for table in tables}
+
+
 def buy(client, qty_milli):
     body = {"supplier_id": 1, "bill_no": "T1", "bill_date": "2026-11-01", "supply_type": "intra",
             "payment_mode": "cash", "lines": [{"item_id": 3, "qty_milli": qty_milli, "unit_cost": 18900}]}
@@ -419,6 +426,77 @@ def test_cash_and_upi_refunds_never_become_reusable_credit(env):
     assert outstanding(db, target["id"])["outstanding"] == UNIT
     assert_reconciled(client, db)
     assert_books_ok(client, db)
+
+
+@pytest.mark.parametrize("mode", ["cash", "upi", "card"])
+def test_cash_upi_card_refunds_are_refused_when_return_credit_settled_the_bill(env, mode):
+    client, db = env
+    _body, source_bill = bill(client, 3)
+    receipt(client, 3 * UNIT, [{"bill_id": source_bill["id"], "amount": 3 * UNIT}])
+    source = ret(client, source_bill, 2)                 # Rs 439.99 store credit
+    _body, target = bill(client, 3)                      # credit pays Rs 439.99, Rs 220.01 still due
+    assert outstanding(db, target["id"]) == {"allocated": 0, "credit_adjusted": source["refund_amount"],
+                                             "outstanding": 3 * UNIT - source["refund_amount"]}
+
+    line = target["lines"][0]
+    body = {"bill_id": target["id"], "refund_mode": mode, "approved_by": 4,
+            "lines": [{"bill_line_id": line["id"], "qty_milli": 1000}]}
+    for path in ("/api/returns/preview", "/api/returns"):
+        before = snapshot(db)
+        headers = {"Idempotency-Key": f"refused-{mode}-{uuid4()}"} if path == "/api/returns" else {}
+        refusal = client.post(path, json=body, headers=headers)
+        assert refusal.status_code == 409, refusal.text
+        detail = refusal.json()["detail"].lower()
+        assert "return credit" in detail and "credit adjustment" in detail
+        assert snapshot(db) == before
+
+
+def test_credit_adjust_restores_credit_and_books_balance_after_refund_refused(env):
+    client, db = env
+    _body, source_bill = bill(client, 3)
+    receipt(client, 3 * UNIT, [{"bill_id": source_bill["id"], "amount": 3 * UNIT}])
+    source = ret(client, source_bill, 2)                 # Rs 439.99 store credit
+    _body, target = bill(client, 3)                      # credit pays Rs 439.99, Rs 220.01 still due
+    receipt(client, 22001, [{"bill_id": target["id"], "amount": 22001}])
+    assert_step(client, db, balance=0, outstanding=0, on_account=0, credit=0, applied=source["refund_amount"])
+
+    refusal = client.post("/api/returns", json={
+        "bill_id": target["id"], "refund_mode": "cash", "approved_by": 4,
+        "lines": [{"bill_line_id": target["lines"][0]["id"], "qty_milli": 1000}],
+    }, headers={"Idempotency-Key": f"refused-before-credit-adjust-{uuid4()}"})
+    assert refusal.status_code == 409, refusal.text
+
+    returned = ret(client, target, 1, mode="credit_adjust")
+    assert returned["refund_amount"] == 22001
+    assert credit_row(db, returned["id"]) == {"refund": 22001, "consumed": 22001, "applied": 0, "available": 0}
+    assert credit_row(db, source["id"]) == {"refund": 43999, "consumed": 0, "applied": 21998, "available": 22001}
+    assert outstanding(db, target["id"]) == {"allocated": 22001, "credit_adjusted": 43999, "outstanding": 0}
+    assert_step(client, db, balance=-22001, outstanding=0, on_account=0, credit=22001, applied=21998)
+
+
+def test_cash_refund_and_credit_adjust_still_work_when_credit_did_not_settle_the_bill(env):
+    client, db = env
+    _body, source_bill = bill(client, 3)
+    receipt(client, 3 * UNIT, [{"bill_id": source_bill["id"], "amount": 3 * UNIT}])
+    source = ret(client, source_bill, 1)                 # Rs 220.01 available return credit
+    receipt(client, UNIT)                                # on-account money pays the next bill first
+    _body, cash_target = bill(client, 1)
+    assert outstanding(db, cash_target["id"]) == {"allocated": UNIT, "credit_adjusted": 0, "outstanding": 0}
+
+    cash_returned = ret(client, cash_target, 1, mode="cash")
+    assert cash_returned["refund_mode"] == "cash" and cash_returned["refund_amount"] == UNIT
+    assert credit_row(db, source["id"])["available"] == source["refund_amount"]
+    assert_step(client, db, balance=-source["refund_amount"], outstanding=0, on_account=0,
+                credit=source["refund_amount"], applied=0)
+
+    receipt(client, UNIT)
+    _body, adjust_target = bill(client, 1)
+    assert outstanding(db, adjust_target["id"]) == {"allocated": UNIT, "credit_adjusted": 0, "outstanding": 0}
+    adjusted = ret(client, adjust_target, 1, mode="credit_adjust")
+    assert adjusted["refund_mode"] == "credit_adjust"
+    assert credit_row(db, adjusted["id"]) == {"refund": UNIT, "consumed": 0, "applied": 0, "available": UNIT}
+    assert_step(client, db, balance=-(source["refund_amount"] + UNIT), outstanding=0, on_account=0,
+                credit=source["refund_amount"] + UNIT, applied=0)
 
 
 def test_a_receipt_allocation_cannot_settle_a_bill_twice(env):
