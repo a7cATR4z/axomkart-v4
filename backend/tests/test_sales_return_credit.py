@@ -666,3 +666,32 @@ def test_several_returns_fund_several_bills_and_release_exactly_on_return_and_vo
     assert credit_row(db, returned_d["id"])["available"] == 0
     assert outstanding(db, bill_g["id"]) == {"allocated": 0, "credit_adjusted": 1, "outstanding": 21999}
     assert_step(client, db, balance=21999, outstanding=21999, on_account=0, credit=0, applied=66001)
+
+
+def test_two_source_returns_funding_a_bill_then_partial_return_match_exactly(env):
+    client, db = env
+
+    _b, first_bill = bill(client, 3)
+    receipt(client, 3 * UNIT, [{"bill_id": first_bill["id"], "amount": 3 * UNIT}])
+    _b, second_bill = bill(client, 3)
+    receipt(client, 3 * UNIT, [{"bill_id": second_bill["id"], "amount": 3 * UNIT}])
+
+    first = ret(client, first_bill, 1)
+    second = ret(client, second_bill, 1)
+    assert (first["refund_amount"], second["refund_amount"]) == (22001, 22001)
+    assert credit_row(db, first["id"]) == {"refund": 22001, "consumed": 0, "applied": 0, "available": 22001}
+    assert credit_row(db, second["id"]) == {"refund": 22001, "consumed": 0, "applied": 0, "available": 22001}
+
+    _b, new_bill = bill(client, 3)
+    assert q(db, "SELECT return_id, amount FROM sales_return_allocations WHERE bill_id=? ORDER BY id",
+             (new_bill["id"],)) == [(first["id"], 22001), (second["id"], 22001)]
+    assert outstanding(db, new_bill["id"]) == {"allocated": 0, "credit_adjusted": 44002, "outstanding": 21998}
+
+    returned = ret(client, new_bill, 1, mode="credit_adjust")
+    assert returned["refund_amount"] == 22001
+    assert q(db, "SELECT COALESCE(SUM(a.effective), 0) FROM sales_return_credit_application a "
+                 "WHERE a.bill_id=? AND a.return_id IN (?, ?)",
+             (new_bill["id"], first["id"], second["id"]))[0][0] == 43999
+    assert outstanding(db, new_bill["id"]) == {"allocated": 0, "credit_adjusted": 3 * UNIT, "outstanding": 0}
+    assert_reconciled(client, db)
+    assert_books_ok(client, db)
