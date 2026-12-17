@@ -49,6 +49,7 @@ Build these as five related groups. If V4 is not ready by opening, keep using th
 
 4. **Accounting reports and party ledgers — PARTIAL FOUNDATIONS**
    - Printable customer and supplier statements: opening balance, dated source vouchers and references, debit/credit, running balance and closing balance; read-only PDF/print output.
+   - Customer overpayment refunds and supplier advance refunds: provide owner-authorized, auditable cash/bank payout workflows for unallocated party credits, with vouchers, balanced journal entries and party-ledger updates. Validate available credit/advance and prevent duplicate or excess refunds.
    - Add customer and supplier aging, follow-up history, and optional WhatsApp reminder links (manual launch only; no automatic sending).
    - Complete the owner-facing accounting reports: cash book, general ledger, account summary, trial balance, P&L, balance sheet, and financial-year close/history. Provide period filters and reconciliation checks.
    - The journal and trial-balance backend foundations exist; build/review the required screens and report coverage. Add controlled journal vouchers for adjustments with balanced-entry validation, permissions, period locks, audit history and reversal/correction behavior.

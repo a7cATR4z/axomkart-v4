@@ -1,0 +1,91 @@
+........................................................................ [  3%]
+.................................ssssssssssss..s.ssssssssssssss.ssss.... [  7%]
+........................................................................ [ 11%]
+........................................................................ [ 15%]
+........................................................................ [ 19%]
+........................................................................ [ 23%]
+........................................................................ [ 27%]
+......................s................................................. [ 31%]
+........................................................................ [ 35%]
+........................................................................ [ 39%]
+..................F..................................................... [ 43%]
+........................................................................ [ 47%]
+........................................................................ [ 51%]
+........................................................................ [ 55%]
+........................................................................ [ 58%]
+........................................................................ [ 62%]
+........................................................................ [ 66%]
+........................................................................ [ 70%]
+........................................................................ [ 74%]
+........................................................................ [ 78%]
+........................................................................ [ 82%]
+......................s................................................. [ 86%]
+........................................................................ [ 90%]
+............................................................ssss...sss.. [ 94%]
+..............................ss.F...................................... [ 98%]
+...............................                                          [100%]
+================================== FAILURES ===================================
+_____ test_company_profile_reads_seeded_identity_and_owner_can_update_it ______
+
+profile_env = (<authkit.AuthClient object at 0x000002583B991950>, WindowsPath('C:/Users/SKYNET/AppData/Local/Packages/OpenAI.Codex_2...9bfa5-c59b-4512-b06f-06f28e9bb724}/Temp/pytest-of-SKYNET/pytest-0/test_company_profile_reads_see0/company-profile.db'))
+
+    def test_company_profile_reads_seeded_identity_and_owner_can_update_it(profile_env):
+        client, db_path = profile_env
+        before = client.get("/api/company-profile")
+        assert before.status_code == 200
+        assert before.json()["shop_name"] == "AxomKart"
+        assert before.json()["shop_gst_state_code"] == "18"
+        con = sqlite3.connect(db_path)
+        try:
+            auth_rows_before = dict(con.execute("SELECT key, value FROM settings WHERE key LIKE 'auth:%'").fetchall())
+        finally:
+            con.close()
+    
+        body = {
+            "shop_name": "AxomKart Retail", "shop_address": "Main Road, Tezpur",
+            "shop_gstin": "18ABCDE1234F1Z5", "shop_gst_state_code": "18",
+            "shop_phone": "9876500005", "shop_email": "owner@example.com",
+            "shop_tagline": "Everyday essentials", "shop_fssai": "",
+        }
+        saved = client.put("/api/company-profile", json=body)
+        assert saved.status_code == 200, saved.text
+        assert {key: saved.json()[key] for key in body} == body
+        assert saved.json()["updated_by"] == "Owner"
+>       assert client.get("/api/company-profile").json() == body
+E       AssertionError: assert {'shop_accoun...nch': '', ...} == {'shop_addres...e': '18', ...}
+E         
+E         Omitting 8 identical items, use -vv to show
+E         Left contains 5 more items:
+E         {'shop_account_name': '',
+E          'shop_account_number': '',
+E          'shop_bank_branch': '',
+E          'shop_bank_name': '',
+E          'shop_ifsc': ''}
+E         Use -v to get more diff
+
+tests\test_company_profile.py:66: AssertionError
+______ test_bank_details_are_added_without_schema_or_dependency_changes _______
+
+    def test_bank_details_are_added_without_schema_or_dependency_changes():
+        services = BACKEND / "app" / "services"
+    
+        def sha(path):
+            return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
+    
+>       assert sha(services / "invoice_a5_render.py") == "ba23c07dab35334c2aedd995db893b3beb81b9467d911ac04c965248953161a3"
+E       AssertionError: assert '9fcf6cebf581...3b85f56598268' == 'ba23c07dab35...65248953161a3'
+E         
+E         - ba23c07dab35334c2aedd995db893b3beb81b9467d911ac04c965248953161a3
+E         + 9fcf6cebf581d734d4c898a78ea59f450be2b129fca30ba80473b85f56598268
+
+tests\test_p1g2_s3_receipt_identity.py:472: AssertionError
+============================== warnings summary ===============================
+..\..\..\_purchase_returns_audit\.venv\Lib\site-packages\starlette\testclient.py:37
+  C:\Users\SKYNET\Documents\ChatGPT\AxomKartV4 Application\_purchase_returns_audit\.venv\Lib\site-packages\starlette\testclient.py:37: DeprecationWarning: The anyio.abc.BlockingPortal alias is deprecated, use anyio.from_thread.BlockingPortal instead.
+    _PortalFactoryType = typing.Callable[[], typing.ContextManager[anyio.abc.BlockingPortal]]
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+FAILED tests/test_company_profile.py::test_company_profile_reads_seeded_identity_and_owner_can_update_it
+FAILED tests/test_p1g2_s3_receipt_identity.py::test_bank_details_are_added_without_schema_or_dependency_changes
+2 failed, 1787 passed, 42 skipped, 1 warning in 878.52s (0:14:38)

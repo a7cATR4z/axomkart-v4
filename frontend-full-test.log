@@ -1,0 +1,646 @@
+✔ selector offers exactly the three named presets, in order, with an accessible name (11.3979ms)
+✔ first run: light mode and the default preset; the old accent attribute is no longer set (2.4168ms)
+✔ a saved preset is applied and shown as selected (6.971ms)
+✔ saved light/dark preference is preserved under its existing key, independent of the preset (16.3534ms)
+✔ legacy accent setting migrates: blue, orange and green map to the nearest preset; purple and anything else use the default (20.3836ms)
+✔ a valid new preset wins over a legacy accent; an invalid new preset falls back to the legacy one, then the default (6.6389ms)
+✔ hostile or odd stored values never select a preset or crash (prototype names, markup, case, whitespace, long strings) (62.4807ms)
+✔ blocked or missing browser storage: defaults apply, choosing still works for the session, nothing throws (11.5922ms)
+✔ choosing a preset saves only axomkart.preset; the legacy accent key is left untouched so an older build still works (1.6233ms)
+✔ an unknown option value from the control is ignored rather than applied (3.0972ms)
+✔ the light/dark toggle keeps its key, flips the mode and keeps the preset (1.5179ms)
+✔ controls are installed once (2.5058ms)
+✔ every role variable resolves to a plain #rrggbb or a fixed token in all six preset/mode combinations (11.365ms)
+✔ the page still renders with the default palette when no data attributes are set (6.376ms)
+✔ dark and light differ for each preset (the mode switch is not a no-op) (8.3536ms)
+✔ presets differ from each other in both modes (accent and sidebar) (11.9165ms)
+✔ text, accent, sidebar and focus colours meet WCAG AA contrast in every preset and mode (10.6827ms)
+✔ each preset declares every preset-level role itself in its own light and dark block, so nothing is silently inherited from the other mode (5.6292ms)
+✔ status colours are identical in all three presets, differ by mode only, and are defined outside the preset blocks (53.993ms)
+✔ status colours keep their meaning: green success, amber warning, red error, readable on their own backgrounds (7.322ms)
+✔ POS prices use one fixed token, independent of palette, with strong contrast on every card background (8.6441ms)
+✔ palette colours live only in token blocks: no hex, rgb() or named colours elsewhere in app.css (9.7527ms)
+✔ legacy accent plumbing is gone: no data-accent selectors, no --green/--navy/--muted variables (0.4969ms)
+✔ dark mode is driven by tokens, not per-component colour overrides (1.0197ms)
+✔ both appearance assets carry fresh cache tokens so browsers do not mix old CSS with new script (3.4893ms)
+✔ typing does not look up; Enter trims text, preserves leading zeros, and uses the add-item path once (12.2229ms)
+✔ empty and whitespace-only Enter input does nothing (6.2452ms)
+✔ 404 is silent, adds nothing, and leaves the typed search text available (2.7684ms)
+✔ inactive lookup result shows a visible message, adds nothing, and keeps the input (6.5801ms)
+✔ server or network error shows a message and allows retry (6.6224ms)
+✔ duplicate handling of one in-flight Enter adds no more than once (7.7309ms)
+✔ different barcode values are both looked up while the first is pending and added in scan order (6.2339ms)
+✔ separate Enter scans are handled independently (7.0032ms)
+✔ typing asks the server once, after a pause, with the final text (42.0548ms)
+✔ an empty or blank box asks for the plain list, exactly as before (24.3616ms)
+✔ the search text is sent as typed, trimmed, with % _ & # and quotes intact (79.9746ms)
+✔ a slow answer for an older search never replaces the answer for the newer one (64.0899ms)
+✔ a late error from an older search does not overwrite newer results (62.8648ms)
+✔ a failed search shows its error when it is the latest one (19.8051ms)
+✔ walk-in bills the server returns are listed under the label the table shows for them (11.3303ms)
+✔ the server's answer is authoritative: every row it returns is shown, whatever the loaded customer list holds (15.2837ms)
+✔ regression: an older bill found by a customer who is not in the loaded customer list is shown, with that customer's name (16.2143ms)
+✔ a server that does not send customer_name still lists the row, with the generic label (15.245ms)
+✔ a loaded customer's current name wins over the name stored in the row (6.6281ms)
+✔ with no search the plain list is shown in full (8.0463ms)
+✔ an empty server answer shows the no-match message (15.7859ms)
+✔ the state record keeps the return/void recovery list alongside the new search fields (2.0624ms)
+✔ loadBills() with no argument reuses the text in the box, so refreshing after a return or void keeps the search (0.2844ms)
+✔ bills.js cache token in index.html matches the current bills.js content (17.0306ms)
+✔ nav is shown to owner and manager but hidden from a cashier (31.4258ms)
+✔ owner drawing is offered to the owner only (13.8011ms)
+✔ posts the paise amount and kind, with an Idempotency-Key, after confirmation (204.5877ms)
+✔ an empty memo is omitted from the request (8.0767ms)
+✔ cancelling the confirmation posts nothing (5.4153ms)
+✔ invalid or out-of-range amounts are refused before any request (28.6251ms)
+✔ an unchanged retry after a failed submit reuses the key; a new success refreshes it (9.8819ms)
+✔ a second submit while one is in flight is ignored (double click) (9.248ms)
+✔ history rows are escaped and show document number, kind and amount (8.7668ms)
+✔ a rejected fetch reloads history, warns to check Recent movements, and keeps the key (8.4375ms)
+✔ an HTTP 400 shows the server message and does not warn or reload history (7.1811ms)
+✔ the screen is wired into the page with a changed cache token (5.8813ms)
+✔ the address hint shows when the customer being edited has a GSTIN and stays hidden when it has none (11.8472ms)
+✔ the address hint follows the GSTIN field as it is typed and cleared (3.5726ms)
+✔ resetting the customer form hides the address hint again (2.5648ms)
+✔ the address field never gets a blocking required or a custom validity message (7.8352ms)
+✔ a phone-only save of a GSTIN customer with a blank address is sent to the server, not blocked in the browser (5.5386ms)
+✔ a new GSTIN customer without an address is still sent and the server's 422 message is shown unchanged (3.5477ms)
+✔ the customers list shows an Address missing badge for a GSTIN customer whose address is blank (null, empty or whitespace) (6.1839ms)
+✔ no Address missing badge for other customers, and none on the suppliers list (2.4946ms)
+✔ a billed GSTIN customer with a blank address gets a notice that does not say the address is locked (4.1766ms)
+✔ the notices for a fully locked customer and for a no-GSTIN customer keep their current wording (4.8374ms)
+✔ the Address missing badge is its own element after the name block, marked row-flag (7.0666ms)
+✔ app.css gives row-flag inline-block and a top margin so it cannot overlap the name (1.063ms)
+✔ app.css and masters.js have new cache tokens in index.html (0.7523ms)
+✔ customer with bills and a GSTIN gets GSTIN, name and address read-only; phone and notes stay editable (14.5473ms)
+✔ customer with bills and no GSTIN only has GSTIN read-only (4.9059ms)
+✔ customer without bills stays fully editable (5.2699ms)
+✔ locked inputs use readOnly, not disabled, so the form still submits unchanged values (4.0441ms)
+✔ a late lock response for a previous customer is ignored (6.1802ms)
+✔ opening an unlocked customer clears an earlier lock notice (4.0704ms)
+✔ a late lock response is ignored after switching away from the customers tab (5.0645ms)
+✔ expense screen reuses a key for an unchanged retry and refreshes it after success (116.0304ms)
+✔ expense screen cache version changes with the screen implementation (4.6242ms)
+✖ POS: landscape first is Original, then portrait is Duplicate (bill-wide) (9.745ms)
+✖ POS: portrait first is Original, then landscape is Duplicate (bill-wide) (1.6769ms)
+✔ POS: receipts never carry a copy flag and never use up the Original (2.948ms)
+✔ POS: a new sale starts with a fresh Original; popup opens safely and the menu closes (3.6551ms)
+✔ bill history: the real handler builds portrait and landscape Original/Duplicate URLs (2.5085ms)
+✖ POS: landscape and portrait tax invoice actions come before receipts after a sale (9.2531ms)
+✔ POS: the tax invoice button is visibly the primary action and the receipts are not (1.6574ms)
+✔ bill history puts orientation and copy choices under the A5 tax invoice menu (1.964ms)
+✔ bill history detail: URLs and copy attributes are unchanged by the reorder (0.8939ms)
+✖ POS and bill history use the same tax-invoice-first order (2.2692ms)
+✖ invoice CSS keeps its orientation token and changed scripts have fresh tokens (1.1553ms)
+✔ before the cutover there is no panel and nothing is added to a sale (5.1281ms)
+✔ pickup sends no customer address on its own (7.0778ms)
+✔ delivery is prefilled from the saved delivery address and a GSTIN buyer's billing fields are never sent (3.0401ms)
+✔ the screen never sends a tax type, and loads before app.js (4.5743ms)
+✔ billing details are only a hint: they are not copied into the delivery fields (1.9041ms)
+✔ the void form states the round-off and a late credit note before confirming (4.9848ms)
+✔ nav is shown to owner and manager, hidden from a cashier (50.7026ms)
+✔ opening the view loads set-offs and payments with limit 50, but not workings (80.1371ms)
+✔ workings: loads the chosen period, shows readiness, escapes text, and always carries the not-ready banner (21.5507ms)
+✔ workings: a server refusal is shown as returned and nothing is posted (8.8303ms)
+✔ set-off: posts six paise figures and the period end after a confirmation that lists them (9.9532ms)
+✔ set-off: bad date or any bad figure is refused before a confirmation or request (30.2152ms)
+✔ set-off: cancelling the confirmation posts nothing (17.4916ms)
+✔ set-off: zero figures are allowed (14.0986ms)
+✔ a server refusal (409) is shown as returned, the key is not reused for a changed body (19.4843ms)
+✔ lost response: history reloads, Set-offs warning shown, unchanged retry reuses the key (13.0244ms)
+✔ after a success the same form gets a new key (a new posting, not a replay) (8.6821ms)
+✔ an idempotent replay (200) is treated as success (18.0321ms)
+✔ one in-flight request across all three actions: double click and cross-action clicks post once (15.4853ms)
+✔ correction panel is offered only for the newest set-off and is pre-filled from it (22.2274ms)
+✔ correction: unchanged figures or missing reason are blocked client-side; a valid one posts to the latest period (45.4421ms)
+✔ correction lost response uses the Set-offs warning (12.6067ms)
+✔ payment: posts paise amount, mode and trimmed challan; omits an empty challan; confirmation says dated today (62.121ms)
+✔ payment: bad amount, bad mode or long challan are refused before any request (70.2186ms)
+✔ payment lost response says to check GST payments (5.7211ms)
+✔ history tables escape server text and show the figures (7.2554ms)
+✖ the screen is wired into the page, the nav label and the cache tokens (11.757ms)
+✔ a key left by a lost response is not reused later for the same body (audit finding 1) (11.1622ms)
+✔ correction: a changed latest set-off is caught before confirmation, nothing posts, the form is refreshed (audit finding 3) (13.513ms)
+✔ correction: an unchanged baseline passes the re-check and keeps the user's edits across a reload (23.2364ms)
+✔ a refused request (not a lost response) does not claim the result is unknown (12.1919ms)
+✔ exactly ₹1,000,000,000.00 is accepted and one paise more is refused (15.4289ms)
+✔ buttons are disabled while a request is in flight and re-enabled after (8.3389ms)
+✔ the workings request URL-encodes the type and period (11.9428ms)
+✔ every server string in the workings output is escaped (12.4973ms)
+✔ workings show the report's own caveat labels, escaped (26.1159ms)
+✔ correction: a Refresh clicked during the re-check cannot move the baseline; nothing is confirmed or posted (audit R1) (10.1558ms)
+✔ the Refresh button is disabled while a post is in flight and enabled after (7.7881ms)
+✔ replay notice survives a history read that finishes right after the POST (audit R2) (14.4847ms)
+✔ a replay is recognised from the Idempotent-Replay header alone, and a 201 without it is not one (9.0761ms)
+✔ correction: a failed re-check shows the real error, posts nothing, and re-enables the buttons (6.6606ms)
+✔ correction: cancelling the confirmation posts nothing, and an emptied set-off list posts nothing (12.526ms)
+✔ payment: cancelling the confirmation posts nothing; confirming afterwards posts (5.277ms)
+✔ a 5xx on a POST is treated as an unknown outcome: history reloads, warning shown, unchanged retry reuses the key (5.1812ms)
+✔ known limitation: after a lost response, the same body entered again reuses the key (server replays it) (4.6777ms)
+✔ server error text is escaped in the workings error, the set-off load error and key/value pairs (11.4966ms)
+✔ stale set-off history: a slow older response after a newer one changes neither the table nor the correction form (backlog 1a) (7.1131ms)
+✔ stale payments history: a slow older response after a newer one does not change the table (backlog 1b) (5.0072ms)
+✔ stale workings: a slow older report after a newer one does not replace it (backlog 1b) (5.441ms)
+✔ a stale error is discarded silently too: it does not replace newer data (backlog 1) (15.1286ms)
+✔ a stale set-off response arriving during a correction post changes neither the confirm text, the posted body nor the form (backlog 1c) (13.5478ms)
+✔ a stale payments response arriving during a payment post changes neither the confirm text, the posted body nor the table (backlog 1c) (5.9749ms)
+✔ workings: hostile report dates, generated time, status and readiness text are escaped (backlog 2) (25.719ms)
+✔ set-off history: hostile period_end and corrections are escaped (backlog 2) (9.204ms)
+✔ payment history: hostile payment_no, payment_date and mode are escaped (backlog 2) (10.6562ms)
+✔ payments-load error message is escaped (backlog 2) (4.042ms)
+✔ workings tables: every th above a td.amount column carries the amount class, including DIFFERENCE and NET (backlog 4) (7.0083ms)
+✔ an older loader answering after the preflight, during the post, does not revert the table or the form (E2) (10.4132ms)
+✔ an older loader answering after a refused preflight does not undo the refreshed form (E2) (7.6442ms)
+✔ a preflight answer that a newer loader has overtaken does not overwrite the newer table, and still decides from its own list (E2) (6.1946ms)
+✔ a refused preflight that a newer loader has overtaken does not refresh the form from its older answer, but still refuses (E2) (7.8584ms)
+✖ POS panel offers A5 tax invoices in landscape and portrait before the receipts (7.0067ms)
+✔ the old A5 label is gone from every script and page (0.7187ms)
+✔ the POS panel starts hidden and keeps the bill id in the page, never in storage (3.0693ms)
+✖ the POS click handler opens invoice_a5 as original first, then as duplicate for the same bill (2.1319ms)
+✔ bill history detail offers both A5 tax invoice orientations under one menu; list row stays 80 mm (3.9752ms)
+✔ bill history builds the copy parameter only for the invoice format (2.433ms)
+✖ changed print scripts carry the orientation token; checkout keeps its existing token (3.0295ms)
+✔ the Company screen no longer says the details never reach a tax invoice and names the A5 tax invoice (0.8689ms)
+✔ the POS panel has a hidden walk-in note that app.js shows only for a sale saved without a customer (0.8178ms)
+✔ no script offers a way to change a saved bill's customer (3.4378ms)
+✔ default view is unchanged: active=1 list with Edit and Deactivate, no Reactivate (6.1307ms)
+✔ customers: Show inactive lists active=0 rows with only a Reactivate button (13.299ms)
+✔ suppliers: Show inactive lists active=0 rows with only a Reactivate button (4.8141ms)
+✔ products: Show inactive lists active=0 rows with only a Reactivate button (6.7501ms)
+✔ an empty inactive list says so (7.9349ms)
+✔ switching Show inactive off goes back to the active list (4.5314ms)
+✔ clicking Reactivate POSTs the reactivate route, reloads the inactive list, refreshes sales data and reports success (10.1272ms)
+✔ products use /api/items for the reactivate route (6.1906ms)
+✔ a refusal shows the server's message, is not reported as success, and does not refresh sales data (3.844ms)
+✔ the pack base-item dropdown still lists ACTIVE items only while the inactive view is open (10.0223ms)
+✔ index.html has the Show inactive checkbox inside Data setup and a new masters.js cache token (1.2301ms)
+✔ existing deactivate flow still posts to the deactivate route (2.772ms)
+✔ parses plain decimals and valid Indian digit grouping into paise (3.311ms)
+✔ rejects malformed comma grouping instead of silently changing the amount (0.3628ms)
+✔ rejects paise values that cannot be represented safely (0.3544ms)
+✔ billing, product setup, purchases and supplier ledger use the shared parser (22.7398ms)
+✔ shared parser loads before screens that use it (11.2282ms)
+✔ owner: active rows offer Edit and Deactivate; inactive rows offer Reactivate (12.3102ms)
+✔ manager: active rows offer Edit and Deactivate; inactive rows offer Reactivate (2.0876ms)
+✔ cashier: no Deactivate and no Reactivate button is offered (4.1296ms)
+✔ viewer: no Deactivate and no Reactivate button is offered (5.2746ms)
+✔ unknown role: no Deactivate and no Reactivate button is offered (4.1337ms)
+✔ a cashier still sees Edit on active rows (editing masters is not changed by this slice) (4.4512ms)
+✔ when the server refuses a deactivate with 403 the screen shows the server's message and changes nothing (24.6563ms)
+✔ index.html loads a new masters.js token (3.0068ms)
+✔ approversOf lists only active owners and managers, never cashiers or viewers (10.7303ms)
+✔ stockApprovalView shows only when the preview lists a shortfall for the customer still selected (4.3325ms)
+✔ stockApprovalView says which other approval it shares an approver with (4.942ms)
+✔ describeShortfall reads in the item's units, not milli-units (5.3061ms)
+✔ a cashier's override names the chosen approver and sends that approver's PIN (5.5541ms)
+✔ a manager or owner approves as themselves: override_by is their own id and no PIN is sent (6.8159ms)
+✔ a sale without a shortfall gets no override fields at all (7.321ms)
+✔ with a discount approver already chosen the override uses the same approver and keeps that one PIN (5.8838ms)
+✔ with a buyer-GSTIN approver already chosen the override uses the same approver (3.2265ms)
+✔ a manager who approves the shared discount on their own authority also overrides as themselves (11.9929ms)
+✔ a cashier with a shared approval but nobody chosen yet gets no override_by (and so is stopped by the guard) (10.1127ms)
+✔ stockOverrideMissing stops a sale that needs an override and has none, and nothing else (9.4138ms)
+✔ a cashier who picks an approver but leaves the PIN empty is stopped before anything is sent (6.3762ms)
+✔ the panel says what is short, who can approve, and asks a cashier for approver and PIN (15.0863ms)
+✔ for a manager the panel offers self-approval with no PIN field shown (4.7572ms)
+✔ a shared approval shows the shortfall and the shared approver note but no second approver picker (9.5342ms)
+✔ the panel escapes names and never writes a PIN into attributes it did not receive (6.6629ms)
+✔ no approver with an owner or manager role: the panel says to ask the owner to add one (5.2819ms)
+✔ index.html has the stock approval box next to the other approval boxes (0.4358ms)
+✔ app.js renders the box from every preview, clears it with the cart, the customer change and a finished sale (0.3599ms)
+✔ completeSale applies the override after the other approvals and refuses to send a sale that still lacks one (0.2958ms)
+✔ approver PINs are never kept in browser storage by checkout or the approval panel (17.877ms)
+✖ index.html loads new cache tokens for the changed checkout scripts (3.3208ms)
+✔ the Users nav shows for the owner only (45.8767ms)
+✔ loading the screen reads the owner-only list and renders every user with role and status (12.8098ms)
+✔ names are escaped (6.3226ms)
+✔ locked users get Unlock, active users get Deactivate, and inactive users get Reactivate (9.1105ms)
+✔ the owner's own row has no role change and no Deactivate, so they cannot lock themselves out from here (10.8701ms)
+✔ the PIN form lists active users and names no PIN anywhere in the page (11.1945ms)
+✔ create posts name and role, and a PIN only when one was typed; the PIN fields are cleared at once (12.5149ms)
+✔ create without a PIN sends none and says the user cannot log in until the owner sets one (60.8339ms)
+✔ create refuses a blank name, a malformed PIN or two PINs that differ, before anything is sent (6.13ms)
+✔ the server's refusal is shown, and the PIN is still cleared (16.2727ms)
+✔ PIN reset posts to the user's pin route, clears the fields and says their sessions ended (9.9435ms)
+✔ PIN reset needs a user, six digits and matching entries (14.7782ms)
+✔ a weak PIN refused by the server shows the server's reason and leaves nothing behind (15.9118ms)
+✔ changing a role asks first, posts the role, and reloads (12.1487ms)
+✔ declining the role confirmation sends nothing and puts the old role back (8.9327ms)
+✔ a refused role change (last owner) shows the server's reason and reloads the real state (14.8327ms)
+✔ deactivate asks first, warns it cannot be undone from this screen, then posts (6.4403ms)
+✔ declining the deactivate confirmation sends nothing (10.5838ms)
+✔ reactivate asks for confirmation, posts to the owner route, and reloads the user list (10.4228ms)
+✔ unlock posts to the unlock route and reloads (9.2859ms)
+✔ nothing on this screen touches browser storage (20.5185ms)
+✔ a 403 from the server (a role changed since login) is shown plainly (10.5417ms)
+✔ the source never uses browser storage and PIN inputs are password fields (13.7217ms)
+✔ index.html has the nav button, the section, the forms and the script (11.9971ms)
+✔ box shows only for needs_approval on the customer still selected (10.459ms)
+✔ when a discount approval is also needed the box shares the discount approver (50.4488ms)
+✔ approver id goes into place_of_supply_approved_by; the PIN only when the approver is someone else (6.8604ms)
+✔ shared approval copies the discount approver and keeps the discount PIN (16.6192ms)
+✔ same-state and walk-in bills send no place-of-supply fields (8.1503ms)
+✖ app.js renders the box, clears it on customer change and after a sale, and index.html has the box (14.9199ms)
+✔ new product purchase cost starts empty with zero shown as a placeholder (3.2883ms)
+✔ leaving the new product purchase cost blank still saves zero (0.3322ms)
+✔ index.html changes the masters.js cache token for the updated reset behavior (0.5184ms)
+✔ quantities already returned come from each earlier return's detail, and a fully returned line cannot be entered (111.4445ms)
+✔ posts exactly the backend contract: ids and milli-unit quantities only, no amounts (41.6299ms)
+✔ a fraction on a whole-unit item, more than the available quantity, or no quantity at all posts nothing (15.0706ms)
+✔ credit adjustment is offered only for a credit bill that still has a balance (15.4543ms)
+✔ the debit note button opens the server-rendered note in a new tab (6.7235ms)
+✔ a server refusal is shown as 'not posted' with the server's reason (6.3685ms)
+✔ GAP 1: a lost connection is not reported as 'not posted'; lists are refreshed and the user is told to check first (10.0469ms)
+✔ GAP 2: settlement is never preselected, so Cash cannot be posted by default (7.1696ms)
+✔ GAP 2b: moving from a credit bill to a bill that cannot take credit adjust clears the choice instead of switching to Cash (5.7943ms)
+✔ GAP 3: after a successful post the reason and settlement start empty for the next return (8.4508ms)
+✔ GAP 4: on a credit bill with a balance the hint says a cash, UPI or bank refund does not reduce what is owed (4.9209ms)
+✔ purchase-return idempotency key survives an unclear response and page reload, then clears after replay succeeds (15.2816ms)
+✔ a replay response says the return was already posted and no new return was made (7.0973ms)
+✔ a 5xx keeps the key for the same request across a reload (12.925ms)
+✔ a definite 4xx clears its key so an unchanged retry gets a new one (6.4991ms)
+✔ changing the payload after an uncertain outcome gets a fresh key (7.7367ms)
+✔ README documents the required purchase-return idempotency header and replay response (5.3831ms)
+✔ index.html bumps the supplier-ledger cache token for replay messaging (0.2134ms)
+✔ sale key store reuses an unchanged intent, rotates on change, and clears after success (19.3421ms)
+✔ a 5xx response retains the pending sale key and immutable attempt (14.3283ms)
+✔ a network failure retains the pending sale key (5.836ms)
+✔ a 4xx response clears the pending key so a corrected request gets a new one (5.0218ms)
+✖ checkout helper loads before app.js while the print menu can cache-bust app.js independently (11.9321ms)
+✔ tender total sums the selected cash, non-cash, and credit remainder (5.2744ms)
+✔ tender validation accepts exact split and credit remainder, rejects invalid rows (10.7312ms)
+✔ zero tender rows are dropped without changing the remaining tender order (6.4855ms)
+✔ sale review becomes stale when payable or material line data changes (7.8754ms)
+✔ API keeps JSON content type beside Idempotency-Key and marks replay responses (9.4399ms)
+✔ unclear sales return survives reload, exposes a per-action recovery button, and clears after replay (1903.6897ms)
+✔ unclear bill void retries the exact void URL with the same key and reports replay clearly (631.1315ms)
+✔ one bill detail lists every pending action and prevents retry as another signed-in user (318.4344ms)
+✔ every same-user pending action gets its own retry control (318.4489ms)
+✔ approver PIN is requested only after an uncommitted retry is refused and uses a password field (955.1692ms)
+✔ a first return refused with 403 for a wrong approver PIN is shown as refused, not unconfirmed, and retries with the same key (2226.4806ms)
+✔ a first void refused with 403 for a wrong approver PIN is shown as refused, not unconfirmed, and retries with the same key (1268.774ms)
+✔ a refused saved action that is then retried with an unclear result is unconfirmed again (1270.3127ms)
+✔ saved return with HTTP 503 keeps its key and reloads the bill details (950.1112ms)
+✔ saved void with no response keeps its key and reloads the bill details (953.0156ms)
+✔ saved return retried and refused with 403 is shown as refused, keeps its key, asks for the PIN, then follows later outcomes (1586.3245ms)
+✔ saved void retried and refused with 403 is shown as refused, keeps its key, asks for the PIN, then follows later outcomes (1586.3639ms)
+✔ supplier payment screen reuses the intent key on retry and rotates it after success (141.2284ms)
+ℹ tests 287
+ℹ suites 0
+ℹ pass 275
+ℹ fail 12
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 15550.3272
+
+✖ failing tests:
+
+test at tests\g3-print-handlers.test.cjs:38:1
+✖ POS: landscape first is Original, then portrait is Duplicate (bill-wide) (9.745ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  
+  + '/api/bills/7/print?format=invoice_a5_portrait&copy=original'
+  - '/api/bills/7/print?format=invoice_a5_portrait&copy=duplicate'
+  
+      at TestContext.<anonymous> (C:\Users\SKYNET\Documents\ChatGPT\AxomKartV4 Application\output\codex-rev3-update-review\frontend\tests\g3-print-handlers.test.cjs:41:10)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.start (node:internal/test_runner/test:1262:17)
+      at startSubtestAfterBootstrap (node:internal/test_runner/harness:387:17) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: '/api/bills/7/print?format=invoice_a5_portrait&copy=original',
+    expected: '/api/bills/7/print?format=invoice_a5_portrait&copy=duplicate',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\g3-print-handlers.test.cjs:45:1
+✖ POS: portrait first is Original, then landscape is Duplicate (bill-wide) (1.6769ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  
+  + '/api/bills/7/print?format=invoice_a5&copy=original'
+  - '/api/bills/7/print?format=invoice_a5&copy=duplicate'
+  
+      at TestContext.<anonymous> (C:\Users\SKYNET\Documents\ChatGPT\AxomKartV4 Application\output\codex-rev3-update-review\frontend\tests\g3-print-handlers.test.cjs:48:10)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:387:3) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: '/api/bills/7/print?format=invoice_a5&copy=original',
+    expected: '/api/bills/7/print?format=invoice_a5&copy=duplicate',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\g3-tax-invoice-primary.test.cjs:31:1
+✖ POS: landscape and portrait tax invoice actions come before receipts after a sale (9.2531ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+  
+    [
+      'invoice_a5',
+  +   'invoice_a5',
+      'invoice_a5_portrait',
+  +   'invoice_a5_portrait',
+      '80mm',
+      'a5'
+    ]
+  
+      at TestContext.<anonymous> (C:\Users\SKYNET\Documents\ChatGPT\AxomKartV4 Application\output\codex-rev3-update-review\frontend\tests\g3-tax-invoice-primary.test.cjs:33:10)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.start (node:internal/test_runner/test:1262:17)
+      at startSubtestAfterBootstrap (node:internal/test_runner/harness:387:17) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: [ 'invoice_a5', 'invoice_a5', 'invoice_a5_portrait', 'invoice_a5_portrait', '80mm', 'a5' ],
+    expected: [ 'invoice_a5', 'invoice_a5_portrait', '80mm', 'a5' ],
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+test at tests\g3-tax-invoice-primary.test.cjs:69:1
+✖ POS and bill history use the same tax-invoice-first order (2.2692ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+  
+    [
+      'invoice_a5',
+  +   'invoice_a5',
+      'invoice_a5_portrait',
+  +   'invoice_a5_portrait',
+      '80mm',
+      'a5'
+    ]
+  
+      at TestContext.<anonymous> (C:\Users\SKYNET\Documents\ChatGPT\AxomKartV4 Application\output\codex-rev3-update-review\frontend\tests\g3-tax-invoice-primary.test.cjs:73:10)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: [ 'invoice_a5', 'invoice_a5', 'invoice_a5_portrait', 'invoice_a5_portrait', '80mm', 'a5' ],
+    expected: [ 'invoice_a5', 'invoice_a5_portrait', '80mm', 'a5' ],
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+test at tests\g3-tax-invoice-primary.test.cjs:77:1
+✖ invoice CSS keeps its orientation token and changed scripts have fresh tokens (1.1553ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  
+  + 'gst-late-note-20261214'
+  - 'sales-return-retry-refusal-20261205'
+  
+      at TestContext.<anonymous> (C:\Users\SKYNET\Documents\ChatGPT\AxomKartV4 Application\output\codex-rev3-update-review\frontend\tests\g3-tax-invoice-primary.test.cjs:79:10)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 'gst-late-note-20261214',
+    expected: 'sales-return-retry-refusal-20261205',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\gst-ui.test.cjs:327:1
+✖ the screen is wired into the page, the nav label and the cache tokens (11.757ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  
+  + 'gst-supply-20261213'
+  - 'pos-quantity-display-fix-20261211'
+  
+      at TestContext.<anonymous> (C:\Users\SKYNET\Documents\ChatGPT\AxomKartV4 Application\output\codex-rev3-update-review\frontend\tests\gst-ui.test.cjs:335:10)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 'gst-supply-20261213',
+    expected: 'pos-quantity-display-fix-20261211',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\invoice-a5-ui.test.cjs:28:1
+✖ POS panel offers A5 tax invoices in landscape and portrait before the receipts (7.0067ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly deep-equal:
+  + actual - expected
+  
+    [
+      [
+        'invoice_a5',
+  +     'Original'
+  -     'Landscape'
+      ],
+      [
+  +     'invoice_a5',
+  +     'Duplicate'
+  +   ],
+  +   [
+        'invoice_a5_portrait',
+  +     'Original'
+  -     'Portrait'
+      ],
+      [
+  +     'invoice_a5_portrait',
+  +     'Duplicate'
+  +   ],
+  +   [
+        '80mm',
+        'Print 80 mm slip'
+      ],
+      [
+        'a5',
+  
+      at TestContext.<anonymous> (C:\Users\SKYNET\Documents\ChatGPT\AxomKartV4 Application\output\codex-rev3-update-review\frontend\tests\invoice-a5-ui.test.cjs:30:10)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.start (node:internal/test_runner/test:1262:17)
+      at startSubtestAfterBootstrap (node:internal/test_runner/harness:387:17) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: [ [ 'invoice_a5', 'Original' ], [ 'invoice_a5', 'Duplicate' ], [ 'invoice_a5_portrait', 'Original' ], [ 'invoice_a5_portrait', 'Duplicate' ], [ '80mm', 'Print 80 mm slip' ], [ 'a5', 'Print A5 receipt' ] ],
+    expected: [ [ 'invoice_a5', 'Landscape' ], [ 'invoice_a5_portrait', 'Portrait' ], [ '80mm', 'Print 80 mm slip' ], [ 'a5', 'Print A5 receipt' ] ],
+    operator: 'deepStrictEqual',
+    diff: 'simple'
+  }
+
+test at tests\invoice-a5-ui.test.cjs:51:1
+✖ the POS click handler opens invoice_a5 as original first, then as duplicate for the same bill (2.1319ms)
+  AssertionError [ERR_ASSERTION]: The input did not match the regular expression /copy=original/. Input:
+  
+  "const S={items:[],stockByItem:{},customers:[],receiptCustomers:[],users:[],cart:new Map(),batches:{},balances:[],receipts:[],reviewedPreview:null,latestPreview:null,tenders:[{mode:'cash',amountText:'',tenderedText:'',automatic:true}],saleAttempt:null,salePosting:false};\r\n" +
+    'const saleAttempts=window.AxomSaleCheckout.createAttemptStore(window.AxomSaleCheckout.createPendingKeyStore());\r\n' +
+    'const $=s=>document.querySelector(s);\r\n' +
+    `const esc=v=>String(v==null?"":v).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));\r\n` +
+    'const money=n=>new Intl.NumberFormat("en-IN",{style:"currency",currency:"INR"}).format((Number(n)||0)/100);\r\n' +
+    'let productAddSoundOn=true;\r\n' +
+    'let productAddAudioContext=null;\r\n' +
+    'let productCategoryFilter="";\r\n' +
+    '\r\n' +
+    'function prepareProductAddAudio(){if(!productAddSoundOn)return null;try{const AudioContextType=window.AudioContext||window.webkitAudioContext;if(!AudioContextType)return null;if(!productAddAudioContext)productAddAudioContext=new AudioContextType();if(productAddAudioContext.state==="suspended")productAddAudioContext.resume().catch(()=>{});return productAddAudioContext}catch(e){return null}}\r\n' +
+    'function playProductAddSound(){const ctx=prepareProductAddAudio();if(!ctx)return;try{const now=ctx.currentTime,osc=ctx.createOscillator(),gain=ctx.createGain();osc.type="sine";osc.frequency.setValueAtTime(880,now);gain.gain.setValueAtTime(0.0001,now);gain.gain.exponentialRampToValueAtTime(0.05,now+0.008);gain.gain.exponentialRampToValueAtTime(0.0001,now+0.09);osc.connect(gain);gain.connect(ctx.destination);osc.start(now);osc.stop(now+0.1)}catch(e){}}\r\n' +
+    'function syncProductAddSoundButton(){const button=$("#product-add-sound");if(!button)return;button.textContent=productAddSoundOn?"Sound: On":"Sound: Off";button.setAttribute("aria-pressed",String(productAddSoundOn));button.setAttribute("aria-label",productAddSoundOn?"Product add sound on":"Product add sound off")}\r\n' +
+    'function handleProductBrowseKeys(e){if(e.ctrlKey||e.metaKey||e.altKey)return;const search=$("#item-search"),grid=$("#products"),target=e.target;if(search.disabled||saleAttempts.current()||S.salePosting)return;if(target!==search&&target.closest("input,textarea,select,[contenteditable=true]"))return;if(target===search&&e.key==="ArrowDown"){const first=grid.querySelector("button[data-add]");if(first){e.preventDefault();first.focus()}return}const card=target.closest("#products button[data-add]");if(card&&["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"].includes(e.key)){const cards=Array.from(grid.querySelectorAll("button[data-add]")),index=cards.indexOf(card),columns=Math.max(1,getComputedStyle(grid).gridTemplateColumns.split(" ").length),delta=e.key==="ArrowLeft"?-1:e.key==="ArrowRight"?1:e.key==="ArrowUp"?-columns:columns,next=index+delta;if(next<0){e.preventDefault();search.focus()}else if(next<cards.length){e.preventDefault();cards[next].focus();cards[next].scrollIntoView({block:"nearest"})}return}if(target===search)return;if(e.key.length===1&&!e.ctrlKey&&!e.metaKey&&!e.altKey){e.preventDefault();search.focus();search.value=e.key;renderProducts();search.setSelectionRange(search.value.length,search.value.length)}else if(e.key==="Backspace"){e.preventDefault();search.focus();search.value=search.value.slice(0,-1);renderProducts();search.setSelectionRange(search.value.length,search.value.length)}}\r\n' +
+    'function parseMoney(v){return window.AxomKartMoney.parse(v)}\r\n' +
+    'function parseQty(v){const s=String(v||"").trim();if(!/^\\d+(?:\\.\\d{0,3})?$/.test(s))return null;const a=s.split(".");return Number(a[0])*1000+Number(((a[1]||"")+"000").slice(0,3))}\r\n' +
+    'function notice(msg,ok){const n=$("#notice");n.textContent=msg;n.hidden=false;n.className="notice"+(ok?" success":"");clearTimeout(notice.t);notice.t=setTimeout(()=>n.hidden=true,5000)}\r\n' +
+    'function apiErrorText(detail,fallback){if(Array.isArray(detail))return detail.map(x=>{const loc=Array.isArray(x.loc)?x.loc.filter(v=>v!=="body").join("."):"";return (loc?loc+": ":"")+(x.msg||"Invalid input")}).join("; ");return typeof detail==="string"&&detail?detail:fallback}\r\n' +
+    'async function api(path,opt){const options=Object.assign({headers:{}},opt||{});options.headers=Object.assign({"Content-Type":"application/json"},opt&&opt.headers||{});const r=await fetch(path,options);let d={};try{d=await r.json()}catch(e){}if(!r.ok){const error=new Error(apiErrorText(d.detail,"Request failed ("+r.status+")"));error.status=r.status;throw error}if(r.headers&&r.headers.get&&r.headers.get("Idempotent-Replay")==="true"&&d&&typeof d==="object")d._idempotentReplay=true;return d}\r\n' +
+    'const barcodeEnter=window.AxomBarcodeScan.createEnterHandler({lookupBarcode:code=>{prepareProductAddAudio();return api("/api/barcodes/"+encodeURIComponent(code))},addItem:item=>{if(!S.items.some(x=>Number(x.id)===Number(item.id))){notice("Product list is out of date, reload");return false}add(Number(item.id));return true},showMessage:message=>notice(message)});\r\n' +
+    'function syncSaleControls(){\r\n' +
+    '  const pending=Boolean(saleAttempts.current()),locked=pending||S.salePosting;\r\n' +
+    '  for(const selector of ["#item-search","#sale-customer","#whole-bill-discount","#clear-cart","#add-tender-row"]){const el=$(selector);if(el)el.disabled=locked}\r\n' +
+    '  $("#clear-cart").hidden=pending;\r\n' +
+    '  document.querySelectorAll("#products button, #cart-lines button, #cart-lines input, #cart-lines select, #tender-rows input, #tender-rows select, #tender-rows button, #discount-approval input, #discount-approval select, #stock-approval input, #stock-approval select").forEach(el=>el.disabled=locked);\r\n' +
+    '  const retry=$("#complete-sale"),startOver=$("#start-over-sale");\r\n' +
+    '  if(locked){retry.textContent=S.salePosting?"Posting sale…":"Retry sale";retry.disabled=S.salePosting}\r\n' +
+    '  else{retry.disabled=!S.cart.size||Array.from(S.cart.values()).some(x=>needsBatch(x.item)&&!x.batch);if(!pending&&(retry.textContent.startsWith("Retry")||retry.textContent.startsWith("Posting")))retry.textContent=S.cart.size?"Review bill":"Review bill to continue"}\r\n' +
+    '  startOver.hidden=!pending;startOver.disabled=S.salePosting;\r\n' +
+    '}\r\n' +
+    `function fill(sel,rows,first){sel.innerHTML='<option value="">'+esc(first)+'</option>'+rows.map(x=>'<option value="'+x.id+'">'+esc(x.name)+'</option>').join("")}\r\n` +
+    'async function refreshAxomMasterData(){const saleCustomer=$("#sale-customer").value,receiptCustomer=$("#receipt-customer").value;const d=await Promise.all([api("/api/items?active=1"),api("/api/stock"),api("/api/customers?active=1"),api("/api/customers")]);S.items=d[0];S.stockByItem=Object.fromEntries(d[1].map(row=>[Number(row.item_id),row]));S.customers=d[2];S.receiptCustomers=d[3];let removed=0;for(const id of S.cart.keys())if(!S.items.some(x=>x.id===id)){S.cart.delete(id);removed++}fill($("#sale-customer"),S.customers,"Walk-in customer");if(S.customers.some(x=>String(x.id)===saleCustomer))$("#sale-customer").value=saleCustomer;else if(saleCustomer){S.reviewedPreview=null;$("#complete-sale").textContent="Review bill";notice("The selected customer is inactive; the sale is now set to Walk-in.")}fill($("#receipt-customer"),S.receiptCustomers,"Select customer");if(S.receiptCustomers.some(x=>String(x.id)===receiptCustomer))$("#receipt-customer").value=receiptCustomer;renderProducts();if(removed){renderCart();notice("A deactivated product was removed from the open bill.")}await loadReceipts()}\r\n' +
+    'window.refreshAxomMasterData=refreshAxomMasterData;\r\n' +
+    'window.axomCartHasItem=id=>S.cart.has(Number(id));\r\n' +
+    'async function boot(){try{const h=await api("/api/system/health");$("#connection").textContent=h.status==="ok"?"Store connected":"Store unavailable";$(".dot").classList.toggle("ok",h.status==="ok");const d=await Promise.all([api("/api/items?active=1"),api("/api/stock"),api("/api/customers?active=1"),api("/api/customers"),api("/api/users?active=1")]);S.items=d[0];S.stockByItem=Object.fromEntries(d[1].map(row=>[Number(row.item_id),row]));S.customers=d[2];S.receiptCustomers=d[3];S.users=d[4].filter(x=>x.role!=="viewer");if(window.AxomGstSupply)await window.AxomGstSupply.load(api,invalidateSaleReview);fill($("#sale-customer"),S.customers,"Walk-in customer");fill($("#receipt-customer"),S.receiptCustomers,"Select customer");renderProducts();await loadReceipts()}catch(e){$("#connection").textContent="Store not connected";notice("Could not load AxomKart: "+e.message)}}\r\n' +
+    'function qtext(m){const value=(Number(m)||0)/1000;if(!Number.isFinite(value))return "0";return Number.isInteger(value)?String(value):value.toFixed(3).replace(/0+$/ ,"").replace(/\\.$/,"")}\r\n' +
+    `function renderProductCategories(){const host=$("#product-categories");if(!host)return;const categories=Array.from(new Set(S.items.map(x=>String(x.category||"").trim()).filter(Boolean))).sort((a,b)=>a.localeCompare(b,undefined,{sensitivity:"base"}));if(productCategoryFilter&&!categories.includes(productCategoryFilter))productCategoryFilter="";const options=["",...categories];host.innerHTML=options.map(category=>'<button type="button" class="product-category'+(category===productCategoryFilter?' active':'')+'" data-product-category="'+esc(category)+'" aria-pressed="'+String(category===productCategoryFilter)+'">'+esc(category||"All")+'</button>').join("");host.hidden=categories.length===0}\r\n` +
+    'function renderProducts(){const q=$("#item-search").value.trim().toLowerCase();renderProductCategories();const clearSearch=$("#clear-product-search");if(clearSearch)clearSearch.hidden=!(q||productCategoryFilter);const rows=S.items.filter(x=>(!productCategoryFilter||String(x.category||"").trim()===productCategoryFilter)&&(x.name+" "+x.sku+" "+(x.category||"")).toLowerCase().includes(q));$("#product-count").textContent=rows.length+" products";$("#products").innerHTML=rows.length?rows.map(x=>{const baseId=Number(x.base_item_id)||Number(x.id),stock=S.stockByItem[baseId],baseQty=stock?Number(stock.qty_milli)||0:0,baseReorder=stock?Number(stock.reorder_level_milli)||0:0,packSize=Number(x.base_units_milli)||0,shownQty=x.base_item_id&&packSize>0?Math.floor(baseQty*1000/packSize):baseQty,shownReorder=x.base_item_id&&packSize>0?Math.f'... 26821 more characters
+  
+      at TestContext.<anonymous> (C:\Users\SKYNET\Documents\ChatGPT\AxomKartV4 Application\output\codex-rev3-update-review\frontend\tests\invoice-a5-ui.test.cjs:54:10)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: `const S={items:[],stockByItem:{},customers:[],receiptCustomers:[],users:[],cart:new Map(),batches:{},balances:[],receipts:[],reviewedPreview:null,latestPreview:null,tenders:[{mode:'cash',amountText:'',tenderedText:'',automatic:true}],saleAttempt:null,salePosting:false};\r\nconst saleAttempts=window.AxomSaleCheckout.createAttemptStore(window.AxomSaleCheckout.createPendingKeyStore());\r\nconst $=s=>document.querySelector(s);\r\nconst esc=v=>String(v==null?"":v).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));\r\nconst money=n=>new Intl.NumberFormat("en-IN",{style:"currency",currency:"INR"}).format((Number(n)||0)/100);\r\nlet productAddSoundOn=true;\r\nlet productAddAudioContext=null;\r\nlet productCategoryFilter="";\r\n\r\nfunction prepareProductAddAudio(){if(!productAddSoundOn)return null;try{const AudioContextType=window.AudioContext||window.webkitAudioContext;if(!AudioContextType)return null;if(!productAddAudioContext)productAddAudioContext=new AudioContextType();if(productAddAudioContext.state==="suspended")productAddAudioContext.resume().catch(()=>{});return productAddAudioContext}catch(e){return null}}\r\nfunction playProductAddSound(){const ctx=prepareProductAddAudio();if(!ctx)return;try{const now=ctx.currentTime,osc=ctx.createOscillator(),gain=ctx.createGain();osc.type="sine";osc.frequency.setValueAtTime(880,now);gain.gain.setValueAtTime(0.0001,now);gain.gain.exponentialRampToValueAtTime(0.05,now+0.008);gain.gain.exponentialRampToValueAtTime(0.0001,now+0.09);osc.connect(gain);gain.connect(ctx.destination);osc.start(now);osc.stop(now+0.1)}catch(e){}}\r\nfunction syncProductAddSoundButton(){const button=$("#product-add-sound");if(!button)return;button.textContent=productAddSoundOn?"Sound: On":"Sound: Off";button.setAttribute("aria-pressed",String(productAddSoundOn));button.setAttribute("aria-label",productAddSoundOn?"Product add sound on":"Product add sound off")}\r\nfunction handleProductBrowseKeys(e){if(e.ctrlKey||e.metaKey||e.altKey)return;const search=$("#item-search"),grid=$("#products"),target=e.target;if(search.disabled||saleAttempts.current()||S.salePosting)return;if(target!==search&&target.closest("input,textarea,select,[contenteditable=true]"))return;if(target===search&&e.key==="ArrowDown"){const first=grid.querySelector("button[data-add]");if(first){e.preventDefault();first.focus()}return}const card=target.closest("#products button[data-add]");if(card&&["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"].includes(e.key)){const cards=Array.from(grid.querySelectorAll("button[data-add]")),index=cards.indexOf(card),columns=Math.max(1,getComputedStyle(grid).gridTemplateColumns.split(" ").length),delta=e.key==="ArrowLeft"?-1:e.key==="ArrowRight"?1:e.key==="ArrowUp"?-columns:columns,next=index+delta;if(next<0){e.preventDefault();search.focus()}else if(next<cards.length){e.preventDefault();cards[next].focus();cards[next].scrollIntoView({block:"nearest"})}return}if(target===search)return;if(e.key.length===1&&!e.ctrlKey&&!e.metaKey&&!e.altKey){e.preventDefault();search.focus();search.value=e.key;renderProducts();search.setSelectionRange(search.value.length,search.value.length)}else if(e.key==="Backspace"){e.preventDefault();search.focus();search.value=search.value.slice(0,-1);renderProducts();search.setSelectionRange(search.value.length,search.value.length)}}\r\nfunction parseMoney(v){return window.AxomKartMoney.parse(v)}\r\nfunction parseQty(v){const s=String(v||"").trim();if(!/^\\d+(?:\\.\\d{0,3})?$/.test(s))return null;const a=s.split(".");return Number(a[0])*1000+Number(((a[1]||"")+"000").slice(0,3))}\r\nfunction notice(msg,ok){const n=$("#notice");n.textContent=msg;n.hidden=false;n.className="notice"+(ok?" success":"");clearTimeout(notice.t);notice.t=setTimeout(()=>n.hidden=true,5000)}\r\nfunction apiErrorText(detail,fallback){if(Array.isArray(detail))return detail.map(x=>{const loc=Array.isArray(x.loc)?x.loc.filter(v=>v!=="body").join("."):"";return (loc?loc+": ":"")+(x.msg||"Invalid input")}).join("; ");return typeof detail==="string"&&detail?detail:fallback}\r\nasync function api(path,opt){const options=Object.assign({headers:{}},opt||{});options.headers=Object.assign({"Content-Type":"application/json"},opt&&opt.headers||{});const r=await fetch(path,options);let d={};try{d=await r.json()}catch(e){}if(!r.ok){const error=new Error(apiErrorText(d.detail,"Request failed ("+r.status+")"));error.status=r.status;throw error}if(r.headers&&r.headers.get&&r.headers.get("Idempotent-Replay")==="true"&&d&&typeof d==="object")d._idempotentReplay=true;return d}\r\nconst barcodeEnter=window.AxomBarcodeScan.createEnterHandler({lookupBarcode:code=>{prepareProductAddAudio();return api("/api/barcodes/"+encodeURIComponent(code))},addItem:item=>{if(!S.items.some(x=>Number(x.id)===Number(item.id))){notice("Product list is out of date, reload");return false}add(Number(item.id));return true},showMessage:message=>notice(message)});\r\nfunction syncSaleControls(){\r\n  const pending=Boolean(saleAttempts.current()),locked=pending||S.salePosting;\r\n  for(const selector of ["#item-search","#sale-customer","#whole-bill-discount","#clear-cart","#add-tender-row"]){const el=$(selector);if(el)el.disabled=locked}\r\n  $("#clear-cart").hidden=pending;\r\n  document.querySelectorAll("#products button, #cart-lines button, #cart-lines input, #cart-lines select, #tender-rows input, #tender-rows select, #tender-rows button, #discount-approval input, #discount-approval select, #stock-approval input, #stock-approval select").forEach(el=>el.disabled=locked);\r\n  const retry=$("#complete-sale"),startOver=$("#start-over-sale");\r\n  if(locked){retry.textContent=S.salePosting?"Posting sale…":"Retry sale";retry.disabled=S.salePosting}\r\n  else{retry.disabled=!S.cart.size||Array.from(S.cart.values()).some(x=>needsBatch(x.item)&&!x.batch);if(!pending&&(retry.textContent.startsWith("Retry")||retry.textContent.startsWith("Posting")))retry.textContent=S.cart.size?"Review bill":"Review bill to continue"}\r\n  startOver.hidden=!pending;startOver.disabled=S.salePosting;\r\n}\r\nfunction fill(sel,rows,first){sel.innerHTML='<option value="">'+esc(first)+'</option>'+rows.map(x=>'<option value="'+x.id+'">'+esc(x.name)+'</option>').join("")}\r\nasync function refreshAxomMasterData(){const saleCustomer=$("#sale-customer").value,receiptCustomer=$("#receipt-customer").value;const d=await Promise.all([api("/api/items?active=1"),api("/api/stock"),api("/api/customers?active=1"),api("/api/customers")]);S.items=d[0];S.stockByItem=Object.fromEntries(d[1].map(row=>[Number(row.item_id),row]));S.customers=d[2];S.receiptCustomers=d[3];let removed=0;for(const id of S.cart.keys())if(!S.items.some(x=>x.id===id)){S.cart.delete(id);removed++}fill($("#sale-customer"),S.customers,"Walk-in customer");if(S.customers.some(x=>String(x.id)===saleCustomer))$("#sale-customer").value=saleCustomer;else if(saleCustomer){S.reviewedPreview=null;$("#complete-sale").textContent="Review bill";notice("The selected customer is inactive; the sale is now set to Walk-in.")}fill($("#receipt-customer"),S.receiptCustomers,"Select customer");if(S.receiptCustomers.some(x=>String(x.id)===receiptCustomer))$("#receipt-customer").value=receiptCustomer;renderProducts();if(removed){renderCart();notice("A deactivated product was removed from the open bill.")}await loadReceipts()}\r\nwindow.refreshAxomMasterData=refreshAxomMasterData;\r\nwindow.axomCartHasItem=id=>S.cart.has(Number(id));\r\nasync function boot(){try{const h=await api("/api/system/health");$("#connection").textContent=h.status==="ok"?"Store connected":"Store unavailable";$(".dot").classList.toggle("ok",h.status==="ok");const d=await Promise.all([api("/api/items?active=1"),api("/api/stock"),api("/api/customers?active=1"),api("/api/customers"),api("/api/users?active=1")]);S.items=d[0];S.stockByItem=Object.fromEntries(d[1].map(row=>[Number(row.item_id),row]));S.customers=d[2];S.receiptCustomers=d[3];S.users=d[4].filter(x=>x.role!=="viewer");if(window.AxomGstSupply)await window.AxomGstSupply.load(api,invalidateSaleReview);fill($("#sale-customer"),S.customers,"Walk-in customer");fill($("#receipt-customer"),S.receiptCustomers,"Select customer");renderProducts();await loadReceipts()}catch(e){$("#connection").textContent="Store not connected";notice("Could not load AxomKart: "+e.message)}}\r\nfunction qtext(m){const value=(Number(m)||0)/1000;if(!Number.isFinite(value))return "0";return Number.isInteger(value)?String(value):value.toFixed(3).replace(/0+$/ ,"").replace(/\\.$/,"")}\r\nfunction renderProductCategories(){const host=$("#product-categories");if(!host)return;const categories=Array.from(new Set(S.items.map(x=>String(x.category||"").trim()).filter(Boolean))).sort((a,b)=>a.localeCompare(b,undefined,{sensitivity:"base"}));if(productCategoryFilter&&!categories.includes(productCategoryFilter))productCategoryFilter="";const options=["",...categories];host.innerHTML=options.map(category=>'<button type="button" class="product-category'+(category===productCategoryFilter?' active':'')+'" data-product-category="'+esc(category)+'" aria-pressed="'+String(category===productCategoryFilter)+'">'+esc(category||"All")+'</button>').join("");host.hidden=categories.length===0}\r\nfunction renderProducts(){const q=$("#item-search").value.trim().toLowerCase();renderProductCategories();const clearSearch=$("#clear-product-search");if(clearSearch)clearSearch.hidden=!(q||productCategoryFilter);const rows=S.items.filter(x=>(!productCategoryFilter||String(x.category||"").trim()===productCategoryFilter)&&(x.name+" "+x.sku+" "+(x.category||"")).toLowerCase().includes(q));$("#product-count").textContent=rows.length+" products";$("#products").innerHTML=rows.length?rows.map(x=>{const baseId=Number(x.base_item_id)||Number(x.id),stock=S.stockByItem[baseId],baseQty=stock?Number(stock.qty_milli)||0:0,baseReorder=stock?Number(stock.reorder_level_milli)||0:0,packSize=Number(x.base_units_milli)||0,shownQty=x.base_item_id&&packSize>0?Math.floor(baseQty*1000/packSize):baseQty,shownReorder=x.base_item_id&&packSize>0?Math.f`... 26821 more characters,
+    expected: /copy=original/,
+    operator: 'match',
+    diff: 'simple'
+  }
+
+test at tests\invoice-a5-ui.test.cjs:84:1
+✖ changed print scripts carry the orientation token; checkout keeps its existing token (3.0295ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  
+  + 'gst-supply-20261213'
+  - 'pos-quantity-display-fix-20261211'
+  
+      at TestContext.<anonymous> (C:\Users\SKYNET\Documents\ChatGPT\AxomKartV4 Application\output\codex-rev3-update-review\frontend\tests\invoice-a5-ui.test.cjs:90:10)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 'gst-supply-20261213',
+    expected: 'pos-quantity-display-fix-20261211',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\p1g1-sale-approval-ui.test.cjs:214:1
+✖ index.html loads new cache tokens for the changed checkout scripts (3.3208ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  
+  + 'gst-supply-20261213'
+  - 'pos-quantity-display-fix-20261211'
+  
+      at TestContext.<anonymous> (C:\Users\SKYNET\Documents\ChatGPT\AxomKartV4 Application\output\codex-rev3-update-review\frontend\tests\p1g1-sale-approval-ui.test.cjs:217:10)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 'gst-supply-20261213',
+    expected: 'pos-quantity-display-fix-20261211',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tests\place-of-supply-ui.test.cjs:67:1
+✖ app.js renders the box, clears it on customer change and after a sale, and index.html has the box (14.9199ms)
+  AssertionError [ERR_ASSERTION]: The input did not match the regular expression /app\.js\?v=pos-quantity-display-fix-20261211/. Input:
+  
+  '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#14243b"><title>AxomKart — Point of Sale</title><link rel="stylesheet" href="/app.css?v=appearance-presets-20261213"></head><body>\r\n' +
+    '<div class="app"><aside class="sidebar"><div class="brand"><span class="mark">＋</span><span><b>AxomKart</b><small>RETAIL &amp; ACCOUNTS</small></span></div><small class="caption">WORKSPACE</small><button class="nav active" data-view="sales">▦ &nbsp; Sales &amp; billing</button><button class="nav" data-view="purchases">▣ &nbsp; Purchases</button><button class="nav" data-view="day-close">◷ &nbsp; Day close</button><button class="nav" data-view="receipts">◷ &nbsp; Receipts &amp; khata</button><button class="nav" data-view="stock">▤ &nbsp; Stock &amp; expiry</button><button class="nav" data-view="expenses" id="expenses-nav" hidden>₹ &nbsp; Expenses &amp; P&amp;L</button><button class="nav" data-view="cash-movements" id="cash-nav" hidden>⇄ &nbsp; Cash &amp; bank</button><button class="nav" data-view="gst" id="gst-nav" hidden>％ &nbsp; GST</button><button class="nav" data-view="setup">⚙ &nbsp; Data setup</button><button class="nav" data-view="company">⌂ &nbsp; Company profile</button><button class="nav" data-view="users" id="users-nav" hidden>☺ &nbsp; Users</button><div class="side-bottom"><i class="dot"></i><span id="connection">Connecting to store…</span></div></aside>\r\n' +
+    '<main><header><span class="muted">AxomKart　/　</span><span id="crumb">Sales &amp; billing</span><span class="user">● &nbsp;<span id="cashier-name">Cashier</span></span></header><div id="notice" class="notice" hidden></div>\r\n' +
+    '<section id="sales-view"><div class="master-tabs sales-tabs"><button type="button" class="master-tab active" data-sales-pane="register">New sale</button><button type="button" class="master-tab" data-sales-pane="history">Bill history</button></div><div id="sales-register"><div id="print-last-sale" class="print-last-sale" hidden role="status"><span id="print-sale-label"></span><details class="invoice-print-menu"><summary class="print-primary">Print A5 tax invoice</summary><div class="invoice-print-options"><div><b>Landscape</b><button type="button" class="secondary" data-print-format="invoice_a5" data-print-copy="original">Original</button><button type="button" class="secondary" data-print-format="invoice_a5" data-print-copy="duplicate">Duplicate</button></div><div><b>Portrait</b><button type="button" class="secondary" data-print-format="invoice_a5_portrait" data-print-copy="original">Original</button><button type="button" class="secondary" data-print-format="invoice_a5_portrait" data-print-copy="duplicate">Duplicate</button></div></div></details><button type="button" data-print-format="80mm">Print 80 mm slip</button><button type="button" data-print-format="a5">Print A5 receipt</button><p id="print-walkin-note" class="form-hint" hidden>Walk-in sale: the tax invoice will not show buyer details. Choose a customer before saving the sale.</p></div><div class="heading"><div><h1>Sales &amp; billing</h1><p>Find products, build a bill and take payment.</p></div></div>\r\n' +
+    '<div class="sales"><section class="panel"><div class="panel-head"><div><h2>Products</h2><p>Tap an item to add it to the bill <button id="product-add-sound" type="button" class="link" aria-pressed="true" aria-label="Product add sound on">Sound on</button></p></div><span id="product-count" class="pill">0 products</span></div><div class="product-search-row"><label class="search">⌕ <input id="item-search" placeholder="Search by product name or SKU"></label><button id="clear-product-search" type="button" class="secondary product-search-clear" hidden>Clear</button></div><div id="product-categories" class="product-categories" role="group" aria-label="Filter products by category"></div><div id="products" class="products">Loading products…</div></section>\r\n' +
+    '<section class="panel cart"><div class="panel-head"><div><h2>Current bill</h2><p id="cart-subtitle">No items yet</p></div><button id="clear-cart" class="link">Clear</button></div><label class="field">Customer <small>(optional unless credit sale)</small><select id="sale-customer"><option value="">Walk-in customer</option></select></label><div class="cart-labels"><span>ITEM / PRICE</span><span>QUANTITY</span><span>AMOUNT</span></div><div id="cart-lines" class="cart-lines"><div class="empty">Your bill is empty.<br><small>Choose a product to get started.</small></div></div>\r\n' +
+    '<label class="field whole-discount-field">Whole bill discount (₹) <small>Optional fixed amount</small><input id="whole-bill-discount" inputmode="decimal" placeholder="0.00"></label><div class="summary"><div><span>Pre-discount value</span><b id="pre-discount">₹0.00</b></div><div><span>Discount</span><b id="discount-total">₹0.00</b></div><div><span>Taxable amount</span><b id="taxable">₹0.00</b></div><div><span>GST</span><b id="tax">₹0.00</b></div><div><span>Round off</span><b id="round-off">₹0.00</b></div><div class="total"><span>Total due</span><b id="total">₹0.00</b></div></div><div class="tender-panel"><div class="tender-heading"><b>Payment methods</b><small>Amounts must add up to Total due.</small></div><div id="tender-rows"></div><button id="add-tender-row" type="button" class="secondary wide">Add payment method</button><div id="tender-total" class="tender-total">Assigned ₹0.00 · Remaining ₹0.00</div></div><div id="discount-approval" class="discount-approval" hidden></div><div id="pos-approval" class="discount-approval" hidden role="status"></div><div id="stock-approval" class="discount-approval" hidden role="status"></div><div id="credit-help" class="helper" hidden>Credit sales need a customer selected above.</div><button id="complete-sale" class="primary wide" disabled>Review bill to continue</button><button id="start-over-sale" class="secondary wide" type="button" hidden>Start over (check Bill history first)</button><p class="footnote">Bill totals are calculated by AxomKart before the sale is saved.</p></section></div></div><section id="sales-history" hidden><div class="heading"><div><h1>Bill history</h1><p>Find saved sales, reprint receipts, or record a return or void.</p></div><button type="button" class="secondary" id="bill-history-refresh">Refresh bills</button></div><section class="panel"><div class="panel-head"><div><h2>Saved bills</h2><p>Most recent bills first; up to 100 are loaded.</p></div><span id="bill-history-count" class="pill">0 bills</span></div><label class="search">⌕ <input id="bill-history-search" placeholder="Search bill number or customer"></label><div class="table-wrap"><table class="master-table bill-history-table"><thead><tr><th>BILL NO.</th><th>DATE</th><th>CUSTOMER</th><th>STATUS</th><th class="amount">TOTAL</th><th>ACTIONS</th></tr></thead><tbody id="bill-history-rows"><tr><td colspan="6" class="empty">Open Bill history to load saved bills.</td></tr></tbody></table></div></section><section class="panel bill-detail" id="bill-detail" hidden></section></section></section>\r\n' +
+    '<section id="receipts-view" hidden><div class="heading"><div><h1>Receipts &amp; khata</h1><p>Record customer payments and review balances due.</p></div></div>\r\n' +
+    '<div class="stats"><article><span>Customer balances</span><b id="balance-total">₹0.00</b><small>Outstanding across customers</small></article><article><span>Received today</span><b id="received-total">—</b><small>Receipt summary</small></article><article><span>On account</span><b id="on-account-total">₹0.00</b><small>Receipts not applied to bills</small></article></div>\r\n' +
+    '<div class="receipts"><section class="panel"><div class="panel-head"><div><h2>Customer balances</h2><p>Current balance and open credit</p></div></div><label class="search">⌕ <input id="customer-search" placeholder="Search customers"></label><div class="table-wrap"><table><thead><tr><th>CUSTOMER</th><th>PHONE</th><th>ON ACCOUNT</th><th>BALANCE DUE</th></tr></thead><tbody id="balances"></tbody></table></div></section>\r\n' +
+    '<section class="panel receipt"><div class="panel-head"><div><h2>Record receipt</h2><p>Save a payment from a customer</p></div></div><form id="receipt-form"><label class="field">Customer<select id="receipt-customer" required><option value="">Select customer</option></select></label><label class="field">Amount received<input id="receipt-amount" inputmode="decimal" placeholder="₹ 0.00" required></label><label class="field">Payment method<select id="receipt-mode"><option value="cash">Cash</option><option value="upi">UPI</option><option value="card">Card</option><option value="bank">Bank transfer</option></select></label><div class="allocation"><label class="field">Apply to an open bill <small>(optional)</small><select id="allocation-bill"><option value="">Leave on customer account</option></select></label><label id="allocation-wrap" class="field" hidden>Amount to apply<input id="allocation-amount" inputmode="decimal" placeholder="₹ 0.00"></label></div><button class="primary wide">Save receipt</button><p class="footnote">On-account receipts can be allocated to a bill later.</p></form></section></div>\r\n' +
+    '<section class="panel recent"><div class="panel-head"><div><h2>Recent receipts</h2><p>Latest customer payments</p></div></div><div class="table-wrap"><table><thead><tr><th>RECEIPT</th><th>DATE</th><th>CUSTOMER</th><th>METHOD</th><th>AMOUNT</th><th>ON ACCOUNT</th></tr></thead><tbody id="recent-receipts"></tbody></table></div></section></section><section id="stock-view" hidden><div class="heading"><div><h1>Stock &amp; expiry</h1><p>View stock on hand, manage expiry, and record stock adjustments or wastage.</p></div></div>\r\n' +
+    '<div class="master-layout"><section class="panel master-list"><div class="panel-head"><div><h2>Batches to watch</h2><p>Expired or expiring batches that still hold stock</p></div><label class="field">Within<select id="expiry-days"><option value="7">7 days</option><option value="30" selected>30 days</option><option value="60">60 days</op'... 34040 more characters
+  
+      at TestContext.<anonymous> (C:\Users\SKYNET\Documents\ChatGPT\AxomKartV4 Application\output\codex-rev3-update-review\frontend\tests\place-of-supply-ui.test.cjs:77:10)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#14243b"><title>AxomKart — Point of Sale</title><link rel="stylesheet" href="/app.css?v=appearance-presets-20261213"></head><body>\r\n<div class="app"><aside class="sidebar"><div class="brand"><span class="mark">＋</span><span><b>AxomKart</b><small>RETAIL &amp; ACCOUNTS</small></span></div><small class="caption">WORKSPACE</small><button class="nav active" data-view="sales">▦ &nbsp; Sales &amp; billing</button><button class="nav" data-view="purchases">▣ &nbsp; Purchases</button><button class="nav" data-view="day-close">◷ &nbsp; Day close</button><button class="nav" data-view="receipts">◷ &nbsp; Receipts &amp; khata</button><button class="nav" data-view="stock">▤ &nbsp; Stock &amp; expiry</button><button class="nav" data-view="expenses" id="expenses-nav" hidden>₹ &nbsp; Expenses &amp; P&amp;L</button><button class="nav" data-view="cash-movements" id="cash-nav" hidden>⇄ &nbsp; Cash &amp; bank</button><button class="nav" data-view="gst" id="gst-nav" hidden>％ &nbsp; GST</button><button class="nav" data-view="setup">⚙ &nbsp; Data setup</button><button class="nav" data-view="company">⌂ &nbsp; Company profile</button><button class="nav" data-view="users" id="users-nav" hidden>☺ &nbsp; Users</button><div class="side-bottom"><i class="dot"></i><span id="connection">Connecting to store…</span></div></aside>\r\n<main><header><span class="muted">AxomKart　/　</span><span id="crumb">Sales &amp; billing</span><span class="user">● &nbsp;<span id="cashier-name">Cashier</span></span></header><div id="notice" class="notice" hidden></div>\r\n<section id="sales-view"><div class="master-tabs sales-tabs"><button type="button" class="master-tab active" data-sales-pane="register">New sale</button><button type="button" class="master-tab" data-sales-pane="history">Bill history</button></div><div id="sales-register"><div id="print-last-sale" class="print-last-sale" hidden role="status"><span id="print-sale-label"></span><details class="invoice-print-menu"><summary class="print-primary">Print A5 tax invoice</summary><div class="invoice-print-options"><div><b>Landscape</b><button type="button" class="secondary" data-print-format="invoice_a5" data-print-copy="original">Original</button><button type="button" class="secondary" data-print-format="invoice_a5" data-print-copy="duplicate">Duplicate</button></div><div><b>Portrait</b><button type="button" class="secondary" data-print-format="invoice_a5_portrait" data-print-copy="original">Original</button><button type="button" class="secondary" data-print-format="invoice_a5_portrait" data-print-copy="duplicate">Duplicate</button></div></div></details><button type="button" data-print-format="80mm">Print 80 mm slip</button><button type="button" data-print-format="a5">Print A5 receipt</button><p id="print-walkin-note" class="form-hint" hidden>Walk-in sale: the tax invoice will not show buyer details. Choose a customer before saving the sale.</p></div><div class="heading"><div><h1>Sales &amp; billing</h1><p>Find products, build a bill and take payment.</p></div></div>\r\n<div class="sales"><section class="panel"><div class="panel-head"><div><h2>Products</h2><p>Tap an item to add it to the bill <button id="product-add-sound" type="button" class="link" aria-pressed="true" aria-label="Product add sound on">Sound on</button></p></div><span id="product-count" class="pill">0 products</span></div><div class="product-search-row"><label class="search">⌕ <input id="item-search" placeholder="Search by product name or SKU"></label><button id="clear-product-search" type="button" class="secondary product-search-clear" hidden>Clear</button></div><div id="product-categories" class="product-categories" role="group" aria-label="Filter products by category"></div><div id="products" class="products">Loading products…</div></section>\r\n<section class="panel cart"><div class="panel-head"><div><h2>Current bill</h2><p id="cart-subtitle">No items yet</p></div><button id="clear-cart" class="link">Clear</button></div><label class="field">Customer <small>(optional unless credit sale)</small><select id="sale-customer"><option value="">Walk-in customer</option></select></label><div class="cart-labels"><span>ITEM / PRICE</span><span>QUANTITY</span><span>AMOUNT</span></div><div id="cart-lines" class="cart-lines"><div class="empty">Your bill is empty.<br><small>Choose a product to get started.</small></div></div>\r\n<label class="field whole-discount-field">Whole bill discount (₹) <small>Optional fixed amount</small><input id="whole-bill-discount" inputmode="decimal" placeholder="0.00"></label><div class="summary"><div><span>Pre-discount value</span><b id="pre-discount">₹0.00</b></div><div><span>Discount</span><b id="discount-total">₹0.00</b></div><div><span>Taxable amount</span><b id="taxable">₹0.00</b></div><div><span>GST</span><b id="tax">₹0.00</b></div><div><span>Round off</span><b id="round-off">₹0.00</b></div><div class="total"><span>Total due</span><b id="total">₹0.00</b></div></div><div class="tender-panel"><div class="tender-heading"><b>Payment methods</b><small>Amounts must add up to Total due.</small></div><div id="tender-rows"></div><button id="add-tender-row" type="button" class="secondary wide">Add payment method</button><div id="tender-total" class="tender-total">Assigned ₹0.00 · Remaining ₹0.00</div></div><div id="discount-approval" class="discount-approval" hidden></div><div id="pos-approval" class="discount-approval" hidden role="status"></div><div id="stock-approval" class="discount-approval" hidden role="status"></div><div id="credit-help" class="helper" hidden>Credit sales need a customer selected above.</div><button id="complete-sale" class="primary wide" disabled>Review bill to continue</button><button id="start-over-sale" class="secondary wide" type="button" hidden>Start over (check Bill history first)</button><p class="footnote">Bill totals are calculated by AxomKart before the sale is saved.</p></section></div></div><section id="sales-history" hidden><div class="heading"><div><h1>Bill history</h1><p>Find saved sales, reprint receipts, or record a return or void.</p></div><button type="button" class="secondary" id="bill-history-refresh">Refresh bills</button></div><section class="panel"><div class="panel-head"><div><h2>Saved bills</h2><p>Most recent bills first; up to 100 are loaded.</p></div><span id="bill-history-count" class="pill">0 bills</span></div><label class="search">⌕ <input id="bill-history-search" placeholder="Search bill number or customer"></label><div class="table-wrap"><table class="master-table bill-history-table"><thead><tr><th>BILL NO.</th><th>DATE</th><th>CUSTOMER</th><th>STATUS</th><th class="amount">TOTAL</th><th>ACTIONS</th></tr></thead><tbody id="bill-history-rows"><tr><td colspan="6" class="empty">Open Bill history to load saved bills.</td></tr></tbody></table></div></section><section class="panel bill-detail" id="bill-detail" hidden></section></section></section>\r\n<section id="receipts-view" hidden><div class="heading"><div><h1>Receipts &amp; khata</h1><p>Record customer payments and review balances due.</p></div></div>\r\n<div class="stats"><article><span>Customer balances</span><b id="balance-total">₹0.00</b><small>Outstanding across customers</small></article><article><span>Received today</span><b id="received-total">—</b><small>Receipt summary</small></article><article><span>On account</span><b id="on-account-total">₹0.00</b><small>Receipts not applied to bills</small></article></div>\r\n<div class="receipts"><section class="panel"><div class="panel-head"><div><h2>Customer balances</h2><p>Current balance and open credit</p></div></div><label class="search">⌕ <input id="customer-search" placeholder="Search customers"></label><div class="table-wrap"><table><thead><tr><th>CUSTOMER</th><th>PHONE</th><th>ON ACCOUNT</th><th>BALANCE DUE</th></tr></thead><tbody id="balances"></tbody></table></div></section>\r\n<section class="panel receipt"><div class="panel-head"><div><h2>Record receipt</h2><p>Save a payment from a customer</p></div></div><form id="receipt-form"><label class="field">Customer<select id="receipt-customer" required><option value="">Select customer</option></select></label><label class="field">Amount received<input id="receipt-amount" inputmode="decimal" placeholder="₹ 0.00" required></label><label class="field">Payment method<select id="receipt-mode"><option value="cash">Cash</option><option value="upi">UPI</option><option value="card">Card</option><option value="bank">Bank transfer</option></select></label><div class="allocation"><label class="field">Apply to an open bill <small>(optional)</small><select id="allocation-bill"><option value="">Leave on customer account</option></select></label><label id="allocation-wrap" class="field" hidden>Amount to apply<input id="allocation-amount" inputmode="decimal" placeholder="₹ 0.00"></label></div><button class="primary wide">Save receipt</button><p class="footnote">On-account receipts can be allocated to a bill later.</p></form></section></div>\r\n<section class="panel recent"><div class="panel-head"><div><h2>Recent receipts</h2><p>Latest customer payments</p></div></div><div class="table-wrap"><table><thead><tr><th>RECEIPT</th><th>DATE</th><th>CUSTOMER</th><th>METHOD</th><th>AMOUNT</th><th>ON ACCOUNT</th></tr></thead><tbody id="recent-receipts"></tbody></table></div></section></section><section id="stock-view" hidden><div class="heading"><div><h1>Stock &amp; expiry</h1><p>View stock on hand, manage expiry, and record stock adjustments or wastage.</p></div></div>\r\n<div class="master-layout"><section class="panel master-list"><div class="panel-head"><div><h2>Batches to watch</h2><p>Expired or expiring batches that still hold stock</p></div><label class="field">Within<select id="expiry-days"><option value="7">7 days</option><option value="30" selected>30 days</option><option value="60">60 days</op'... 34040 more characters,
+    expected: /app\.js\?v=pos-quantity-display-fix-20261211/,
+    operator: 'match',
+    diff: 'simple'
+  }
+
+test at tests\sale-checkout-idempotency.test.cjs:53:1
+✖ checkout helper loads before app.js while the print menu can cache-bust app.js independently (11.9321ms)
+  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  + actual - expected
+  
+  + 'gst-supply-20261213'
+  - 'pos-quantity-display-fix-20261211'
+  
+      at TestContext.<anonymous> (C:\Users\SKYNET\Documents\ChatGPT\AxomKartV4 Application\output\codex-rev3-update-review\frontend\tests\sale-checkout-idempotency.test.cjs:61:10)
+      at Test.runInAsyncScope (node:async_hooks:226:14)
+      at Test.run (node:internal/test_runner/test:1402:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:974:18)
+      at Test.postRun (node:internal/test_runner/test:1542:19)
+      at Test.run (node:internal/test_runner/test:1467:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:974:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 'gst-supply-20261213',
+    expected: 'pos-quantity-display-fix-20261211',
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
