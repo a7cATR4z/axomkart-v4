@@ -1026,3 +1026,121 @@ def test_upgrade_from_frozen_0006_adds_seller_and_category_columns_without_backf
                            "FROM bill_gst WHERE bill_id=1").fetchone() == (None, None, None, None)
     finally:
         con.close()
+
+
+# ---------- Slice 06: serial limit and approved titles ----------
+def _bill_for_serial_overflow(db, *, invoice_no="V4/26-27/000810"):
+    run(db, "INSERT INTO bills(invoice_no, bill_at, cashier_id, tax_mode, taxable, cgst, sgst, igst, round_off, "
+            "net_total, status) VALUES (?, ?, 2, 'inclusive', 20952, 524, 524, 0, 0, 22000, 'open')",
+        (invoice_no, now_ist()))
+    bill_id = q(db, "SELECT id FROM bills WHERE invoice_no=?", (invoice_no,))[0][0]
+    run(db, "INSERT INTO bill_gst(bill_id, rules_version, supply_route, supply_type, pos_state_code, shop_state_code, "
+            "shop_gstin, shop_name, shop_address, supply_category, recipient_type) "
+            "VALUES (?, 1, 'pickup', 'intra', '18', '18', ?, 'Test Shop', 'AT Road, Jorhat', 'regular_domestic', "
+            "'unregistered')", (bill_id, SHOP))
+    run(db, "INSERT INTO bill_lines(bill_id, line_no, item_id, product, hsn, qty_milli, unit_price, discount, taxable, "
+            "gst_rate_bp, cgst, sgst, igst, line_total, unit_cost, cogs, tax_class, uqc_code, unit_label) "
+            "VALUES (?, 1, ?, 'Tea Gold', '0902', 1000, 22000, 0, 20952, 500, 524, 524, 0, 22000, 18900, 18900, "
+            "'taxable', 'NOS', 'Pack')", (bill_id, TEA))
+    run(db, "INSERT INTO payments(bill_id, mode, amount) VALUES (?, 'cash', 22000)", (bill_id,))
+    run(db, "UPDATE bills SET status='posted' WHERE id=?", (bill_id,))
+    return bill_id, q(db, "SELECT id FROM bill_lines WHERE bill_id=?", (bill_id,))[0][0]
+
+
+def _return_side_effects(db):
+    return (q(db, "SELECT COUNT(*) FROM sales_returns"), q(db, "SELECT COUNT(*) FROM sales_return_lines"),
+            q(db, "SELECT COUNT(*) FROM stock_movements WHERE reason='sale_return'"),
+            q(db, "SELECT COUNT(*) FROM journal_entries WHERE source_type='sales_return'"),
+            q(db, "SELECT COUNT(*) FROM bill_voids"),
+            q(db, "SELECT document_type, next_number FROM document_sequences ORDER BY document_type"),
+            q(db, "SELECT COUNT(*) FROM idempotency_keys WHERE endpoint IN "
+                  "('POST /api/returns', 'POST /api/bills/{bill_id}/void')"))
+
+
+@pytest.mark.parametrize("series,prefix,expected,fs_fy", [
+    ("credit_note", "V4C/26-27/", "V4C/26-27/999999", "26-27"),
+    ("sale_invoice", "V4/26-27/", "V4/26-27/999999", "26-27"),
+])
+def test_serial_boundary_and_overflow_refuse_before_sequence_advances(shop, series, prefix, expected, fs_fy):
+    from app.db.engine import build_engine
+    from app.services.db import Db
+    from app.services.errors import ServiceError
+    from app.services.ledger import atomic
+
+    client, db = shop
+    cut_over(db)
+    engine = build_engine(f"sqlite:///{db.as_posix()}")
+
+    def take():
+        with engine.connect() as conn:
+            handle = Db(conn)
+            with atomic(handle, immediate=True):
+                return gst_supply.next_number(handle, series, "2027-03-31")
+
+    try:
+        key = f"{series}_20{fs_fy}"
+        run(db, "INSERT INTO document_sequences(document_type, prefix, next_number) VALUES (?, ?, 999999) "
+                "ON CONFLICT(document_type) DO UPDATE SET prefix=excluded.prefix, next_number=excluded.next_number",
+            (key, prefix))
+        assert take() == expected and len(expected) == (16 if series == "credit_note" else 15)
+        assert q(db, "SELECT next_number FROM document_sequences WHERE document_type=?", (key,)) == [(1000000,)]
+        with pytest.raises(ServiceError) as exc:
+            take()
+        assert exc.value.status_code == 409
+        assert "series is full" in exc.value.detail and "16" in exc.value.detail
+        assert q(db, "SELECT next_number FROM document_sequences WHERE document_type=?", (key,)) == [(1000000,)]
+    finally:
+        engine.dispose()
+
+
+def test_serial_overflow_refuses_bill_return_and_void_before_posting(shop):
+    client, db = shop
+    cut_over(db)
+    fy = gst_supply.financial_year(now_ist()[:10])
+    run(db, "INSERT INTO document_sequences(document_type, prefix, next_number) VALUES (?, ?, 1000000) "
+            "ON CONFLICT(document_type) DO UPDATE SET prefix=excluded.prefix, next_number=excluded.next_number",
+        (f"sale_invoice_20{fy}", f"V4/{fy}/"))
+    before_bill = (q(db, "SELECT COUNT(*) FROM bills"), q(db, "SELECT COUNT(*) FROM journal_entries"),
+                   q(db, "SELECT COUNT(*) FROM idempotency_keys"))
+    refused = bill(client, expect=409, key="gst-s06-serial-overflow")
+    assert "series is full" in refused["detail"]
+    assert (q(db, "SELECT COUNT(*) FROM bills"), q(db, "SELECT COUNT(*) FROM journal_entries"),
+            q(db, "SELECT COUNT(*) FROM idempotency_keys")) == before_bill
+    assert q(db, "SELECT next_number FROM document_sequences WHERE document_type=?",
+             (f"sale_invoice_20{fy}",)) == [(1000000,)]
+
+    bill_id, line_id = _bill_for_serial_overflow(db)
+    run(db, "INSERT INTO document_sequences(document_type, prefix, next_number) VALUES (?, ?, 1000000) "
+            "ON CONFLICT(document_type) DO UPDATE SET prefix=excluded.prefix, next_number=excluded.next_number",
+        (f"credit_note_20{fy}", f"V4C/{fy}/"))
+    before = _return_side_effects(db)
+    body = {"bill_id": bill_id, "cashier_id": 2, "refund_mode": "cash", "approved_by": 4,
+            "lines": [{"bill_line_id": line_id, "qty_milli": 1000}]}
+    returned = client.post("/api/returns", json=body, headers={"Idempotency-Key": "gst-s06-return-overflow"})
+    assert returned.status_code == 409 and "series is full" in returned.json()["detail"]
+    assert _return_side_effects(db) == before
+    voided = client.post(f"/api/bills/{bill_id}/void",
+                         json={"cashier_id": 2, "refund_mode": "cash", "approved_by": 4, "reason": "Cancelled"},
+                         headers={"Idempotency-Key": "gst-s06-void-overflow"})
+    assert voided.status_code == 409 and "series is full" in voided.json()["detail"]
+    assert _return_side_effects(db) == before
+    assert q(db, "SELECT next_number FROM document_sequences WHERE document_type=?",
+             (f"credit_note_20{fy}",)) == [(1000000,)]
+
+
+def test_document_titles_for_pure_approved_baskets(shop):
+    client, db = shop
+    for item_id, sku, tax_class in ((101, "S06-NIL", "nil_rated"), (102, "S06-EXE", "exempt"),
+                                    (103, "S06-NONGST", "non_gst")):
+        run(db, "INSERT INTO items(id, sku, name, unit, allow_fraction, sell_price, gst_rate_bp, hsn, tax_class) "
+                "VALUES (?, ?, ?, 'Pack', 0, 3000, 0, '1702', ?)", (item_id, sku, sku, tax_class))
+        buy(client, item_id, 10000, 1000, f"S06-{sku}")
+    cut_over(db)
+    for label, kwargs in (("registered", {"customer": 11}), ("unregistered", {})):
+        taxable = bill(client, lines=lines_of(TEA), **kwargs)
+        assert "TAX INVOICE" in client.get(f"/api/bills/{taxable['id']}/print?format=invoice_a5").text
+        for item_id in (101, 102, 103):
+            zero = bill(client, lines=lines_of(item_id), **kwargs)
+            html = client.get(f"/api/bills/{zero['id']}/print?format=invoice_a5").text
+            assert "BILL OF SUPPLY" in html and "INVOICE-CUM-BILL OF SUPPLY" not in html, label
+            assert "TAX INVOICE" not in html

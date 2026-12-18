@@ -186,15 +186,21 @@ def financial_year(day: str) -> str:
     return f"{start % 100:02d}-{(start + 1) % 100:02d}"
 
 
+SERIAL_MAX_LENGTH = 16
+SERIAL_MAX_NUMBER = 999999
+
+
 def next_number(db, series: str, day: str) -> str:
     """'sale_invoice' -> V4/26-27/000001, 'credit_note' -> V4C/26-27/000001. Taken inside the document's own transaction,
-    so a failed document rolls its number back."""
+    so a failed document rolls its number back. Rules 46(b) and 53(1A) limit the serial to 16 characters; overflow is
+    refused before the sequence can advance."""
     fy = financial_year(day)
     prefix = {"sale_invoice": "V4", "credit_note": "V4C"}[series] + f"/{fy}/"
     key = {"t": f"{series}_20{fy}", "p": prefix}
     db.execute("INSERT OR IGNORE INTO document_sequences(document_type, prefix, next_number) VALUES (:t, :p, 1)", key)
+    n = db.one("SELECT next_number AS n FROM document_sequences WHERE document_type = :t", key)["n"]
+    number = f"{prefix}{n:06d}"
+    if n > SERIAL_MAX_NUMBER or len(number) > SERIAL_MAX_LENGTH:
+        raise ServiceError(409, f"This year's {series.replace('_', ' ')} series is full at {SERIAL_MAX_LENGTH} characters")
     db.execute("UPDATE document_sequences SET next_number = next_number + 1 WHERE document_type = :t", key)
-    n = db.one("SELECT next_number - 1 AS n FROM document_sequences WHERE document_type = :t", key)["n"]
-    if n > 999999:
-        raise ServiceError(409, "This year's number series is full")
-    return f"{prefix}{n:06d}"
+    return number

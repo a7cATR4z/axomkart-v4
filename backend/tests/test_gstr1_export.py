@@ -931,3 +931,58 @@ def test_hsn_min_digits_missing_or_invalid_aato_never_permits(shopdb, monkeypatc
     preview2 = _preview(db, attestations={**ATT, "aato_band": "huge"})
     assert preview2["ready_to_download"] is False and preview2["payload"] is None
     assert any(b["code"] == "aato_band_missing" for b in preview2["blockers"])
+
+
+# ---------- Slice 06: HSN/UQC and Table 12/13 edge blockers ----------
+
+def test_oth_uqc_blocks_and_draft_correction_unblocks_table12(shopdb):
+    _client, db = shopdb
+    _bill_id, line_ids = add_bill(db, "V4/26-27/000001", gstin_value=AS,
+                                  lines=[line(cgst=250, sgst=250, uqc="OTH")])
+    first = _preview(db)
+    assert first["ready_to_download"] is False and first["payload"] is None
+    blocker = next(b for b in first["blockers"] if b["code"] == "uqc_oth_unverified")
+    assert blocker["category"] == "correctable_in_app"
+    assert blocker["line_id"] == line_ids[0]
+    assert blocker["correction"]["type"] == "draft_field"
+    _correct(db, user_id=1, role="owner", bill_line_id=line_ids[0], field="uqc_code",
+             new_value="NOS", reason="Pieces per unit verified")
+    assert q(db, "SELECT uqc_code FROM bill_lines WHERE id=?", (line_ids[0],)) == [("OTH",)]
+    second = _preview(db)
+    assert second["ready_to_download"] is True and second["blockers"] == []
+    assert second["payload"]["hsn"]["hsn_b2b"][0]["uqc"] == "NOS"
+
+
+def test_negative_b2cs_and_hsn_nets_keep_unmapped_blockers(shopdb):
+    _client, db = shopdb
+    bill_id, line_ids = add_bill(db, "V4/26-27/000001", day="2026-11-20", pos="18",
+                                 lines=[line(qty=1000, taxable=10000, cgst=250, sgst=250)])
+    add_return(db, bill_id, line_ids, number="V4C/26-27/000001", day="2026-12-06",
+               amounts=[(line_ids[0], 1000, 10000, 250, 250, 0)])
+    preview = _preview(db)
+    assert preview["ready_to_download"] is False and preview["payload"] is None
+    codes = {b["code"] for b in preview["blockers"]}
+    assert {"b2cs_negative_net", "hsn_negative_net"} <= codes
+    for blocker in preview["blockers"]:
+        if blocker["code"] in ("b2cs_negative_net", "hsn_negative_net"):
+            assert blocker["category"] == "not_yet_mapped"
+            assert blocker["correction"]["type"] == "none"
+            assert "verified sample" in blocker["correction"]["route"]
+
+
+def test_mixed_non_gst_and_unresolved_classification_blockers(shopdb):
+    _client, db = shopdb
+    add_bill(db, "V4/26-27/000001", day="2026-12-05", pos="18",
+             lines=[line(cgst=250, sgst=250),
+                    line(item_id=DAL, qty=1000, taxable=5000, rate_bp=0, tax_class="non_gst")])
+    add_bill(db, "V4/26-27/000002", day="2026-12-06", pos="18",
+             lines=[line(item_id=DAL, qty=1000, taxable=5000, rate_bp=0, tax_class=None)])
+    preview = _preview(db)
+    assert preview["ready_to_download"] is False and preview["payload"] is None
+    by_code = {b["code"]: b for b in preview["blockers"]}
+    assert "mixed_zero_lines" in by_code and "unresolved_zero_line" in by_code
+    mixed = by_code["mixed_zero_lines"]
+    assert mixed["invoice_no"] == "V4/26-27/000001" and mixed["category"] == "not_yet_mapped"
+    unresolved = by_code["unresolved_zero_line"]
+    assert unresolved["invoice_no"] == "V4/26-27/000002"
+    assert unresolved["category"] == "correctable_in_app" and unresolved["correction"]["type"] == "reclassify"
