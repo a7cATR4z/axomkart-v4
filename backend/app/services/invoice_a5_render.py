@@ -181,8 +181,9 @@ def _item_page_row_heights(count: int, limit: int, orientation: str, inline_tail
 
 def _seller(data) -> str:
     shop = data["shop"]
+    trade = f'<span class="trade-name" data-row="shop_trade_name">{_e(shop["trade_name"])}</span>' if shop.get("trade_name") else ""
     tagline = f'<span class="tagline">{_e(shop["tagline"])}</span>' if shop["tagline"] else ""
-    rows = [f'<div class="namerow"><h2>{_e(shop["name"])}</h2>{tagline}</div>']
+    rows = [f'<div class="namerow"><h2>{_e(shop["name"])}</h2>{trade}{tagline}</div>']
     rows.append(f'<div>{_multiline(shop["address"])}</div>')
     ids = f'<span>GSTIN: {_e(shop["gstin"])}</span>'
     if shop["pan"]:

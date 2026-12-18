@@ -23,7 +23,7 @@ COPY_ORIGINAL = "ORIGINAL FOR RECIPIENT"
 COPY_DUPLICATE = "DUPLICATE"
 
 SHOP_KEYS = (
-    "shop_name", "shop_tagline", "shop_address", "shop_gstin", "shop_phone", "shop_email", "shop_fssai",
+    "shop_name", "shop_trade_name", "shop_tagline", "shop_address", "shop_gstin", "shop_phone", "shop_email", "shop_fssai",
     "shop_bank_name", "shop_account_name", "shop_account_number", "shop_ifsc", "shop_bank_branch",
 )
 MODE_LABELS = {"cash": "Cash", "upi": "UPI", "card": "Card", "other": "Other"}
@@ -105,6 +105,20 @@ def missing_shop_details(shop: dict) -> list[str]:
     return [label for key, label in names if not str(shop.get(key) or "").strip()]
 
 
+SELLER_SNAPSHOT_FIELDS = (("shop_name", "shop name"), ("shop_address", "shop address"), ("shop_gstin", "GSTIN"))
+
+
+def missing_seller_snapshot(gst: dict) -> list[str]:
+    return [label for key, label in SELLER_SNAPSHOT_FIELDS if not str(gst.get(key) or "").strip()]
+
+
+def seller_snapshot_error(missing: list[str], document: str = "invoice") -> ServiceError:
+    what = missing[0] if len(missing) == 1 else ", ".join(missing[:-1]) + " and " + missing[-1]
+    verb = "is" if len(missing) == 1 else "are"
+    return ServiceError(409, f"This {document} cannot be printed: the saved seller snapshot is incomplete "
+                            f"(the shop {what} {verb} missing). The saved snapshot is not edited.")
+
+
 def _split_date_time(bill_at) -> tuple[str, str]:
     text = str(bill_at or "")
     day, _, clock = text.partition(" ")
@@ -153,14 +167,19 @@ def build_invoice(db, bill: dict, copy: str) -> dict:
     if bill["status"] != "posted":
         raise ServiceError(409, "Only a posted sale can be printed")
     shop = load_shop(db)
-    missing = missing_shop_details(shop)
-    if missing:
-        what = missing[0] if len(missing) == 1 else ", ".join(missing[:-1]) + " and " + missing[-1]
-        verb = "is" if len(missing) == 1 else "are"
-        raise ServiceError(409, f"This invoice cannot be printed yet: the shop {what} {verb} not set. "
-                                "Ask the owner to enter them under Company profile.")
     lines = bill["lines"]
     gst = bill.get("gst")          # sale-time snapshot; None for a legacy bill
+    if gst is not None:
+        missing = missing_seller_snapshot(gst)
+        if missing:
+            raise seller_snapshot_error(missing)
+    else:
+        missing = missing_shop_details(shop)
+        if missing:
+            what = missing[0] if len(missing) == 1 else ", ".join(missing[:-1]) + " and " + missing[-1]
+            verb = "is" if len(missing) == 1 else "are"
+            raise ServiceError(409, f"This invoice cannot be printed yet: the shop {what} {verb} not set. "
+                                    "Ask the owner to enter them under Company profile.")
     if gst is None and (int(bill.get("igst") or 0) > 0 or any(int(line.get("igst") or 0) > 0 for line in lines)):
         raise ServiceError(409, "This sale has IGST saved, which the A5 tax invoice cannot show. Use the receipt.")
 
@@ -182,6 +201,9 @@ def build_invoice(db, bill: dict, copy: str) -> dict:
     walk_in = customer is None
     if gst is not None:          # everything about the parties and the tax comes from the snapshot, never current masters
         gstin, pos_state = gst["shop_gstin"], gst["pos_state_code"]
+        shop["shop_name"] = str(gst["shop_name"]).strip()
+        shop["shop_address"] = str(gst["shop_address"]).strip()
+        shop["shop_trade_name"] = str(gst.get("shop_trade_name") or "").strip()
         shop["state_code"] = gst["shop_state_code"]
         state_code = gst["recipient_state_code"] or (None if gst["delivery_address"] else gst["pos_state_code"])
         buyer = {
@@ -204,7 +226,8 @@ def build_invoice(db, bill: dict, copy: str) -> dict:
         "copy_label": COPY_ORIGINAL if copy == "original" else COPY_DUPLICATE,
         "is_duplicate": copy != "original",
         "shop": {
-            "name": shop["shop_name"].strip(), "tagline": shop.get("shop_tagline", "").strip(),
+            "name": shop["shop_name"].strip(), "trade_name": shop.get("shop_trade_name", "").strip(),
+            "tagline": shop.get("shop_tagline", "").strip(),
             "address": shop["shop_address"].strip(), "gstin": gstin,
             "state": state_line(shop["state_code"]),
             "pan": gstin[2:12] if len(gstin) >= 12 else "",

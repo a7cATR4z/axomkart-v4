@@ -9,6 +9,7 @@ GST_FILING_SQL = SQL_DIR / "0003_gst_filing_controls.sql"
 GST_DRAFT_SQL = SQL_DIR / "0004_gst_draft_corrections.sql"
 GST_DRAFT_BILL_SQL = SQL_DIR / "0005_gst_draft_bill_corrections.sql"
 SALES_RETURN_CREDIT_SQL = SQL_DIR / "0006_sales_return_credit.sql"
+GST_SELLER_SNAPSHOT_SQL = SQL_DIR / "0007_gst_seller_snapshot_category.sql"
 
 
 def statements(script: str) -> list[str]:
@@ -51,6 +52,10 @@ def apply_sales_return_credit(con: sqlite3.Connection) -> None:
     _apply(con, SALES_RETURN_CREDIT_SQL)
 
 
+def apply_gst_seller_snapshot_category(con: sqlite3.Connection) -> None:
+    _apply(con, GST_SELLER_SNAPSHOT_SQL)
+
+
 def upgrade_to_head(con: sqlite3.Connection, revision: str) -> None:
     """Every step an older revision still needs. The caller owns the one transaction around all of them."""
     if revision == "0001_schema_baseline":
@@ -62,5 +67,10 @@ def upgrade_to_head(con: sqlite3.Connection, revision: str) -> None:
     if revision in ("0001_schema_baseline", "0002_gst_supply", "0003_gst_filing_controls",
                     "0004_gst_draft_corrections"):
         apply_gst_draft_bill_corrections(con)
-    if revision != "0006_sales_return_credit":
+    if revision in ("0001_schema_baseline", "0002_gst_supply", "0003_gst_filing_controls",
+                    "0004_gst_draft_corrections", "0005_gst_draft_bill_corrections"):
         apply_sales_return_credit(con)
+    if revision in ("0001_schema_baseline", "0002_gst_supply", "0003_gst_filing_controls",
+                    "0004_gst_draft_corrections", "0005_gst_draft_bill_corrections",
+                    "0006_sales_return_credit"):
+        apply_gst_seller_snapshot_category(con)

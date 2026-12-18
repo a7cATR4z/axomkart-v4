@@ -470,10 +470,10 @@ def test_bank_details_are_added_without_schema_or_dependency_changes():
     def sha(path):
         return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
 
-    assert sha(services / "invoice_a5_render.py") == "72fcb818c00afaf481a90b6e18c66c3143b59a39f7659c714c00e7c536dfa5a7"
-    assert sha(services / "invoice_data.py") == "3ff81e8313947cc84c378ef2781a650cc6f5976acf3b15cdb71be38487d1c680"
+    assert sha(services / "invoice_a5_render.py") == "4194bafb2d19193f1641caa9f7ee64e78c155eb00af80b9a8e13580fc7f3bc43"
+    assert sha(services / "invoice_data.py") == "05d1a6d58ef988c7de562e88e3d205df6790cbb8c96bf7a08e831dd1620746ed"
     assert sha(services / "return_note_render.py") == "d219f7501403aaa0facbe6c6b850c52d8578c07d149ad64b6be7df150452b274"
-    assert sha(BACKEND / "app" / "api" / "company_profile.py") == "a0e233d887ff5c98ef134459b69ff9eef8a7e40a407169dc2c145ec2836880fe"
+    assert sha(BACKEND / "app" / "api" / "company_profile.py") == "a4f9494a0e811b56c612379d708e7c877af0164dc8ac0738b4e7028e9ebfb7ec"
     assert hashlib.sha256((ROOT / "schema.sql").read_bytes()).hexdigest() in (ROOT / "FROZEN_SCHEMA_SHA256.txt").read_text().lower()
     versions = sorted(p.name for p in (BACKEND / "alembic" / "versions").glob("*.py") if p.name != "__init__.py")
     assert versions == [
@@ -482,7 +482,8 @@ def test_bank_details_are_added_without_schema_or_dependency_changes():
         "0003_gst_filing_controls.py",
         "0004_gst_draft_corrections.py",
         "0005_gst_draft_bill_corrections.py",
-        "0006_sales_return_credit.py"]
+        "0006_sales_return_credit.py",
+        "0007_gst_seller_snapshot_category.py"]
     assert (ROOT / "requirements.txt").read_text().split() == [
         "fastapi==0.115.12", "uvicorn[standard]==0.34.2", "SQLAlchemy==2.0.41", "alembic==1.16.1", "pytest==8.4.0",
         "httpx==0.28.1", "openpyxl==3.1.5"]
@@ -493,7 +494,7 @@ def test_no_logo_image_is_emitted_and_company_profile_keys_are_complete(env):
         html = printed(env, env["bills"]["mixed"], fmt)
         assert "<img" not in html and "data:image" not in html
     from app.api.company_profile import PROFILE_KEYS
-    assert PROFILE_KEYS == ("shop_name", "shop_address", "shop_gstin", "shop_gst_state_code",
+    assert PROFILE_KEYS == ("shop_name", "shop_trade_name", "shop_address", "shop_gstin", "shop_gst_state_code",
                             "shop_phone", "shop_email", "shop_tagline", "shop_fssai",
                             "shop_bank_name", "shop_account_name", "shop_account_number", "shop_ifsc",
                             "shop_bank_branch")

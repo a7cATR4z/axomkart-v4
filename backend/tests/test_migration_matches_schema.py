@@ -62,4 +62,4 @@ def test_alembic_records_version_and_second_upgrade_is_a_noop(tmp_path: Path):
         assert result.returncode == 0, result.stdout
     with sqlite3.connect(db) as connection:
         rows = connection.execute("SELECT version_num FROM alembic_version").fetchall()
-    assert rows == [("0006_sales_return_credit",)]
+    assert rows == [("0007_gst_seller_snapshot_category",)]

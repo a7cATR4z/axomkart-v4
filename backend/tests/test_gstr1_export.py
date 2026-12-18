@@ -78,7 +78,8 @@ def _totals(lines):
 
 
 def add_bill(db, number, *, day="2026-12-05", gstin_value=None, pos="18", supply_type="intra",
-             route="pickup", lines, round_off=0):
+             route="pickup", lines, round_off=0, shop_name="Test Shop", shop_address="AT Road, Jorhat",
+             supply_category="regular_domestic"):
     """Insert one open bill + snapshot + lines, then post it (real DB triggers apply)."""
     totals = _totals(lines)
     net = totals["taxable"] + totals["cgst"] + totals["sgst"] + totals["igst"] + round_off
@@ -88,9 +89,11 @@ def add_bill(db, number, *, day="2026-12-05", gstin_value=None, pos="18", supply
                  totals["igst"], round_off, net))
     registered = gstin_value is not None
     run(db, "INSERT INTO bill_gst(bill_id, rules_version, supply_route, supply_type, pos_state_code, shop_state_code, "
-            "shop_gstin, recipient_type, recipient_name, recipient_address, recipient_gstin, recipient_state_code, "
-            "delivery_address, delivery_state_code) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        (bill_id, 1, route, supply_type, pos, "18", SHOP, "registered" if registered else "unregistered",
+            "shop_gstin, shop_name, shop_trade_name, shop_address, supply_category, recipient_type, recipient_name, "
+            "recipient_address, recipient_gstin, recipient_state_code, delivery_address, delivery_state_code) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (bill_id, 1, route, supply_type, pos, "18", SHOP, shop_name, None, shop_address, supply_category,
+         "registered" if registered else "unregistered",
          "Buyer" if registered else None, "1 Road" if registered else None, gstin_value,
          gstin_value[:2] if registered else None,
          "2 Road" if route == "delivery" else None, pos if route == "delivery" else None))
@@ -307,6 +310,47 @@ def test_legacy_bill_without_snapshot_blocks(shopdb):
     run(db, "INSERT INTO bills(invoice_no, bill_at, cashier_id, tax_mode, taxable, net_total, status) "
             "VALUES ('INV-1','2026-12-05 09:00:00',2,'inclusive',0,0,'posted')")
     assert "without a GST snapshot" in blocked(db)
+
+
+def test_incomplete_seller_snapshot_blocks_export(shopdb):
+    _client, db = shopdb
+    add_bill(db, "V4/26-27/000001", gstin_value=AS, lines=[line(cgst=250, sgst=250)], shop_name=None)
+    assert "incomplete seller snapshot" in blocked(db)
+
+
+def test_incomplete_seller_snapshot_on_return_blocks_export(shopdb):
+    _client, db = shopdb
+    bill_id, line_ids = add_bill(db, "V4/26-27/000001", gstin_value=AS, lines=[line(cgst=250, sgst=250)],
+                                 shop_address=None)
+    add_return(db, bill_id, line_ids, number="V4C/26-27/000001",
+               amounts=[(line_ids[0], 100, 1000, 0, 0, 0)])
+    assert "incomplete seller snapshot" in blocked(db)
+
+
+def test_missing_supply_category_blocks_export(shopdb):
+    _client, db = shopdb
+    add_bill(db, "V4/26-27/000001", gstin_value=AS, lines=[line(cgst=250, sgst=250)], supply_category=None)
+    assert "supply_category" in blocked(db)
+
+
+def test_missing_supply_category_on_return_blocks_export(shopdb):
+    _client, db = shopdb
+    # The original bill is in an earlier period, so only the return blocker can fire.
+    bill_id, line_ids = add_bill(db, "V4/26-27/000001", day="2026-11-20", gstin_value=AS,
+                                 lines=[line(cgst=250, sgst=250)], supply_category=None)
+    add_return(db, bill_id, line_ids, number="V4C/26-27/000001", day="2026-12-06",
+               amounts=[(line_ids[0], 100, 1000, 0, 0, 0)])
+    from app.db.engine import build_engine
+    from app.services.db import Db
+    engine = build_engine(f"sqlite:///{Path(db).as_posix()}")
+    try:
+        with engine.connect() as conn:
+            with pytest.raises(ServiceError) as exc:
+                gst_export.build_gstr1(Db(conn), "month", "2026-12", attestations=ATT)
+    finally:
+        engine.dispose()
+    codes = {b["code"] for b in exc.value.blockers}
+    assert "missing_supply_category_return" in codes and "missing_supply_category" not in codes
 
 
 def test_filed_period_blocks(shopdb):

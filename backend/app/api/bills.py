@@ -105,6 +105,10 @@ def print_bill(bill_id: int, format: Literal["80mm", "a5", "invoice_a5", "invoic
                copy: Literal["original", "duplicate"] = "duplicate", db=Depends(get_db)):
     try:
         bill = billing.get_bill(db, bill_id)
+        if bill.get("gst") is not None:
+            missing = invoice_data.missing_seller_snapshot(bill["gst"])
+            if missing:
+                raise invoice_data.seller_snapshot_error(missing)
         if format in ("invoice_a5", "invoice_a5_portrait"):
             orientation = "portrait" if format == "invoice_a5_portrait" else "landscape"
             return HTMLResponse(invoice_a5_render.render_invoice_a5(

@@ -5,7 +5,7 @@ posted return of everything still unreturned, plus a bill_voids row (spec 5 rule
 as returns reduce the eligible amount paid on the bill.
 """
 from app.services.errors import ServiceError
-from app.services import auth, c6_support as support, gst_supply
+from app.services import auth, c6_support as support, gst_supply, invoice_data
 from app.services.ledger import atomic, next_document_no, now_ist, post_journal, require_active_user
 from app.services.sales_math import return_line_amounts
 
@@ -40,6 +40,21 @@ def _get_bill(db, bill_id: int) -> dict:
     if bill["status"] != "posted":
         raise ServiceError(400, "Only a posted bill can be returned")
     return bill
+
+
+def _refuse_incomplete_gst_seller_snapshot(db, bill: dict) -> None:
+    """A GST return or void copies the original bill's seller snapshot, so refuse before any number or write."""
+    gst = db.one("SELECT shop_name, shop_address, shop_gstin FROM bill_gst WHERE bill_id = :b", {"b": bill["id"]})
+    if gst is None:                 # non-GST bill: existing behaviour
+        return
+    missing = invoice_data.missing_seller_snapshot(gst)
+    if not missing:
+        return
+    what = missing[0] if len(missing) == 1 else ", ".join(missing[:-1]) + " and " + missing[-1]
+    verb = "is" if len(missing) == 1 else "are"
+    raise ServiceError(409, f"Invoice {bill['invoice_no']} cannot be returned or voided: the original bill's saved seller "
+                            f"snapshot is incomplete (the shop {what} {verb} missing). The saved snapshot is never edited or "
+                            f"backfilled. Ask the owner or accountant to handle this bill outside the app.")
 
 
 def _role(db, user_id: int) -> str:
@@ -227,6 +242,7 @@ def create_return(db, body: dict, idempotency_key: str | None) -> tuple[dict, bo
         if prior is not None:
             return prior, True
         bill = _get_bill(db, body["bill_id"])
+        _refuse_incomplete_gst_seller_snapshot(db, bill)
         _check_staff(db, body.get("approved_by"))
         refusal = _verify_approver(db, body["cashier_id"], body.get("approved_by"), body.get("approver_pin"))
         if refusal is None:
@@ -259,6 +275,7 @@ def void_bill(db, bill_id: int, body: dict, idempotency_key: str | None) -> tupl
         if prior is not None:
             return prior, True
         bill = _get_bill(db, bill_id)
+        _refuse_incomplete_gst_seller_snapshot(db, bill)
         _check_staff(db, body.get("approved_by"))
         refusal = _verify_approver(db, body["voided_by"], body.get("approved_by"), body.get("approver_pin"))
         if refusal is None:

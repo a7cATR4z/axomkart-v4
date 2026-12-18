@@ -1411,7 +1411,7 @@ def test_posting_into_a_closed_year_stays_blocked_by_the_lock(env, clock):
 # =====================================================================
 def test_the_frozen_schema_is_byte_identical(env):
     digest = hashlib.sha256((ROOT / "schema.sql").read_bytes()).hexdigest()
-    assert digest == "8651f4c00c46b0cbd4dc0be30d405cc13a930dc8b0c0cd8d0f8037ef023f9dab"
+    assert digest == "626d7bd4ef94d27a2291d89b37a1c6ee7b1a4b855d536d3ed7f1c0104655d96e"
 
 
 def test_c6_adds_no_database_objects(env):

@@ -89,9 +89,11 @@ def print_credit_note(return_id: int, db=Depends(get_db)):
     party_name = customer["name"] if customer else "Walk-in customer"
     party_details = [customer.get("code"), customer.get("phone"), customer.get("address")] if customer else []
     if gst is not None:          # parties and place of supply as saved with the original sale
-        shop = invoice_data.load_shop(db)
-        tax = {"shop_name": shop.get("shop_name"), "shop_address": shop.get("shop_address"), "shop_gstin": gst["shop_gstin"],
-               "place_of_supply": state_line(gst["pos_state_code"])}
+        missing = invoice_data.missing_seller_snapshot(gst)
+        if missing:
+            raise invoice_data.seller_snapshot_error(missing, "credit note")
+        tax = {"shop_name": str(gst["shop_name"]).strip(), "shop_address": str(gst["shop_address"]).strip(),
+               "shop_gstin": gst["shop_gstin"], "place_of_supply": state_line(gst["pos_state_code"])}
         party_name = gst["recipient_name"] or "Walk-in customer"
         party_details = [f"GSTIN {gst['recipient_gstin']}" if gst["recipient_gstin"] else None, gst["recipient_address"],
                          f"State: {state_line(gst['recipient_state_code'])}" if gst["recipient_state_code"] else None,

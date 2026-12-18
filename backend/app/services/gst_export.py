@@ -192,6 +192,77 @@ def _load(db, start: str, end: str):
                                current_value={"count": int(legacy_returns), "examples": examples},
                                correction={"type": "none", "route": legacy_route}))
 
+    incomplete_seller_bills = db.one(
+        "SELECT COUNT(*) AS n FROM bills b JOIN bill_gst g ON g.bill_id=b.id "
+        "WHERE b.status='posted' AND substr(b.bill_at,1,10) BETWEEN :s AND :e "
+        "AND (trim(COALESCE(g.shop_name,''))='' OR trim(COALESCE(g.shop_address,''))='')",
+        {"s": start, "e": end})["n"]
+    if incomplete_seller_bills:
+        examples = [r["invoice_no"] for r in db.all(
+            "SELECT b.invoice_no FROM bills b JOIN bill_gst g ON g.bill_id=b.id "
+            "WHERE b.status='posted' AND substr(b.bill_at,1,10) BETWEEN :s AND :e "
+            "AND (trim(COALESCE(g.shop_name,''))='' OR trim(COALESCE(g.shop_address,''))='') ORDER BY b.id LIMIT 3",
+            {"s": start, "e": end})]
+        blockers.append(_block("incomplete_seller_snapshot", CAT_SOURCE,
+                               f"{incomplete_seller_bills} posted bill(s) have an incomplete seller snapshot "
+                               f"(missing shop name or address) in the period",
+                               invoice_no=examples[0] if examples else None,
+                               current_value={"count": int(incomplete_seller_bills), "examples": examples},
+                               correction={"type": "none", "route": "The saved seller snapshot is incomplete and is never "
+                                                                       "edited or backfilled; handle this period outside the draft."}))
+    incomplete_seller_returns = db.one(
+        "SELECT COUNT(*) AS n FROM sales_returns r JOIN bills b ON b.id=r.bill_id JOIN bill_gst g ON g.bill_id=b.id "
+        "WHERE r.status='posted' AND substr(r.return_at,1,10) BETWEEN :s AND :e "
+        "AND (trim(COALESCE(g.shop_name,''))='' OR trim(COALESCE(g.shop_address,''))='')",
+        {"s": start, "e": end})["n"]
+    if incomplete_seller_returns:
+        examples = [r["return_no"] for r in db.all(
+            "SELECT r.return_no FROM sales_returns r JOIN bills b ON b.id=r.bill_id JOIN bill_gst g ON g.bill_id=b.id "
+            "WHERE r.status='posted' AND substr(r.return_at,1,10) BETWEEN :s AND :e "
+            "AND (trim(COALESCE(g.shop_name,''))='' OR trim(COALESCE(g.shop_address,''))='') ORDER BY r.id LIMIT 3",
+            {"s": start, "e": end})]
+        blockers.append(_block("incomplete_seller_snapshot_return", CAT_SOURCE,
+                               f"{incomplete_seller_returns} posted return(s) are on a bill with an incomplete seller snapshot "
+                               f"in the period",
+                               current_value={"count": int(incomplete_seller_returns), "examples": examples},
+                               correction={"type": "none", "route": "The saved seller snapshot is incomplete and is never "
+                                                                       "edited or backfilled; handle this period outside the draft."}))
+    missing_category_bills = db.one(
+        "SELECT COUNT(*) AS n FROM bills b JOIN bill_gst g ON g.bill_id=b.id "
+        "WHERE b.status='posted' AND substr(b.bill_at,1,10) BETWEEN :s AND :e "
+        "AND (g.supply_category IS NULL OR g.supply_category <> 'regular_domestic')",
+        {"s": start, "e": end})["n"]
+    if missing_category_bills:
+        examples = [r["invoice_no"] for r in db.all(
+            "SELECT b.invoice_no FROM bills b JOIN bill_gst g ON g.bill_id=b.id "
+            "WHERE b.status='posted' AND substr(b.bill_at,1,10) BETWEEN :s AND :e "
+            "AND (g.supply_category IS NULL OR g.supply_category <> 'regular_domestic') ORDER BY b.id LIMIT 3",
+            {"s": start, "e": end})]
+        blockers.append(_block("missing_supply_category", CAT_SOURCE,
+                               f"{missing_category_bills} posted bill(s) have no verified supply_category "
+                               f"(legacy snapshot; not backfilled) in the period",
+                               invoice_no=examples[0] if examples else None,
+                               current_value={"count": int(missing_category_bills), "examples": examples},
+                               correction={"type": "none", "route": "The saved supply category is missing and is never "
+                                                                       "backfilled; handle this period outside the draft."}))
+    missing_category_returns = db.one(
+        "SELECT COUNT(*) AS n FROM sales_returns r JOIN bills b ON b.id=r.bill_id JOIN bill_gst g ON g.bill_id=b.id "
+        "WHERE r.status='posted' AND substr(r.return_at,1,10) BETWEEN :s AND :e "
+        "AND (g.supply_category IS NULL OR g.supply_category <> 'regular_domestic')",
+        {"s": start, "e": end})["n"]
+    if missing_category_returns:
+        examples = [r["return_no"] for r in db.all(
+            "SELECT r.return_no FROM sales_returns r JOIN bills b ON b.id=r.bill_id JOIN bill_gst g ON g.bill_id=b.id "
+            "WHERE r.status='posted' AND substr(r.return_at,1,10) BETWEEN :s AND :e "
+            "AND (g.supply_category IS NULL OR g.supply_category <> 'regular_domestic') ORDER BY r.id LIMIT 3",
+            {"s": start, "e": end})]
+        blockers.append(_block("missing_supply_category_return", CAT_SOURCE,
+                               f"{missing_category_returns} posted return(s) are on a bill with no verified supply_category "
+                               f"in the period",
+                               current_value={"count": int(missing_category_returns), "examples": examples},
+                               correction={"type": "none", "route": "The saved supply category is missing and is never "
+                                                                       "backfilled; handle this period outside the draft."}))
+
     bills = []
     for bill in db.all(
             "SELECT b.id, b.invoice_no, substr(b.bill_at,1,10) AS bill_date, b.taxable, b.cgst, b.sgst, b.igst, "

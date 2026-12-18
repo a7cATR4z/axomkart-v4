@@ -14,6 +14,7 @@ from app.services.place_of_supply import shop_state_code
 
 RULES_VERSION = 1
 CUTOVER_KEY = "gst_cutover_at"
+SUPPLY_CATEGORY_REGULAR_DOMESTIC = "regular_domestic"
 FULL_DETAILS_FROM_PAISE = 5_000_000          # conservative app buyer-details threshold (Rs 50,000)
 NOT_SELECTABLE = ("25", "28", "97", "99")     # retired or special codes; verify the list against the portal
 SELECTABLE_STATES = tuple((code, name) for code, name in STATES if code not in NOT_SELECTABLE)
@@ -65,10 +66,29 @@ def shop_identity(db) -> tuple[str, str]:
     return gstin, state
 
 
+def seller_snapshot(db) -> dict:
+    """Legal seller name and address are required; the trade/display name is optional."""
+    rows = db.all("SELECT key, value FROM settings WHERE key IN ('shop_name', 'shop_trade_name', 'shop_address')")
+    values = {row["key"]: ("" if row["value"] is None else str(row["value"]).strip()) for row in rows}
+    missing = []
+    if not values.get("shop_name"):
+        missing.append("legal shop name")
+    if not values.get("shop_address"):
+        missing.append("shop address")
+    if missing:
+        raise ServiceError(409, "Set the " + " and ".join(missing) + " under Company profile before billing")
+    return {"shop_name": values["shop_name"], "shop_trade_name": values.get("shop_trade_name") or None,
+            "shop_address": values["shop_address"]}
+
+
 def resolve(db, supply: dict | None, customer: dict | None) -> dict:
     """The sale-time GST snapshot, without bill_id. Refuses; never asks for an approval to override tax determination."""
     supply = supply or {}
+    category = supply.get("supply_category")
+    if category not in (None, SUPPLY_CATEGORY_REGULAR_DOMESTIC):
+        raise ServiceError(400, "Only regular domestic supplies can be billed; special supplies are not supported")
     shop_gstin, shop_state = shop_identity(db)
+    seller = seller_snapshot(db)
     route = supply.get("route") or "pickup"
     name, address = _text(supply.get("recipient_name")), _text(supply.get("recipient_address"))
     bill_state = clean_state(supply.get("recipient_state_code"), "billing address")
@@ -109,6 +129,7 @@ def resolve(db, supply: dict | None, customer: dict | None) -> dict:
     return {"rules_version": RULES_VERSION, "supply_route": route,
             "supply_type": "intra" if pos == shop_state else "inter", "pos_state_code": pos,
             "shop_state_code": shop_state, "shop_gstin": shop_gstin,
+            **seller, "supply_category": SUPPLY_CATEGORY_REGULAR_DOMESTIC,
             "recipient_type": "registered" if gstin else "unregistered", "recipient_name": name,
             "recipient_address": address, "recipient_gstin": gstin or None, "recipient_state_code": bill_state,
             "delivery_address": delivery, "delivery_state_code": delivery_state}

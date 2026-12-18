@@ -492,7 +492,7 @@ def test_expected_alembic_revision_is_the_alembic_head():
 
 
 def test_schema_hash_used_by_the_tool_is_the_frozen_hash():
-    assert br.schema_sha256() == "8651f4c00c46b0cbd4dc0be30d405cc13a930dc8b0c0cd8d0f8037ef023f9dab"
+    assert br.schema_sha256() == "626d7bd4ef94d27a2291d89b37a1c6ee7b1a4b855d536d3ed7f1c0104655d96e"
 
 
 def test_the_service_module_uses_only_the_standard_library_and_the_auth_helper():

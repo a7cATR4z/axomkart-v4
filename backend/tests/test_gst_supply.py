@@ -414,6 +414,8 @@ def test_each_frozen_schema_is_the_previous_one_followed_by_its_migration_sql():
     assert five == four + schema_upgrade.GST_DRAFT_BILL_SQL.read_bytes()
     six = (ROOT / "schema_0006_frozen.sql").read_bytes()
     assert six == five + schema_upgrade.SALES_RETURN_CREDIT_SQL.read_bytes()
+    seven = (ROOT / "schema_0007_frozen.sql").read_bytes()
+    assert seven == six + schema_upgrade.GST_SELLER_SNAPSHOT_SQL.read_bytes()
 
 
 def test_upgrade_from_0001_keeps_data(tmp_path):
@@ -421,7 +423,7 @@ def test_upgrade_from_0001_keeps_data(tmp_path):
     result = alembic(path)
     assert result.returncode == 0, result.stderr
     after = objects(path)
-    assert after[1] == [("0006_sales_return_credit",)] and after[2][0][2] == "Kept"
+    assert after[1] == [("0007_gst_seller_snapshot_category",)] and after[2][0][2] == "Kept"
 
 
 def test_a_failure_in_the_last_statement_rolls_the_whole_migration_back(tmp_path):
@@ -477,7 +479,7 @@ def test_an_older_archive_restores_upgraded(tmp_path):
     result = br.verify_archive(archive)
     assert result.restorable and result.alembic_revision == "0001_schema_baseline"
     folder = br.restore_to_folder(archive, tmp_path / "restored").folder
-    assert rows(folder / br.DB_MEMBER, "SELECT version_num FROM alembic_version") == [("0006_sales_return_credit",)]
+    assert rows(folder / br.DB_MEMBER, "SELECT version_num FROM alembic_version") == [("0007_gst_seller_snapshot_category",)]
     assert rows(folder / br.DB_MEMBER, "SELECT name, delivery_address FROM customers") == [("Kept", None)]
 
 
@@ -492,8 +494,67 @@ def test_a_failed_restore_upgrade_restores_nothing(tmp_path, monkeypatch):
     assert not (tmp_path / "restored" / br.DB_MEMBER).exists()
 
 
+def archive_from_0006(tmp_path):
+    db = tmp_path / "v6.db"
+    con = sqlite3.connect(db)
+    con.executescript((ROOT / "schema_0006_frozen.sql").read_text(encoding="utf-8"))
+    con.execute("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL, CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num))")
+    con.execute("INSERT INTO alembic_version VALUES ('0006_sales_return_credit')")
+    con.execute("INSERT INTO users(id, name, role) VALUES (1, 'Owner', 'owner'), (2, 'Cashier', 'cashier')")
+    con.execute("INSERT INTO customers(code, name) VALUES ('C1', 'Kept')")
+    con.execute("INSERT INTO bills(id, invoice_no, bill_at, cashier_id, tax_mode, taxable, net_total, status) "
+                "VALUES (1, 'OLD-1', '2026-12-01 10:00:00', 2, 'inclusive', 0, 0, 'open')")
+    con.execute("INSERT INTO bill_gst(bill_id, rules_version, supply_route, supply_type, pos_state_code, shop_state_code, "
+                "shop_gstin, recipient_type) VALUES (1, 1, 'pickup', 'intra', '18', '18', ?, 'unregistered')", (SHOP,))
+    con.commit()
+    con.execute("PRAGMA journal_mode=DELETE")
+    con.close()
+    snapshot = tmp_path / "v6-snapshot.db"
+    br._snapshot(db, snapshot)
+    dest = tmp_path / "v6-backups"
+    dest.mkdir()
+    return br._write_archive(dest, "axomkart-backup", "backup", "not_configured", snapshot, None, "0006_sales_return_credit")
+
+
+def test_backup_from_0006_restores_upgraded_to_0007(tmp_path):
+    archive = archive_from_0006(tmp_path)
+    result = br.verify_archive(archive)
+    assert result.restorable and result.alembic_revision == "0006_sales_return_credit"
+    folder = br.restore_to_folder(archive, tmp_path / "restored-from-0006").folder
+    restored = folder / br.DB_MEMBER
+    assert rows(restored, "SELECT version_num FROM alembic_version") == [("0007_gst_seller_snapshot_category",)]
+    assert rows(restored, "SELECT name FROM customers") == [("Kept",)]
+    assert rows(restored, "SELECT shop_name, shop_trade_name, shop_address, supply_category FROM bill_gst WHERE bill_id=1") == [
+        (None, None, None, None)]
+
+
 def test_gstin_check_digit_matches_a_published_sample():
     assert gst_supply.valid_gstin("27AAPFU0939F1ZV") and not gst_supply.valid_gstin("27AAPFU0939F1ZA")
+
+
+def test_a_failure_in_0007_rolls_the_whole_migration_back(tmp_path):
+    # A pre-existing shop_address column makes the third 0007 statement fail after two columns were added.
+    path = tmp_path / "e.db"
+    con = sqlite3.connect(path)
+    con.executescript((ROOT / "schema_0006_frozen.sql").read_text(encoding="utf-8"))
+    con.execute("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL, CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num))")
+    con.execute("INSERT INTO alembic_version VALUES ('0006_sales_return_credit')")
+    con.execute("INSERT INTO customers(code, name) VALUES ('C1', 'Kept')")
+    con.execute("ALTER TABLE bill_gst ADD COLUMN shop_address TEXT")
+    con.commit()
+    con.close()
+    before = objects(path)
+    result = alembic(path)
+    assert result.returncode != 0 and "shop_address" in result.stderr
+    assert objects(path) == before
+    con = sqlite3.connect(path)
+    try:
+        assert con.execute("SELECT version_num FROM alembic_version").fetchall() == [("0006_sales_return_credit",)]
+        cols = {row[1] for row in con.execute("PRAGMA table_info(bill_gst)")}
+        assert "shop_address" in cols
+        assert not ({"shop_name", "shop_trade_name", "supply_category"} & cols)
+    finally:
+        con.close()
 
 
 def test_a_failure_in_0003_alone_leaves_a_0002_database(tmp_path):
@@ -737,3 +798,231 @@ def test_only_owner_or_manager_classifies(shop, role):
     with pytest.raises(ServiceError) as refused:
         gst_reclass.classify(None, user_id=2, role=role, bill_line_ids=[1], new_class="exempt", reason="x", confirm=True)
     assert refused.value.status_code == 403
+
+
+# ---------- revision 0007: seller snapshot and supply category ----------
+def test_new_gst_bill_saves_seller_snapshot_and_supply_category(shop):
+    client, db = shop
+    cut_over(db)
+    run(db, "INSERT INTO settings(key, value) VALUES ('shop_trade_name', 'Test Trade') "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+    saved = bill(client)
+    gst = saved["gst"]
+    assert (gst["shop_name"], gst["shop_trade_name"], gst["shop_address"], gst["supply_category"]) == (
+        "Test Shop", "Test Trade", "AT Road, Jorhat", "regular_domestic")
+    for key, value in (("shop_name", "Renamed Shop"), ("shop_trade_name", "Renamed Trade"),
+                       ("shop_address", "New Address")):
+        run(db, "UPDATE settings SET value=? WHERE key=?", (value, key))
+    html = client.get(f"/api/bills/{saved['id']}/print?format=invoice_a5").text
+    assert "Test Shop" in html and "Test Trade" in html and "AT Road, Jorhat" in html
+    assert "Renamed Shop" not in html and "Renamed Trade" not in html and "New Address" not in html
+    again = client.get(f"/api/bills/{saved['id']}").json()
+    assert (again["gst"]["shop_name"], again["gst"]["shop_trade_name"], again["gst"]["shop_address"]) == (
+        "Test Shop", "Test Trade", "AT Road, Jorhat")
+    for script in ("UPDATE bill_gst SET shop_name='X' WHERE bill_id=?",
+                   "UPDATE bill_gst SET shop_trade_name='X' WHERE bill_id=?",
+                   "UPDATE bill_gst SET shop_address='X' WHERE bill_id=?",
+                   "UPDATE bill_gst SET supply_category='regular_domestic' WHERE bill_id=?"):
+        with pytest.raises(sqlite3.IntegrityError):
+            run(db, script, (saved["id"],))
+
+
+def test_trade_name_is_optional_and_saved_as_null_when_absent(shop):
+    client, db = shop
+    cut_over(db)
+    saved = bill(client)
+    assert saved["gst"]["shop_trade_name"] is None
+    html = client.get(f"/api/bills/{saved['id']}/print?format=invoice_a5").text
+    assert "Test Shop" in html and "shop_trade_name" not in html
+    run(db, "INSERT INTO settings(key, value) VALUES ('shop_trade_name', '   ') "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+    second = bill(client)
+    assert second["gst"]["shop_trade_name"] is None
+
+
+@pytest.mark.parametrize("key, word", [("shop_name", "legal shop name"), ("shop_address", "shop address")])
+def test_new_gst_bill_requires_legal_shop_name_and_address(shop, key, word):
+    client, db = shop
+    cut_over(db)
+    run(db, "UPDATE settings SET value='   ' WHERE key=?", (key,))
+    before = count(db)
+    refused = bill(client, expect=409)
+    assert word in refused["detail"]
+    assert count(db) == before and q(db, "SELECT COUNT(*) FROM bill_gst") == [(0,)]
+
+
+def test_supply_category_is_validated_by_the_service(shop):
+    client, db = shop
+    cut_over(db)
+    from app.db.engine import build_engine
+    from app.services.db import Db
+    from app.services.errors import ServiceError
+    engine = build_engine(f"sqlite:///{db.as_posix()}")
+    try:
+        with engine.connect() as conn:
+            handle = Db(conn)
+            for category in ("sez", "export", "deemed_export", "reverse_charge", "ecommerce"):
+                with pytest.raises(ServiceError) as refused:
+                    gst_supply.resolve(handle, {"supply_category": category}, None)
+                assert refused.value.status_code == 400 and "regular domestic" in refused.value.detail
+            assert gst_supply.resolve(handle, {}, None)["supply_category"] == "regular_domestic"
+            assert gst_supply.resolve(handle, {"supply_category": gst_supply.SUPPLY_CATEGORY_REGULAR_DOMESTIC}, None)["supply_category"] == "regular_domestic"
+    finally:
+        engine.dispose()
+    assert count(db) == 0
+
+
+def test_supply_category_database_check_allows_only_regular_domestic_or_null(shop):
+    _client, db = shop
+    run(db, "INSERT INTO bills(invoice_no, cashier_id, bill_at, tax_mode, status, taxable, net_total) "
+            "VALUES ('X-SEZ', 2, ?, 'inclusive', 'open', 0, 0)", (now_ist(),))
+    bill_id = q(db, "SELECT id FROM bills WHERE invoice_no='X-SEZ'")[0][0]
+    insert = ("INSERT INTO bill_gst(bill_id, rules_version, supply_route, supply_type, pos_state_code, shop_state_code, "
+              "shop_gstin, shop_name, shop_address, supply_category, recipient_type) "
+              "VALUES (?, 1, 'pickup', 'intra', '18', '18', ?, 'Test Shop', 'AT Road, Jorhat', ?, 'unregistered')")
+    with pytest.raises(sqlite3.IntegrityError):
+        run(db, insert, (bill_id, SHOP, "sez"))
+    run(db, insert, (bill_id, SHOP, None))          # legacy rows stay NULL; no silent backfill
+    assert q(db, "SELECT supply_category FROM bill_gst WHERE bill_id=?", (bill_id,)) == [(None,)]
+    with pytest.raises(sqlite3.IntegrityError):
+        run(db, "UPDATE bill_gst SET supply_category='regular_domestic' WHERE bill_id=?", (bill_id,))
+
+
+def legacy_snapshot_bill(db, *, invoice_no="V4/26-27/000900", shop_name=None, shop_address="AT Road, Jorhat",
+                         supply_category="regular_domestic"):
+    run(db, "INSERT INTO bills(invoice_no, bill_at, cashier_id, tax_mode, taxable, cgst, sgst, igst, round_off, net_total, status) "
+            "VALUES (?, ?, 2, 'inclusive', 20952, 524, 524, 0, 0, 22000, 'open')", (invoice_no, now_ist()))
+    bill_id = q(db, "SELECT id FROM bills WHERE invoice_no=?", (invoice_no,))[0][0]
+    run(db, "INSERT INTO bill_gst(bill_id, rules_version, supply_route, supply_type, pos_state_code, shop_state_code, "
+            "shop_gstin, shop_name, shop_address, supply_category, recipient_type) "
+            "VALUES (?, 1, 'pickup', 'intra', '18', '18', ?, ?, ?, ?, 'unregistered')",
+        (bill_id, SHOP, shop_name, shop_address, supply_category))
+    run(db, "INSERT INTO bill_lines(bill_id, line_no, item_id, product, hsn, qty_milli, unit_price, discount, taxable, "
+            "gst_rate_bp, cgst, sgst, igst, line_total, unit_cost, cogs, tax_class, uqc_code, unit_label) "
+            "VALUES (?, 1, ?, 'Tea Gold', '0902', 1000, 22000, 0, 20952, 500, 524, 524, 0, 22000, 18900, 18900, "
+            "'taxable', 'NOS', 'Pack')", (bill_id, TEA))
+    run(db, "INSERT INTO payments(bill_id, mode, amount) VALUES (?, 'cash', 22000)", (bill_id,))
+    run(db, "UPDATE bills SET status='posted' WHERE id=?", (bill_id,))
+    return bill_id
+
+
+def test_incomplete_seller_snapshot_refuses_print_and_credit_note(shop):
+    client, db = shop
+    cut_over(db)
+    bill_id = legacy_snapshot_bill(db, shop_name=None)
+    for fmt in ("invoice_a5", "invoice_a5_portrait", "80mm", "a5"):
+        response = client.get(f"/api/bills/{bill_id}/print?format={fmt}")
+        assert response.status_code == 409
+        assert "seller snapshot" in response.text
+    # A legacy posted return on this bill still cannot print a credit note.
+    line_id = q(db, "SELECT id FROM bill_lines WHERE bill_id=?", (bill_id,))[0][0]
+    run(db, "INSERT INTO sales_returns(return_no, return_at, bill_id, refund_mode, refund_amount, taxable, cgst, sgst, igst, "
+            "cogs, reason, cashier_id, status) VALUES ('V4C/26-27/000900', ?, ?, 'cash', 22000, 20952, 524, 524, 0, 18900, "
+            "'Legacy', 2, 'open')", (now_ist(), bill_id))
+    return_id = q(db, "SELECT id FROM sales_returns WHERE return_no='V4C/26-27/000900'")[0][0]
+    run(db, "INSERT INTO sales_return_lines(return_id, bill_line_id, item_id, qty_milli, taxable, cgst, sgst, igst, cogs) "
+            "VALUES (?, ?, ?, 1000, 20952, 524, 524, 0, 18900)", (return_id, line_id, TEA))
+    run(db, "UPDATE sales_returns SET status='posted' WHERE id=?", (return_id,))
+    note = client.get(f"/api/returns/{return_id}/credit-note")
+    assert note.status_code == 409 and "seller snapshot" in note.text
+
+
+def test_incomplete_seller_snapshot_refuses_return_and_void_before_number_allocation(shop):
+    client, db = shop
+    plain = bill(client)                 # non-GST bill, before the cutover
+    plain_line = plain["lines"][0]["id"]
+    cut_over(db)
+    bill_id = legacy_snapshot_bill(db, shop_name="Test Shop", shop_address=None)
+    line_id = q(db, "SELECT id FROM bill_lines WHERE bill_id=?", (bill_id,))[0][0]
+    before = (q(db, "SELECT COUNT(*) FROM sales_returns"), q(db, "SELECT COUNT(*) FROM sales_return_lines"),
+              q(db, "SELECT COUNT(*) FROM stock_movements WHERE reason='sale_return'"),
+              q(db, "SELECT COUNT(*) FROM journal_entries WHERE source_type='sales_return'"),
+              q(db, "SELECT COUNT(*) FROM document_sequences"))
+    returned = client.post("/api/returns", json={"bill_id": bill_id, "cashier_id": 2, "refund_mode": "cash",
+                                                 "approved_by": 4, "reason": "Damaged",
+                                                 "lines": [{"bill_line_id": line_id, "qty_milli": 1000}]},
+                           headers={"Idempotency-Key": "gst-incomplete-return"})
+    assert returned.status_code == 409
+    detail = returned.json()["detail"]
+    assert "saved seller snapshot is incomplete" in detail and "shop address is missing" in detail
+    assert "never edited or backfilled" in detail
+    voided = client.post(f"/api/bills/{bill_id}/void", json={"cashier_id": 2, "approved_by": 4, "refund_mode": "cash",
+                                                              "reason": "Cancelled"},
+                         headers={"Idempotency-Key": "gst-incomplete-void"})
+    assert voided.status_code == 409
+    assert "saved seller snapshot is incomplete" in voided.json()["detail"]
+    after = (q(db, "SELECT COUNT(*) FROM sales_returns"), q(db, "SELECT COUNT(*) FROM sales_return_lines"),
+             q(db, "SELECT COUNT(*) FROM stock_movements WHERE reason='sale_return'"),
+             q(db, "SELECT COUNT(*) FROM journal_entries WHERE source_type='sales_return'"),
+             q(db, "SELECT COUNT(*) FROM document_sequences"))
+    assert after == before
+    assert q(db, "SELECT COUNT(*) FROM bill_voids") == [(0,)]
+    assert q(db, "SELECT COUNT(*) FROM idempotency_keys WHERE endpoint IN ('POST /api/returns', 'POST /api/bills/{bill_id}/void')") == [(0,)]
+    # Non-GST bills keep the existing return behaviour.
+    ok = client.post("/api/returns", json={"bill_id": plain["id"], "cashier_id": 2, "refund_mode": "cash",
+                                          "approved_by": 4, "reason": "Damaged",
+                                          "lines": [{"bill_line_id": plain_line, "qty_milli": 1000}]},
+                     headers={"Idempotency-Key": "plain-return-0001"})
+    assert ok.status_code == 201, ok.text
+
+
+def test_credit_note_keeps_the_saved_seller_snapshot_after_profile_changes(shop):
+    client, db = shop
+    cut_over(db)
+    run(db, "INSERT INTO settings(key, value) VALUES ('shop_trade_name', 'Test Trade') "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+    saved = bill(client, customer=10, supply=delivery(), lines=[{"item_id": TEA, "qty_milli": 2000}])
+    for key, value in (("shop_name", "Renamed Shop"), ("shop_trade_name", "Renamed Trade"),
+                       ("shop_address", "New Address")):
+        run(db, "UPDATE settings SET value=? WHERE key=?", (value, key))
+    line = saved["lines"][0]["id"]
+    returned = client.post("/api/returns", json={"bill_id": saved["id"], "cashier_id": 2, "refund_mode": "cash",
+                                                 "approved_by": 4, "reason": "Damaged",
+                                                 "lines": [{"bill_line_id": line, "qty_milli": 1000}]},
+                           headers={"Idempotency-Key": "gst-snapshot-return"})
+    assert returned.status_code == 201, returned.text
+    note = client.get(f"/api/returns/{returned.json()['id']}/credit-note").text
+    for words in ("Test Shop", "AT Road, Jorhat", SHOP, "Mumbai Traders"):
+        assert words in note
+    for stale in ("Renamed Shop", "Renamed Trade", "New Address"):
+        assert stale not in note
+    again = client.get(f"/api/bills/{saved['id']}").json()
+    assert (again["gst"]["shop_name"], again["gst"]["shop_trade_name"], again["gst"]["shop_address"]) == (
+        "Test Shop", "Test Trade", "AT Road, Jorhat")
+
+
+def test_fresh_schema_has_seller_snapshot_columns_and_category_check(tmp_path):
+    path = tmp_path / "fresh.db"
+    con = sqlite3.connect(path)
+    con.executescript((ROOT / "schema.sql").read_text(encoding="utf-8"))
+    try:
+        cols = {row[1] for row in con.execute("PRAGMA table_info(bill_gst)")}
+        assert {"shop_name", "shop_trade_name", "shop_address", "supply_category"} <= cols
+    finally:
+        con.close()
+
+
+def test_upgrade_from_frozen_0006_adds_seller_and_category_columns_without_backfill(tmp_path):
+    path = tmp_path / "from-0006.db"
+    con = sqlite3.connect(path)
+    con.executescript((ROOT / "schema_0006_frozen.sql").read_text(encoding="utf-8"))
+    con.execute("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL, CONSTRAINT alembic_version_pkc PRIMARY KEY (version_num))")
+    con.execute("INSERT INTO alembic_version VALUES ('0006_sales_return_credit')")
+    con.execute("INSERT INTO users(id,name,role) VALUES (1,'Owner','owner'),(2,'Cashier','cashier')")
+    con.execute("INSERT INTO bills(id,invoice_no,bill_at,cashier_id,tax_mode,taxable,net_total,status) "
+                "VALUES (1,'OLD-1','2026-12-01 10:00:00',2,'inclusive',0,0,'open')")
+    con.execute("INSERT INTO bill_gst(bill_id, rules_version, supply_route, supply_type, pos_state_code, shop_state_code, "
+                "shop_gstin, recipient_type) VALUES (1,1,'pickup','intra','18','18',?, 'unregistered')", (SHOP,))
+    con.commit()
+    con.close()
+    result = alembic(path)
+    assert result.returncode == 0, result.stderr
+    con = sqlite3.connect(path)
+    try:
+        assert con.execute("SELECT version_num FROM alembic_version").fetchall() == [("0007_gst_seller_snapshot_category",)]
+        cols = {row[1] for row in con.execute("PRAGMA table_info(bill_gst)")}
+        assert {"shop_name", "shop_trade_name", "shop_address", "supply_category"} <= cols
+        assert con.execute("SELECT shop_name, shop_trade_name, shop_address, supply_category "
+                           "FROM bill_gst WHERE bill_id=1").fetchone() == (None, None, None, None)
+    finally:
+        con.close()

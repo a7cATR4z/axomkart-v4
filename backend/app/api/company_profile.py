@@ -13,7 +13,7 @@ from app.services.ledger import atomic
 router = APIRouter(prefix="/api/company-profile", tags=["company-profile"])
 
 PROFILE_KEYS = (
-    "shop_name", "shop_address", "shop_gstin", "shop_gst_state_code",
+    "shop_name", "shop_trade_name", "shop_address", "shop_gstin", "shop_gst_state_code",
     "shop_phone", "shop_email", "shop_tagline", "shop_fssai",
     "shop_bank_name", "shop_account_name", "shop_account_number", "shop_ifsc", "shop_bank_branch",
 )
@@ -23,6 +23,7 @@ class CompanyProfileIn(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     shop_name: str = Field(min_length=1, max_length=120)
+    shop_trade_name: str = Field(default="", max_length=120)
     shop_address: str = Field(default="", max_length=500)
     shop_gstin: str = Field(default="", max_length=15)
     shop_gst_state_code: str = Field(default="18", min_length=2, max_length=2, pattern=r"^[0-9]{2}$")

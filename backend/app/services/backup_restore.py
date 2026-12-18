@@ -39,7 +39,7 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 SCHEMA_FILE = PROJECT_ROOT / "schema.sql"
-EXPECTED_ALEMBIC_REVISION = "0006_sales_return_credit"      # tests compare this with Alembic's head, so it cannot drift silently
+EXPECTED_ALEMBIC_REVISION = "0007_gst_seller_snapshot_category"      # tests compare this with Alembic's head, so it cannot drift silently
 # Every revision this code can read, with the frozen schema file that describes it. An older one is upgraded on the staged copy
 # during a restore; an unknown (or newer) one is refused. Restore never downgrades.
 REVISION_SCHEMAS = {
@@ -48,6 +48,7 @@ REVISION_SCHEMAS = {
     "0003_gst_filing_controls": PROJECT_ROOT / "schema_0003_frozen.sql",
     "0004_gst_draft_corrections": PROJECT_ROOT / "schema_0004_frozen.sql",
     "0005_gst_draft_bill_corrections": PROJECT_ROOT / "schema_0005_frozen.sql",
+    "0006_sales_return_credit": PROJECT_ROOT / "schema_0006_frozen.sql",
     EXPECTED_ALEMBIC_REVISION: SCHEMA_FILE,
 }
 

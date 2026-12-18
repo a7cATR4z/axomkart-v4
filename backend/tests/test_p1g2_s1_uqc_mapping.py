@@ -554,7 +554,7 @@ def test_s1_changes_no_schema_and_adds_no_migration():
     actual = hashlib.sha256((ROOT / "schema.sql").read_bytes()).hexdigest()
     assert actual in frozen.lower()
     versions = sorted(p.name for p in (BACKEND / "alembic" / "versions").glob("*.py") if p.name != "__init__.py")
-    assert versions == ["0001_schema_baseline.py", "0002_gst_supply.py", "0003_gst_filing_controls.py", "0004_gst_draft_corrections.py", "0005_gst_draft_bill_corrections.py", "0006_sales_return_credit.py"], versions
+    assert versions == ["0001_schema_baseline.py", "0002_gst_supply.py", "0003_gst_filing_controls.py", "0004_gst_draft_corrections.py", "0005_gst_draft_bill_corrections.py", "0006_sales_return_credit.py", "0007_gst_seller_snapshot_category.py"], versions
     assert "unit_uqc_map" not in (ROOT / "schema.sql").read_text(encoding="utf-8")
 
 

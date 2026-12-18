@@ -65,7 +65,8 @@ def test_company_profile_reads_seeded_identity_and_owner_can_update_it(profile_e
     assert {key: saved.json()[key] for key in body} == body
     assert saved.json()["updated_by"] == "Owner"
     bank = dict.fromkeys(("shop_bank_name", "shop_account_name", "shop_account_number", "shop_ifsc", "shop_bank_branch"), "")
-    assert client.get("/api/company-profile").json() == {**body, **bank}
+    expected = {**body, "shop_trade_name": "", **bank}
+    assert client.get("/api/company-profile").json() == expected
 
     con = sqlite3.connect(db_path)
     try:
@@ -83,7 +84,7 @@ def test_company_profile_reads_seeded_identity_and_owner_can_update_it(profile_e
         assert user_id == 1
         assert action == "company_profile_updated"
         assert reference == "company-profile"
-        assert json.loads(details) == {"updated_keys": sorted({**body, **bank})}
+        assert json.loads(details) == {"updated_keys": sorted(expected)}
         assert dict(con.execute("SELECT key, value FROM settings WHERE key LIKE 'auth:%'").fetchall()) == auth_rows_before
     finally:
         con.close()
