@@ -115,7 +115,7 @@ function parsedTenderRows(p){
   const rows=tenderRowsFor(p);
   if(rows.some(row=>!Number.isInteger(row.amount)||row.amount<=0))throw new Error("Enter a positive amount for each payment method.");
   if(rows.some(row=>row.tendered===null&&S.tenders.find(x=>x.mode===row.mode)?.tenderedText.trim()))throw new Error("Enter a valid cash received amount.");
-  if(!window.AxomSaleCheckout.validateTenders(rows,p.net_total,Boolean(Number($("#sale-customer").value))))throw new Error("Payment amounts must use each method once, cash must cover its amount, Other must have a reference, credit needs a customer, and the total must equal the bill.");
+  if(!window.AxomSaleCheckout.validateTenders(rows,p.net_total,Boolean(Number($("#sale-customer").value))))throw new Error("Payment amounts must use each method once, cash must cover its amount, Other must have a visible reference without control or bidirectional characters, credit needs a customer, and the total must equal the bill.");
   return rows;
 }
 async function completeSale(){

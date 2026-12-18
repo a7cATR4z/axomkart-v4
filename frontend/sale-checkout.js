@@ -56,6 +56,21 @@
     return typeof value === "string" ? value.trim() : "";
   }
 
+  const BIDI_CONTROLS = new Set([
+    "\u061c", "\u200e", "\u200f", "\u202a", "\u202b", "\u202c", "\u202d", "\u202e",
+    "\u2066", "\u2067", "\u2068", "\u2069",
+  ]);
+  const VISUALLY_BLANK = new Set(["\u115f", "\u1160", "\u2800", "\u3164", "\uffa0"]);
+
+  function referenceHasVisibleText(ref) {
+    if (/[\p{Cc}]/u.test(ref)) return false;
+    for (const ch of ref) if (BIDI_CONTROLS.has(ch)) return false;
+    for (const ch of ref) {
+      if (!VISUALLY_BLANK.has(ch) && /[\p{L}\p{N}\p{P}\p{S}]/u.test(ch)) return true;
+    }
+    return false;
+  }
+
   function validateTenders(rows, payable, hasCustomer) {
     if (!Array.isArray(rows) || !rows.length || !Number.isInteger(payable) || payable <= 0) return false;
     const allowed = new Set(["cash", "upi", "card", "other", "credit"]);
@@ -66,7 +81,7 @@
       if (row.tendered != null && (row.mode !== "cash" || !Number.isInteger(row.tendered) || row.tendered < row.amount)) return false;
       if (row.mode === "other") {
         const ref = normalizeReference(row.ref);
-        if (!ref || ref.length > 100) return false;
+        if (!ref || ref.length > 100 || !referenceHasVisibleText(ref)) return false;
       }
       if (row.mode === "credit" && !hasCustomer) return false;
     }

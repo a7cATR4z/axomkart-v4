@@ -15,6 +15,7 @@ sys.path.insert(0, str(BACKEND))
 SEED = """
 INSERT INTO users(id,name,role) VALUES (1,'Owner','owner'),(2,'Cashier','cashier');
 INSERT INTO suppliers(id,code,name,state_code,credit_days) VALUES (1,'SUP001','Distributor','18',15);
+INSERT INTO customers(id,code,name) VALUES (1,'CUST1','Buyer');
 INSERT INTO items(id,sku,name,unit,sell_price,gst_rate_bp) VALUES (3,'TEA','Tea Gold','Pack',22000,500);
 """
 SHOP = {
@@ -69,10 +70,11 @@ def buy(client, bill_no="T1"):
     assert client.post(f"/api/purchases/{pid}/post", json={"user_id": 1}).status_code == 200
 
 
-def sale(client, payments, key=None, qty_milli=1000):
-    return client.post("/api/bills", json={"cashier_id": 2, "lines": [{"item_id": 3, "qty_milli": qty_milli}],
-                                          "payments": payments},
-                       headers={"Idempotency-Key": key or f"sale-{uuid4()}"})
+def sale(client, payments, key=None, qty_milli=1000, customer_id=None):
+    body = {"cashier_id": 2, "lines": [{"item_id": 3, "qty_milli": qty_milli}], "payments": payments}
+    if customer_id is not None:
+        body["customer_id"] = customer_id
+    return client.post("/api/bills", json=body, headers={"Idempotency-Key": key or f"sale-{uuid4()}"})
 
 
 def snapshot(db_path):
@@ -131,6 +133,25 @@ def test_other_without_a_valid_reference_is_rejected_before_any_write(env):
         [{"mode": "other", "amount": 22000, "ref": "x" * 101}],
         [{"mode": "other", "amount": 22000, "ref": 123}],
         [{"mode": "other", "amount": 22000, "ref": ["UTR-1"]}],
+        [{"mode": "other", "amount": 22000, "ref": "\ufeff"}],
+        [{"mode": "other", "amount": 22000, "ref": "\u200b\u200d"}],
+        [{"mode": "other", "amount": 22000, "ref": "\u2060 \u200b"}],
+        [{"mode": "other", "amount": 22000, "ref": "\u2800"}],
+        [{"mode": "other", "amount": 22000, "ref": "\u3164"}],
+        [{"mode": "other", "amount": 22000, "ref": "\u115f\u1160\uffa0"}],
+        [{"mode": "other", "amount": 22000, "ref": "\ufe0f"}],
+        [{"mode": "other", "amount": 22000, "ref": "\U000e0100"}],
+        [{"mode": "other", "amount": 22000, "ref": "\u0301"}],
+        [{"mode": "other", "amount": 22000, "ref": "\u20e3"}],
+        [{"mode": "other", "amount": 22000, "ref": "\ue000"}],
+        [{"mode": "other", "amount": 22000, "ref": "\U000f0000"}],
+        [{"mode": "other", "amount": 22000, "ref": "\u0378"}],
+        [{"mode": "other", "amount": 22000, "ref": "UTR\n123"}],
+        [{"mode": "other", "amount": 22000, "ref": "UTR\r123"}],
+        [{"mode": "other", "amount": 22000, "ref": "UTR\x00123"}],
+        [{"mode": "other", "amount": 22000, "ref": "UTR\t123"}],
+        [{"mode": "other", "amount": 22000, "ref": "UTR\u202e123"}],
+        [{"mode": "other", "amount": 22000, "ref": "UTR\u2066123"}],
     ]
     for index, payments in enumerate(invalid_payments):
         response = sale(client, payments, key=key if index == 0 else None)
@@ -141,7 +162,29 @@ def test_other_without_a_valid_reference_is_rejected_before_any_write(env):
     assert posted.status_code == 201, posted.text
 
 
-def test_service_payment_check_rejects_bad_references_and_normalizes_refs():
+def test_other_missing_or_null_reference_uses_blank_message_without_consuming_key(env):
+    client, db = env
+    buy(client)
+    before = snapshot(db)
+    messages = []
+    for index, payment in enumerate((
+        {"mode": "other", "amount": 22000},
+        {"mode": "other", "amount": 22000, "ref": None},
+        {"mode": "other", "amount": 22000, "ref": ""},
+        {"mode": "other", "amount": 22000, "ref": "   "},
+    )):
+        response = sale(client, [payment], key="other-missing-message" if index == 0 else None)
+        assert response.status_code == 422, response.text
+        assert snapshot(db) == before, payment
+        messages.append(response.json()["detail"])
+    assert len(set(messages)) == 1, messages
+    assert "needs a reference" in messages[0]
+
+    posted = sale(client, [{"mode": "other", "amount": 22000, "ref": "UTR-AFTER"}], key="other-missing-message")
+    assert posted.status_code == 201, posted.text
+
+
+def test_service_payment_check_rejects_bad_other_references_and_normalizes_refs():
     from app.services import billing
     from app.services.errors import ServiceError
 
@@ -149,8 +192,6 @@ def test_service_payment_check_rejects_bad_references_and_normalizes_refs():
         return billing._check_payments({"payments": [payment]}, {"net_total": 22000})[0]["ref"]
 
     assert checked({"mode": "other", "amount": 22000, "ref": "  UTR-1  "}) == "UTR-1"
-    assert checked({"mode": "cash", "amount": 22000, "ref": "   "}) is None
-    assert checked({"mode": "upi", "amount": 22000, "ref": "  UPI-1  "}) == "UPI-1"
     for payment in (
         {"mode": "other", "amount": 22000},
         {"mode": "other", "amount": 22000, "ref": ""},
@@ -158,12 +199,112 @@ def test_service_payment_check_rejects_bad_references_and_normalizes_refs():
         {"mode": "other", "amount": 22000, "ref": "x" * 101},
         {"mode": "other", "amount": 22000, "ref": 123},
         {"mode": "other", "amount": 22000, "ref": ["UTR-1"]},
-        {"mode": "cash", "amount": 22000, "ref": 123},
-        {"mode": "cash", "amount": 22000, "ref": "x" * 101},
+        {"mode": "other", "amount": 22000, "ref": "\ufeff"},
+        {"mode": "other", "amount": 22000, "ref": "\u200b\u200d"},
+        {"mode": "other", "amount": 22000, "ref": "\u2060 \u200b"},
+        {"mode": "other", "amount": 22000, "ref": "\u2800"},
+        {"mode": "other", "amount": 22000, "ref": "\u3164"},
+        {"mode": "other", "amount": 22000, "ref": "\u115f\u1160\uffa0"},
+        {"mode": "other", "amount": 22000, "ref": "\ufe0f"},
+        {"mode": "other", "amount": 22000, "ref": "\U000e0100"},
+        {"mode": "other", "amount": 22000, "ref": "\u0301"},
+        {"mode": "other", "amount": 22000, "ref": "\u20e3"},
+        {"mode": "other", "amount": 22000, "ref": "\ue000"},
+        {"mode": "other", "amount": 22000, "ref": "\U000f0000"},
+        {"mode": "other", "amount": 22000, "ref": "\u0378"},
+        {"mode": "other", "amount": 22000, "ref": "UTR\n123"},
+        {"mode": "other", "amount": 22000, "ref": "UTR\r123"},
+        {"mode": "other", "amount": 22000, "ref": "UTR\x00123"},
+        {"mode": "other", "amount": 22000, "ref": "UTR\t123"},
+        {"mode": "other", "amount": 22000, "ref": "UTR\u202e123"},
+        {"mode": "other", "amount": 22000, "ref": "UTR\u2066123"},
     ):
         with pytest.raises(ServiceError) as caught:
             billing._check_payments({"payments": [payment]}, {"net_total": 22000})
         assert caught.value.status_code == 422, payment
+
+    missing = set()
+    for payment in (
+        {"mode": "other", "amount": 22000},
+        {"mode": "other", "amount": 22000, "ref": None},
+        {"mode": "other", "amount": 22000, "ref": ""},
+        {"mode": "other", "amount": 22000, "ref": "   "},
+    ):
+        with pytest.raises(ServiceError) as caught:
+            billing._check_payments({"payments": [payment]}, {"net_total": 22000})
+        missing.add(caught.value.detail)
+    assert len(missing) == 1 and "needs a reference" in next(iter(missing))
+
+
+@pytest.mark.parametrize("bidi", [
+    "\u061c", "\u200e", "\u200f", "\u202a", "\u202b", "\u202c", "\u202d", "\u202e",
+    "\u2066", "\u2067", "\u2068", "\u2069",
+])
+def test_other_reference_rejects_bidi_controls_anywhere(bidi):
+    from app.services import billing
+    from app.services.errors import ServiceError
+
+    with pytest.raises(ServiceError) as caught:
+        billing._check_payments(
+            {"payments": [{"mode": "other", "amount": 22000, "ref": f"AB{bidi}CD"}]},
+            {"net_total": 22000},
+        )
+    assert caught.value.status_code == 422
+
+
+def test_service_payment_check_leaves_non_other_references_as_baseline():
+    """Intentional compatibility with pre-slice 58f7c2f (differs from 0ab084d): non-Other refs stay untouched."""
+    from app.services import billing
+
+    long_ref = "L" * 250
+    for mode in ("cash", "upi", "card", "credit"):
+        for ref in (long_ref, "   ", "", "\ufeff", "line\nbreak", 123):
+            payment = {"mode": mode, "amount": 22000, "ref": ref}
+            checked = billing._check_payments(
+                {"payments": [payment], "customer_id": 1}, {"net_total": 22000}
+            )[0]
+            assert checked["ref"] == ref, (mode, ref)
+
+
+def test_service_payment_check_accepts_visible_unicode_other_references():
+    from app.services import billing
+
+    for ref in ("भुगतान-१२३", "UTR-😀-42", "café-ü", "e\u0301", "\u0915\u093f", "1\ufe0f"):
+        checked = billing._check_payments(
+            {"payments": [{"mode": "other", "amount": 22000, "ref": f"  {ref}  "}]},
+            {"net_total": 22000},
+        )[0]
+        assert checked["ref"] == ref
+
+
+def test_non_other_api_keeps_baseline_long_and_whitespace_references(env):
+    """Intentional pre-slice 58f7c2f compatibility (differs from 0ab084d): non-Other refs are not validated."""
+    client, db = env
+    buy(client)
+    long_ref = "L" * 250
+    for mode in ("cash", "upi", "card", "credit"):
+        posted = sale(client, [{"mode": mode, "amount": 22000, "ref": long_ref}],
+                      customer_id=1 if mode == "credit" else None)
+        assert posted.status_code == 201, (mode, posted.text)
+        bill = posted.json()
+        assert bill["payments"][0]["ref"] == long_ref, mode
+        assert q(db, "SELECT ref FROM payments WHERE bill_id=?", (bill["id"],)) == [(long_ref,)], mode
+    for mode in ("cash", "upi", "card", "credit"):
+        posted = sale(client, [{"mode": mode, "amount": 22000, "ref": "   "}],
+                      customer_id=1 if mode == "credit" else None)
+        assert posted.status_code == 201, (mode, posted.text)
+        bill = posted.json()
+        assert bill["payments"][0]["ref"] == "", mode
+        assert q(db, "SELECT ref FROM payments WHERE bill_id=?", (bill["id"],)) == [("",)], mode
+
+
+def test_other_reference_accepts_visible_unicode_at_api(env):
+    client, db = env
+    buy(client)
+    ref = "भुगतान-😀-42"
+    posted = sale(client, [{"mode": "other", "amount": 22000, "ref": ref}])
+    assert posted.status_code == 201, posted.text
+    assert q(db, "SELECT ref FROM payments WHERE bill_id=?", (posted.json()["id"],)) == [(ref,)]
 
 
 def test_other_reference_is_trimmed_saved_and_posted_to_bank(env):

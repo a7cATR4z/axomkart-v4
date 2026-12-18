@@ -93,6 +93,26 @@ test("Other tenders require a nonblank reference within the limit", () => {
   assert.equal(validate([{ mode: "other", amount: 20, ref: 123 }], 20, true), false);
   assert.equal(validate([{ mode: "other", amount: 20, ref: "x".repeat(100) }], 20, true), true);
   assert.equal(validate([{ mode: "other", amount: 20, ref: "x".repeat(101) }], 20, true), false);
+  assert.equal(validate([{ mode: "other", amount: 20, ref: "\ufeff" }], 20, true), false);
+  assert.equal(validate([{ mode: "other", amount: 20, ref: "\u200b\u200d" }], 20, true), false);
+  assert.equal(validate([{ mode: "other", amount: 20, ref: "\u2800" }], 20, true), false);
+  assert.equal(validate([{ mode: "other", amount: 20, ref: "\u3164" }], 20, true), false);
+  assert.equal(validate([{ mode: "other", amount: 20, ref: "\u115f\u1160\uffa0" }], 20, true), false);
+  assert.equal(validate([{ mode: "other", amount: 20, ref: "\ufe0f" }], 20, true), false);
+  assert.equal(validate([{ mode: "other", amount: 20, ref: "\u{e0100}" }], 20, true), false);
+  assert.equal(validate([{ mode: "other", amount: 20, ref: "\u0301" }], 20, true), false);
+  assert.equal(validate([{ mode: "other", amount: 20, ref: "\u20e3" }], 20, true), false);
+  assert.equal(validate([{ mode: "other", amount: 20, ref: "\ue000" }], 20, true), false);
+  assert.equal(validate([{ mode: "other", amount: 20, ref: "\u{f0000}" }], 20, true), false);
+  assert.equal(validate([{ mode: "other", amount: 20, ref: "\u0378" }], 20, true), false);
+  assert.equal(validate([{ mode: "other", amount: 20, ref: "UTR\n123" }], 20, true), false);
+  assert.equal(validate([{ mode: "other", amount: 20, ref: "UTR\u0000123" }], 20, true), false);
+  assert.equal(validate([{ mode: "other", amount: 20, ref: "UTR\u202e123" }], 20, true), false);
+  assert.equal(validate([{ mode: "other", amount: 20, ref: "UTR\u2066123" }], 20, true), false);
+  assert.equal(validate([{ mode: "other", amount: 20, ref: "भुगतान-😀-42" }], 20, true), true);
+  assert.equal(validate([{ mode: "other", amount: 20, ref: "\u0915\u093f" }], 20, true), true);
+  assert.equal(validate([{ mode: "other", amount: 20, ref: "e\u0301" }], 20, true), true);
+  assert.equal(validate([{ mode: "other", amount: 20, ref: "1\ufe0f" }], 20, true), true);
   assert.equal(validate([{ mode: "cash", amount: 20 }], 20, true), true);
 });
 

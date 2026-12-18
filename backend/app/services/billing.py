@@ -4,6 +4,7 @@ One call creates and posts a bill inside a single transaction. The database chec
 that the payments add up to the net total. Offers, loyalty, returns and voids are not part of this module.
 """
 import json
+import unicodedata
 
 from app.services.errors import ServiceError
 from app.services import c6_support as support
@@ -17,6 +18,12 @@ from app.services.sales_math import bill_round_off, sale_line_amounts
 
 PAY_ACCOUNT = {"cash": "1000", "upi": "1010", "card": "1010", "other": "1010"}
 PAYMENT_REF_MAX = 100
+PAYMENT_REF_BIDI_CONTROLS = frozenset("\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
+PAYMENT_REF_VISUALLY_BLANK = frozenset("\u115f\u1160\u2800\u3164\uffa0")
+PAYMENT_REF_BASE_CATEGORIES = frozenset({
+    "Lu", "Ll", "Lt", "Lm", "Lo", "Nd", "Nl", "No",
+    "Pc", "Pd", "Ps", "Pe", "Pi", "Pf", "Po", "Sm", "Sc", "Sk", "So",
+})
 HEADER_COLUMNS = ("id, invoice_no, bill_at, customer_id, cashier_id, tax_mode, taxable, cgst, sgst, igst, "
                   "round_off, net_total, credit_due, status")
 LINE_COLUMNS = ("id, bill_id, line_no, item_id, product, hsn, batch_id, qty_milli, unit_price, discount, taxable, "
@@ -459,6 +466,28 @@ def preview(db, body: dict) -> dict:
     return priced
 
 
+def _check_other_reference(raw_ref) -> str:
+    if raw_ref is None:
+        raw_ref = ""
+    if not isinstance(raw_ref, str):
+        raise ServiceError(422, "A payment reference must be text")
+    ref = raw_ref.strip()
+    if not ref:
+        raise ServiceError(422, "An Other payment needs a reference, such as a transfer, cheque or wallet transaction ID")
+    if any(unicodedata.category(ch) == "Cc" for ch in ref):
+        raise ServiceError(422, "An Other payment reference cannot contain control characters")
+    if any(ch in PAYMENT_REF_BIDI_CONTROLS for ch in ref):
+        raise ServiceError(422, "An Other payment reference cannot contain bidirectional control characters")
+    if not any(
+        ch not in PAYMENT_REF_VISUALLY_BLANK and unicodedata.category(ch) in PAYMENT_REF_BASE_CATEGORIES
+        for ch in ref
+    ):
+        raise ServiceError(422, "An Other payment reference must contain visible characters")
+    if len(ref) > PAYMENT_REF_MAX:
+        raise ServiceError(422, f"A payment reference can be at most {PAYMENT_REF_MAX} characters")
+    return ref
+
+
 def _check_payments(body: dict, priced: dict) -> list[dict]:
     payments = body.get("payments")
     if not payments:
@@ -470,16 +499,9 @@ def _check_payments(body: dict, priced: dict) -> list[dict]:
     for p in payments:
         if p.get("tendered") is not None and (p["mode"] != "cash" or p["tendered"] < p["amount"]):
             raise ServiceError(422, "Tendered applies to cash only and cannot be less than the cash amount")
-        raw_ref = p.get("ref")
-        if raw_ref is not None and not isinstance(raw_ref, str):
-            raise ServiceError(422, "A payment reference must be text")
-        ref = raw_ref.strip() if isinstance(raw_ref, str) else None
-        ref = ref or None
-        if p["mode"] == "other" and not ref:
-            raise ServiceError(422, "An Other payment needs a reference, such as a transfer, cheque or wallet transaction ID")
-        if ref is not None and len(ref) > PAYMENT_REF_MAX:
-            raise ServiceError(422, f"A payment reference can be at most {PAYMENT_REF_MAX} characters")
-        checked.append({**p, "ref": ref})
+        # Reference validation is Other-only on purpose: non-Other modes keep the pre-slice baseline
+        # 58f7c2f API acceptance and stored values, intentionally differing from 0ab084d.
+        checked.append(p if p["mode"] != "other" else {**p, "ref": _check_other_reference(p.get("ref"))})
     paid = sum(p["amount"] for p in checked)
     if paid != priced["net_total"]:
         raise ServiceError(400, f"Payments add up to {paid} paise but the bill net total is {priced['net_total']} paise")

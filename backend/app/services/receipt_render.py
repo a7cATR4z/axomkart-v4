@@ -239,7 +239,7 @@ h1{{font-size:{'18px' if print_format == '80mm' else '24px'};margin:0 0 4px}} h2
 .line-sub,.line-breakdown{{font-size:10px;margin-top:4px}} .line-sub,.return-note{{overflow-wrap:anywhere}} .line-breakdown{{display:grid;grid-template-columns:1fr 1fr;gap:3px}}
 .amount-row{{display:flex;justify-content:space-between;gap:10px;padding:3px 0}} .grand-total{{font-size:16px;border-top:1px solid #111;margin-top:5px;padding-top:7px}}
 .payments{{border-top:1px dashed #555;margin-top:8px;padding-top:5px}} .payment-row{{display:grid;grid-template-columns:1fr auto;gap:3px;padding:4px 0}}
-.payment-row small{{grid-column:1/-1}} footer{{text-align:center;border-top:1px dashed #555;margin-top:12px;padding-top:8px;font-size:10px;line-height:1.4;break-inside:avoid;page-break-inside:avoid}}
+.payment-row small{{grid-column:1/-1;overflow-wrap:anywhere}} footer{{text-align:center;border-top:1px dashed #555;margin-top:12px;padding-top:8px;font-size:10px;line-height:1.4;break-inside:avoid;page-break-inside:avoid}}
 .return-banner{{padding:6px;border:1px solid #111;text-align:center;font-weight:bold;margin:8px 0}} .return-note{{font-size:10px;font-weight:bold;margin:3px 0}}
 .fine{{color:#444}} .not-tax-invoice{{display:inline-block;margin:2px 0 6px;padding:3px 8px;border:2px solid #111;font-size:13px;font-weight:bold;letter-spacing:.5px}}
 h1,.shop-tagline,.shop-address,.shop-phone,footer{{overflow-wrap:anywhere}} .shop-tagline,.shop-address,.shop-phone{{font-size:11px;line-height:1.4}}

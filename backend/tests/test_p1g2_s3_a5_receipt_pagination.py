@@ -31,8 +31,9 @@ PX_PER_MM = 96 / 25.4
 USABLE_MM = (128, 190)                 # A5 portrait minus 10 mm margins
 MIN_HEADROOM_PX = 40                   # about one extra row plus a safety margin for font-engine differences
 
-# S3 commit 0f132e5 output for the deterministic synthetic bill in _synthetic_bill() (see the implementation report)
-S3_80MM_HTML_SHA256 = "c1d277debfd6f2258f8f078c8e3beddf06a1dc93933575abd83f159e5f1830ae"
+# S3 commit 0f132e5 output for the deterministic synthetic bill in _synthetic_bill() (see the implementation report).
+# Re-pinned for the Other payment-reference wrap CSS; markup/amounts/labels are unchanged.
+S3_80MM_HTML_SHA256 = "73d9a5e3138204e3bb15fff9234d38ebc758b7446172f63971e05f58ea20e689"
 S3_A5_MARKUP_AFTER_STYLE_SHA256 = "f859a664e20f4375aa3b255db70e510b1fe8e205bdd773af11cad8ef2e16c658"
 
 
@@ -174,7 +175,7 @@ def test_a5_markup_differs_from_s3_only_by_the_totals_group_wrapper():
     assert "receipt-end" not in receipt_render.render_posted_bill(bill, "80mm", identity)
 
 
-def test_80mm_slip_is_byte_identical_to_the_s3_commit():
+def test_80mm_slip_is_pinned_to_the_s3_markup_plus_other_reference_wrap():
     from app.services import receipt_render
 
     bill, identity = _synthetic_bill()
@@ -258,6 +259,33 @@ def test_totals_stay_whole_wherever_the_page_boundary_falls():
     problems = [(n, offset, issue) for (n, offset, bill), (texts, sizes) in zip(cases, _pdf_texts(htmls))
                 for issue in _sheet_problems(bill, texts, sizes)]
     assert not problems, f"{len(problems)} failing positions of {len(cases)}; first: {problems[:5]}"
+
+
+def test_a_long_unbroken_payment_reference_wraps_inside_both_receipt_widths():
+    from app.services import receipt_render
+
+    bill, identity = _synthetic_bill(1)
+    bill["payments"] = [{"mode": "other", "amount": bill["net_total"], "ref": "R" * 100,
+                         "tendered": None, "change": None}]
+    for print_format, paper_mm in (("80mm", 74), ("a5", 128)):
+        html = receipt_render.render_posted_bill(bill, print_format, identity)
+        assert ".payment-row small{grid-column:1/-1;overflow-wrap:anywhere}" in html, print_format
+        manager, browser = _browser()
+        try:
+            page = browser.new_page(viewport={"width": round(paper_mm * PX_PER_MM), "height": 900})
+            page.emulate_media(media="print")
+            page.set_content(html)
+            metrics = page.evaluate("""() => {
+                const paper = document.querySelector('.paper').getBoundingClientRect();
+                const ref = document.querySelector('.payment-row small').getBoundingClientRect();
+                return { paperRight: paper.right, refRight: ref.right,
+                         scrollOverflow: document.documentElement.scrollWidth - window.innerWidth };
+            }""")
+        finally:
+            browser.close()
+            manager.stop()
+        assert metrics["refRight"] <= metrics["paperRight"] + 1, (print_format, metrics)
+        assert metrics["scrollOverflow"] <= 0, (print_format, metrics)
 
 
 # ---------- the new per-line cell row must survive big amounts and long names ----------
