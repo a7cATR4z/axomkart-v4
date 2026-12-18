@@ -1,0 +1,183 @@
+{
+  "_meta": {
+    "description": "Synthetic GSTR-2B statement fixture for the slice 04 GSTR-2B matching tests. NOT real taxpayer data and NOT portal-format evidence: the field names are this slice's normalized import shape, mapped 1:1 onto the portal GSTR-2B B2B columns (GSTIN of supplier, Invoice number, Invoice date, Taxable value, IGST, CGST, SGST, Cess, Return Period for which the invoice is reported in GSTR-1/IFF). Parsing real portal downloads and any persistence are gated follow-ups (see docs/GST_SLICE_2B_MATCH_DESIGN.md). All GSTINs are synthetic; check digits are not validated by the matcher.",
+    "statement_period": "122026",
+    "gstin_keys": {
+      "G1": "18AAACS1234K1Z5",
+      "G1_lowercase_variant": "18aaacs1234k1z5",
+      "G2": "27AAACG5678M1Z2"
+    }
+  },
+  "statement_period": "122026",
+  "documents": [
+    {
+      "supplier_gstin": "18AAACS1234K1Z5",
+      "invoice_no": "INV-1001",
+      "invoice_date": "2026-12-05",
+      "taxable_value": 1000000,
+      "igst": 0,
+      "cgst": 90000,
+      "sgst": 90000,
+      "cess": 0,
+      "return_period": "122026",
+      "doctype": "invoice",
+      "note": null
+    },
+    {
+      "supplier_gstin": "18AAACS1234K1Z5",
+      "invoice_no": "INV-1002",
+      "invoice_date": "2026-12-08",
+      "taxable_value": 500000,
+      "igst": 0,
+      "cgst": 25000,
+      "sgst": 24900,
+      "cess": 0,
+      "return_period": "122026",
+      "doctype": "invoice",
+      "note": null
+    },
+    {
+      "supplier_gstin": "18AAACS1234K1Z5",
+      "invoice_no": "INV-1003",
+      "invoice_date": "2026-11-20",
+      "taxable_value": 600000,
+      "igst": 0,
+      "cgst": 30000,
+      "sgst": 30000,
+      "cess": 0,
+      "return_period": "122026",
+      "doctype": "invoice",
+      "note": "Supplier reported a November invoice in the December return period."
+    },
+    {
+      "supplier_gstin": "18AAACS1234K1Z5",
+      "invoice_no": "INV-1004",
+      "invoice_date": "2026-12-10",
+      "taxable_value": 200000,
+      "igst": 0,
+      "cgst": 10000,
+      "sgst": 10000,
+      "cess": 0,
+      "return_period": "122026",
+      "doctype": "invoice",
+      "note": null
+    },
+    {
+      "supplier_gstin": "18AAACS1234K1Z5",
+      "invoice_no": "INV-1007",
+      "invoice_date": "2026-12-12",
+      "taxable_value": 300000,
+      "igst": 0,
+      "cgst": 15000,
+      "sgst": 15000,
+      "cess": 0,
+      "return_period": "122026",
+      "doctype": "invoice",
+      "note": null
+    },
+    {
+      "supplier_gstin": "18AAACS1234K1Z5",
+      "invoice_no": "INV-1006",
+      "invoice_date": "2026-12-16",
+      "taxable_value": 80000,
+      "igst": 0,
+      "cgst": 4000,
+      "sgst": 4000,
+      "cess": 0,
+      "return_period": "122026",
+      "doctype": "invoice",
+      "note": null
+    },
+    {
+      "supplier_gstin": "18AAACS1234K1Z5",
+      "invoice_no": "CDNR-1001",
+      "invoice_date": "2026-12-09",
+      "taxable_value": 50000,
+      "igst": 0,
+      "cgst": 2500,
+      "sgst": 2500,
+      "cess": 0,
+      "return_period": "122026",
+      "doctype": "credit_note",
+      "note": "Synthetic credit note; credit-note matching is deferred in this slice."
+    },
+    {
+      "supplier_gstin": "18AAACS1234K1Z5",
+      "invoice_no": "INV-1009",
+      "invoice_date": "2026-12-13",
+      "taxable_value": 150000,
+      "igst": 0,
+      "cgst": 7500,
+      "sgst": 7500,
+      "cess": 0,
+      "return_period": "122026",
+      "doctype": "invoice",
+      "note": null
+    },
+    {
+      "supplier_gstin": "18AAACS1234K1Z5",
+      "invoice_no": "INV-1009",
+      "invoice_date": "2026-12-13",
+      "taxable_value": 150000,
+      "igst": 0,
+      "cgst": 7500,
+      "sgst": 7500,
+      "cess": 0,
+      "return_period": "112026",
+      "doctype": "invoice",
+      "note": "Supplier reported the same invoice twice, in two return periods."
+    },
+    {
+      "supplier_gstin": "18AAACS1234K1Z5",
+      "invoice_no": "INV-1010",
+      "invoice_date": "2026-12-18",
+      "taxable_value": 100000,
+      "igst": 0,
+      "cgst": 5000,
+      "sgst": 5000,
+      "cess": 1000,
+      "return_period": "122026",
+      "doctype": "invoice",
+      "note": null
+    },
+    {
+      "supplier_gstin": "18aaacs1234k1z5",
+      "invoice_no": "INV-1011",
+      "invoice_date": "2026-12-14",
+      "taxable_value": 700000,
+      "igst": 0,
+      "cgst": 35000,
+      "sgst": 35000,
+      "cess": 0,
+      "return_period": "122026",
+      "doctype": "invoice",
+      "note": "Lower-case GSTIN on purpose: normalization must still match it."
+    },
+    {
+      "supplier_gstin": "27AAACG5678M1Z2",
+      "invoice_no": "INV-1012",
+      "invoice_date": "2026-12-11",
+      "taxable_value": 400000,
+      "igst": 72000,
+      "cgst": 0,
+      "sgst": 0,
+      "cess": 0,
+      "return_period": "122026",
+      "doctype": "invoice",
+      "note": null
+    },
+    {
+      "supplier_gstin": "27AAACG5678M1Z2",
+      "invoice_no": "INV-1013",
+      "invoice_date": "2026-12-19",
+      "taxable_value": 250000,
+      "igst": 45000,
+      "cgst": 0,
+      "sgst": 0,
+      "cess": 0,
+      "return_period": "122026",
+      "doctype": "invoice",
+      "note": null
+    }
+  ]
+}
