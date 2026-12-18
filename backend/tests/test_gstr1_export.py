@@ -129,12 +129,12 @@ def add_return(db, bill_id, line_ids, *, number, day="2026-12-06", amounts):
     return return_id, refund
 
 
-def export(db, attestations=ATT):
+def export(db, attestations=ATT, period_key="2026-12"):
     from app.db.engine import build_engine
     engine = build_engine(f"sqlite:///{Path(db).as_posix()}")
     try:
         with engine.connect() as conn:
-            return gst_export.build_gstr1(Db(conn), "month", "2026-12", attestations=attestations)
+            return gst_export.build_gstr1(Db(conn), "month", period_key, attestations=attestations)
     finally:
         engine.dispose()
 
@@ -192,7 +192,8 @@ def test_full_period_matches_sample_section_shapes(shopdb):
     mh_line = q(db, "SELECT id FROM bill_lines WHERE bill_id=?", (mh_bill,))[0][0]
     add_return(db, mh_bill, [mh_line], number="V4C/26-27/000002", day="2026-12-14",
                amounts=[(mh_line, 100, 1000, 0, 0, 180)])
-    # One voided walk-in bill (full return) for Documents Issued counts
+    # One voided walk-in bill (full return): the issued invoice stays counted and the
+    # void is a credit note, not a cancelled invoice.
     _bv, lv = add_bill(db, "V4/26-27/000008", day="2026-12-15", pos="18",
                        lines=[line(qty=1000, taxable=10000, cgst=250, sgst=250)])
     void_return, void_refund = add_return(db, _bv, lv, number="V4C/26-27/000003", day="2026-12-15",
@@ -251,7 +252,7 @@ def test_full_period_matches_sample_section_shapes(shopdb):
     assert doc_det[0]["doc_typ"] == "Invoices for outward supply"
     docs = doc_det[0]["docs"][0]
     assert docs["from"] == "V4/26-27/000001" and docs["to"] == "V4/26-27/000008"
-    assert docs["totnum"] == 8 and docs["cancel"] == 1 and docs["net_issue"] == 7
+    assert docs["totnum"] == 8 and docs["cancel"] == 0 and docs["net_issue"] == 8
     credit_docs = doc_det[1]["docs"]
     assert doc_det[1]["doc_typ"] == "Credit Note"
     assert credit_docs == [{"num": 1, "from": "V4C/26-27/000001", "to": "V4C/26-27/000003",
@@ -402,6 +403,105 @@ def test_credit_note_emitted_in_doc_issue_single_note(shopdb):
     assert result["meta"]["doc_issue_credit_notes"].startswith("sections3-sample")
     assert result["meta"]["filing_readiness"] == "not_ready_to_file"
     assert result["meta"]["status"] == "draft_not_upload_ready"
+
+
+def test_void_in_later_period_does_not_change_earlier_invoice_count(shopdb):
+    _client, db = shopdb
+    bill_id, line_ids = add_bill(db, "V4/26-27/000001", day="2026-11-20", gstin_value=AS, pos="18",
+                                 lines=[line(qty=1000, taxable=10000, cgst=250, sgst=250)])
+    # Void the November invoice in December: full return + bill_voids dated in December.
+    void_return, void_refund = add_return(db, bill_id, line_ids, number="V4C/26-27/000001",
+                                          day="2026-12-06", amounts=[(line_ids[0], 1000, 10000, 250, 250, 0)])
+    run(db, "INSERT INTO bill_voids(bill_id, return_id, voided_at, voided_by, reason, amount_reversed) "
+            "VALUES (?,?,?,1,'entered wrong bill',?)", (bill_id, void_return, "2026-12-06 11:00:00", void_refund))
+    # A December invoice keeps the HSN period group non-negative (existing HSN netting gate).
+    add_bill(db, "V4/26-27/000002", day="2026-12-07", gstin_value=AS, pos="18",
+             lines=[line(qty=2000, taxable=20000, cgst=500, sgst=500)])
+
+    november = export(db, period_key="2026-11")["payload"]
+    assert [d["doc_num"] for d in november["doc_issue"]["doc_det"]] == [gst_export.DOC_NUM_INVOICES]
+    assert november["doc_issue"]["doc_det"][0]["docs"] == [
+        {"num": 1, "from": "V4/26-27/000001", "to": "V4/26-27/000001",
+         "totnum": 1, "cancel": 0, "net_issue": 1}]
+
+    december = export(db, period_key="2026-12")["payload"]
+    assert [d["doc_num"] for d in december["doc_issue"]["doc_det"]] == [
+        gst_export.DOC_NUM_INVOICES, gst_export.DOC_NUM_CREDIT_NOTE]
+    assert december["doc_issue"]["doc_det"][0]["docs"] == [
+        {"num": 1, "from": "V4/26-27/000002", "to": "V4/26-27/000002",
+         "totnum": 1, "cancel": 0, "net_issue": 1}]
+    assert december["doc_issue"]["doc_det"][1]["docs"] == [
+        {"num": 1, "from": "V4C/26-27/000001", "to": "V4C/26-27/000001",
+         "totnum": 1, "cancel": 0, "net_issue": 1}]
+    assert december["cdnr"][0]["nt"][0]["nt_num"] == "V4C/26-27/000001"
+
+
+def test_void_in_same_month_keeps_invoice_issued_and_counts_credit_note(shopdb):
+    _client, db = shopdb
+    bill_id, line_ids = add_bill(db, "V4/26-27/000001", day="2026-12-05", gstin_value=AS, pos="18",
+                                 lines=[line(qty=1000, taxable=10000, cgst=250, sgst=250)])
+    void_return, void_refund = add_return(db, bill_id, line_ids, number="V4C/26-27/000001",
+                                          day="2026-12-15", amounts=[(line_ids[0], 1000, 10000, 250, 250, 0)])
+    run(db, "INSERT INTO bill_voids(bill_id, return_id, voided_at, voided_by, reason, amount_reversed) "
+            "VALUES (?,?,?,1,'entered wrong bill',?)", (bill_id, void_return, "2026-12-15 11:00:00", void_refund))
+
+    payload = export(db)["payload"]
+    doc_det = payload["doc_issue"]["doc_det"]
+    assert [d["doc_num"] for d in doc_det] == [gst_export.DOC_NUM_INVOICES, gst_export.DOC_NUM_CREDIT_NOTE]
+    assert doc_det[0]["docs"] == [
+        {"num": 1, "from": "V4/26-27/000001", "to": "V4/26-27/000001",
+         "totnum": 1, "cancel": 0, "net_issue": 1}]
+    assert doc_det[1]["docs"] == [
+        {"num": 1, "from": "V4C/26-27/000001", "to": "V4C/26-27/000001",
+         "totnum": 1, "cancel": 0, "net_issue": 1}]
+    assert payload["cdnr"][0]["nt"][0]["nt_num"] == "V4C/26-27/000001"
+
+
+def test_multiple_invoice_series_and_single_credit_note_series(shopdb):
+    _client, db = shopdb
+    first_id, first_lines = add_bill(db, "V4/26-27/000001", day="2026-12-05", gstin_value=AS, pos="18",
+                                     lines=[line(qty=1000, taxable=10000, cgst=250, sgst=250)])
+    second_id, second_lines = add_bill(db, "V4B/26-27/000001", day="2026-12-06", gstin_value=AS, pos="18",
+                                       lines=[line(qty=1000, taxable=10000, cgst=250, sgst=250)])
+    # Partial return on series V4 and a void on series V4B, both in the single V4C series.
+    add_return(db, first_id, first_lines, number="V4C/26-27/000001", day="2026-12-07",
+               amounts=[(first_lines[0], 100, 1000, 25, 25, 0)])
+    void_return, void_refund = add_return(db, second_id, second_lines, number="V4C/26-27/000002",
+                                          day="2026-12-08", amounts=[(second_lines[0], 1000, 10000, 250, 250, 0)])
+    run(db, "INSERT INTO bill_voids(bill_id, return_id, voided_at, voided_by, reason, amount_reversed) "
+            "VALUES (?,?,?,1,'entered wrong bill',?)", (second_id, void_return, "2026-12-08 11:00:00", void_refund))
+
+    payload = export(db)["payload"]
+    doc_det = payload["doc_issue"]["doc_det"]
+    assert [d["doc_num"] for d in doc_det] == [gst_export.DOC_NUM_INVOICES, gst_export.DOC_NUM_CREDIT_NOTE]
+    assert doc_det[0]["docs"] == [
+        {"num": 1, "from": "V4/26-27/000001", "to": "V4/26-27/000001",
+         "totnum": 1, "cancel": 0, "net_issue": 1},
+        {"num": 2, "from": "V4B/26-27/000001", "to": "V4B/26-27/000001",
+         "totnum": 1, "cancel": 0, "net_issue": 1}]
+    assert doc_det[1]["docs"] == [
+        {"num": 1, "from": "V4C/26-27/000001", "to": "V4C/26-27/000002",
+         "totnum": 2, "cancel": 0, "net_issue": 2}]
+
+
+def test_non_voided_invoices_stay_issued_and_not_cancelled(shopdb):
+    _client, db = shopdb
+    bill_id, line_ids = add_bill(db, "V4/26-27/000001", day="2026-12-05", gstin_value=AS, pos="18",
+                                 lines=[line(qty=2000, taxable=20000, cgst=500, sgst=500)])
+    add_bill(db, "V4/26-27/000002", day="2026-12-06", gstin_value=AS, pos="18",
+             lines=[line(qty=1000, taxable=10000, cgst=250, sgst=250)])
+    add_return(db, bill_id, line_ids, number="V4C/26-27/000001", day="2026-12-07",
+               amounts=[(line_ids[0], 100, 1000, 25, 25, 0)])
+
+    payload = export(db)["payload"]
+    doc_det = payload["doc_issue"]["doc_det"]
+    assert [d["doc_num"] for d in doc_det] == [gst_export.DOC_NUM_INVOICES, gst_export.DOC_NUM_CREDIT_NOTE]
+    assert doc_det[0]["docs"] == [
+        {"num": 1, "from": "V4/26-27/000001", "to": "V4/26-27/000002",
+         "totnum": 2, "cancel": 0, "net_issue": 2}]
+    assert doc_det[1]["docs"] == [
+        {"num": 1, "from": "V4C/26-27/000001", "to": "V4C/26-27/000001",
+         "totnum": 1, "cancel": 0, "net_issue": 1}]
 
 
 def test_credit_notes_in_multiple_series_block(shopdb):

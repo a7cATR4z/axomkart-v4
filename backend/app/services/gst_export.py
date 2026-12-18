@@ -278,7 +278,6 @@ def _load(db, start: str, end: str):
             "JOIN gst_effective_line_class ec ON ec.bill_line_id=bl.id "
             "JOIN gst_draft_line_values dv ON dv.bill_line_id=bl.id WHERE bl.bill_id=:id ORDER BY bl.line_no",
             {"id": bill["id"]})]
-        bill["voided"] = db.one("SELECT 1 AS f FROM bill_voids WHERE bill_id=:id", {"id": bill["id"]}) is not None
         bills.append(bill)
 
     returns = []
@@ -894,7 +893,11 @@ def _collect(db, period_type: str, period_key: str, attestations=None):
         for number, head in enumerate(sorted(series), start=1):
             ordered = sorted(series[head], key=lambda pair: pair[0])
             total = len(ordered)
-            cancelled = sum(1 for _serial, bill in ordered if bill["voided"])
+            # A void is a posted full return with a credit note, not a cancellation of an
+            # issued invoice serial. V4 has no invoice-cancellation record, so cancel is 0
+            # until a controlled cancellation record exists. Issued bills stay counted in
+            # their issue period; the void credit note is counted in its own return period.
+            cancelled = 0
             docs.append({"num": number, "from": ordered[0][1]["invoice_no"], "to": ordered[-1][1]["invoice_no"],
                          "totnum": total, "cancel": cancelled, "net_issue": total - cancelled})
         if docs:
