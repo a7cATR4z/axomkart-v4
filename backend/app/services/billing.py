@@ -324,7 +324,10 @@ def _price(db, body: dict, at: str) -> dict:
     # A bill counts as "cash" when any payment is cash; a preview with no payments assumes cash.
     modes = [p["mode"] for p in body.get("payments") or []]
     is_cash = "cash" in modes if modes else True
-    round_it = _yes(settings.get("round_bills_to_rupee")) and (is_cash or _yes(settings.get("round_noncash_too")))
+    # Bill-level rounding remains a legacy pre-cutover behavior. New GST-cutover
+    # bills keep exact paise; returns for existing rounded bills are handled by
+    # the separately approved legacy policy.
+    round_it = gst is None and _yes(settings.get("round_bills_to_rupee")) and (is_cash or _yes(settings.get("round_noncash_too")))
     round_off = bill_round_off(sum_of_lines, round_it)
     if gst is not None:
         thresholds = gst_supply.buyer_details_thresholds(lines)

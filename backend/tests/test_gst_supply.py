@@ -84,6 +84,35 @@ def count(db):
 
 
 # ---------- place of supply and refusals ----------
+def test_gst_cutover_cash_bill_stays_exact_paise_when_legacy_rounding_is_enabled(shop):
+    client, db = shop
+    cut_over(db)
+    run(db, "UPDATE items SET sell_price=15456 WHERE id=?", (TEA,))
+    run(db, "UPDATE settings SET value='Yes' WHERE key='round_bills_to_rupee'")
+    run(db, "UPDATE settings SET value='Yes' WHERE key='round_noncash_too'")
+    lines = [{"item_id": TEA, "qty_milli": 1000}]
+
+    preview = client.post("/api/bills/preview", json={"lines": lines})
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["round_off"] == 0
+    assert preview.json()["net_total"] == sum(line["line_total"] for line in preview.json()["lines"]) == 15456
+
+    saved = bill(client, lines=lines, key="gst-exact-paise-cash")
+
+    assert saved["round_off"] == 0
+    assert saved["net_total"] == sum(line["line_total"] for line in saved["lines"]) == 15456
+    assert "4900" not in journal(db, "sale", saved["id"])
+
+    upi = client.post(
+        "/api/bills",
+        json={"cashier_id": 2, "lines": lines, "payments": [{"mode": "upi", "amount": 15456}]},
+        headers={"Idempotency-Key": "gst-exact-paise-upi"},
+    )
+    assert upi.status_code == 201, upi.text
+    assert upi.json()["round_off"] == 0 and upi.json()["net_total"] == 15456
+    assert "4900" not in journal(db, "sale", upi.json()["id"])
+
+
 def test_before_cutover_nothing_changes_and_supply_fields_are_refused(shop):
     client, db = shop
     saved = bill(client)
