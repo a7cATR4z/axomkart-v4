@@ -412,7 +412,8 @@ def test_each_frozen_schema_is_the_previous_one_followed_by_its_migration_sql():
     assert four == three + schema_upgrade.GST_DRAFT_SQL.read_bytes()
     five = (ROOT / "schema_0005_frozen.sql").read_bytes()
     assert five == four + schema_upgrade.GST_DRAFT_BILL_SQL.read_bytes()
-    assert (ROOT / "schema.sql").read_bytes() == five + schema_upgrade.SALES_RETURN_CREDIT_SQL.read_bytes()
+    six = (ROOT / "schema_0006_frozen.sql").read_bytes()
+    assert six == five + schema_upgrade.SALES_RETURN_CREDIT_SQL.read_bytes()
 
 
 def test_upgrade_from_0001_keeps_data(tmp_path):
