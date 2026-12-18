@@ -538,7 +538,7 @@ def get_workings(db, period_type, period_key):
         "labels": {"input_tax": "per_books_eligibility_not_assessed",
                    "hsn_quantity": uqc_summary["hsn_quantity_label"],
                    "returns": "operational_workings_not_statutory_gst_credit_notes",
-                   "gstin_history": "uses_current_customer_master_not_sale_time_snapshot",
+                   "gstin_history": "uses_saved_bill_gst_snapshot_current_customer_master_only_for_legacy",
                    "cess": "unsupported_excluded_compensation_cess_nil_from_2026_02_01_pending_owner_confirmation"},
         "ledger_bridge": ledger_bridge, "exceptions": exceptions,
         "unclassified_movements": unclassified}

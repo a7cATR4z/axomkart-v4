@@ -263,7 +263,7 @@ def test_slice_a_owner_manager_get_approved_report_shape(gst_env, user_id):
     # P1G2 S2 (deliberate): the stale "unavailable_unit_uqc_not_saved" label is replaced by a computed operational value
     assert report["labels"]["hsn_quantity"] == "operational_unverified"
     assert report["labels"]["returns"] == "operational_workings_not_statutory_gst_credit_notes"
-    assert report["labels"]["gstin_history"] == "uses_current_customer_master_not_sale_time_snapshot"
+    assert report["labels"]["gstin_history"] == "uses_saved_bill_gst_snapshot_current_customer_master_only_for_legacy"
     assert report["labels"]["cess"] == (
         "unsupported_excluded_compensation_cess_nil_from_2026_02_01_pending_owner_confirmation"
     )
