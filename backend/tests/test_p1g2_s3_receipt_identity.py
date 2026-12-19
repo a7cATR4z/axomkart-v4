@@ -471,7 +471,9 @@ def test_bank_details_are_added_without_schema_or_dependency_changes():
         return hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).hexdigest()
 
     assert sha(services / "invoice_a5_render.py") == "4194bafb2d19193f1641caa9f7ee64e78c155eb00af80b9a8e13580fc7f3bc43"
-    assert sha(services / "invoice_data.py") == "05d1a6d58ef988c7de562e88e3d205df6790cbb8c96bf7a08e831dd1620746ed"
+    # Slice 06A: invoice_data.py now dispatches classified titles (rules_version >= 2) through the pure
+    # gst_document_titles resolver; the issued bank-details/layout fields are unchanged. Pin was 05d1a6d5...626ed.
+    assert sha(services / "invoice_data.py") == "c43b29eba7150532f75dd2e8f8c58832c6d637019721b6ba66f3c95afc1145e5"
     assert sha(services / "return_note_render.py") == "d219f7501403aaa0facbe6c6b850c52d8578c07d149ad64b6be7df150452b274"
     assert sha(BACKEND / "app" / "api" / "company_profile.py") == "a4f9494a0e811b56c612379d708e7c877af0164dc8ac0738b4e7028e9ebfb7ec"
     assert hashlib.sha256((ROOT / "schema.sql").read_bytes()).hexdigest() in (ROOT / "FROZEN_SCHEMA_SHA256.txt").read_text().lower()
