@@ -1,0 +1,39 @@
+.venv/
+__pycache__/
+.pytest_cache/
+*.py[cod]
+.env
+backend/data/*.db
+backend/data/*.db-shm
+backend/data/*.db-wal
+backend/data/auth.key
+backend/data/auth.key.old-*
+# Local review bundles and generated test/release artifacts
+*.bundle
+*.zip
+*.patch
+/output/
+/tmp/
+# Audit extracts and scratch schema/pytest directories
+/c8_*audit*/
+/m3_*audit*/
+/c8_*schema_guard/
+/c8pytesttmp/
+/c8_r2_pytesttmp/
+**/.pytest_cache/
+# C8 backup/restore leftovers after a failed live replacement (may hold the database or auth.key); any folder
+**/*.replaced-*
+**/*.stray-*
+**/.axomkart-restore-*/
+**/.axomkart-probe-*
+**/.axomkart-tmp-*/
+**/*.partial
+
+# Logs and local build/test output
+*.log
+dist/
+build/
+coverage/
+.coverage
+htmlcov/
+node_modules/
