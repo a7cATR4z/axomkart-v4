@@ -4,7 +4,7 @@ Pure and read-only. The title is chosen only from the saved ``bill_lines.tax_cla
 saved ``bill_gst.recipient_type``. The GST rate is never read: a missing, zero or positive rate never
 infers or changes a classification.
 
-New policy (``bill_gst.rules_version >= TITLE_RULES_VERSION``):
+New policy (``bill_gst.rules_version == TITLE_RULES_VERSION``):
 
     taxable only                                        -> TAX INVOICE
     exempt and/or nil_rated only                        -> BILL OF SUPPLY
@@ -32,9 +32,9 @@ TITLE_TAX_INVOICE = "TAX INVOICE"
 TITLE_BILL_OF_SUPPLY = "BILL OF SUPPLY"
 TITLE_INVOICE_CUM_BILL = "INVOICE-CUM-BILL OF SUPPLY"
 
-#: First snapshot rules_version that uses the classified-title resolver instead of the historical
-#: rate-based title logic. Checkout currently writes gst_supply.RULES_VERSION = 1; activating this
-#: policy for new sales needs the owner's approval before that checkout version is written.
+#: Snapshot rules_version that uses the classified-title resolver instead of the historical rate-based
+#: title logic. Checkout currently writes gst_supply.RULES_VERSION = 1; activating this policy for new
+#: sales needs the owner's approval before that checkout version is written.
 TITLE_RULES_VERSION = 2
 
 TAXABLE = "taxable"
@@ -76,9 +76,21 @@ def _invalid_basket(reason: str) -> TitleResult:
     return TitleResult(STATUS_INVALID_BASKET, None, "empty_basket", reason)
 
 
-def uses_classified_titles(rules_version) -> bool:
-    """True only for integer snapshot rules at or above the classified-title version."""
-    return isinstance(rules_version, int) and not isinstance(rules_version, bool) and rules_version >= TITLE_RULES_VERSION
+def resolve_for_version(lines, recipient_type, rules_version) -> TitleResult:
+    """Resolve with the exact title policy saved on the snapshot.
+
+    Version 1 is the historical rate-based path and is handled by ``invoice_data._snapshot_title``.
+    Only the exact supported version is routed here: a future or malformed version is refused rather
+    than silently rendered with a newer policy.
+    """
+    known = isinstance(rules_version, int) and not isinstance(rules_version, bool)
+    if known and rules_version == TITLE_RULES_VERSION:
+        return resolve_title(lines, recipient_type)
+    return _unresolved(
+        "unsupported_rules_version",
+        f"The saved GST title rules version ({rules_version!r}) is not supported by this application. "
+        "Printing is refused rather than applying a different title policy.",
+    )
 
 
 def resolve_title(lines, recipient_type) -> TitleResult:

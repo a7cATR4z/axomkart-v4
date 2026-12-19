@@ -8,7 +8,7 @@ from decimal import Decimal
 
 from app.services.amount_words import rupees_in_words
 from app.services.errors import ServiceError
-from app.services.gst_document_titles import resolve_title, uses_classified_titles
+from app.services.gst_document_titles import resolve_for_version
 from app.services.gst_states import state_line
 from app.services.place_of_supply import place_of_supply_check, shop_state_code
 from app.services.receipt_render import _money
@@ -184,14 +184,17 @@ def build_invoice(db, bill: dict, copy: str) -> dict:
                                     "Ask the owner to enter them under Company profile.")
     if gst is None and (int(bill.get("igst") or 0) > 0 or any(int(line.get("igst") or 0) > 0 for line in lines)):
         raise ServiceError(409, "This sale has IGST saved, which the A5 tax invoice cannot show. Use the receipt.")
-    # Slice 06A: only snapshots saved at the classified-title rules_version use the new resolver; historical
-    # snapshots (rules_version 1) and legacy bills keep their existing titles and are never gated here.
-    new_title_rules = gst is not None and uses_classified_titles(gst.get("rules_version"))
-    outcome = None
-    if new_title_rules:
-        outcome = resolve_title(lines, gst.get("recipient_type"))
-        if not outcome.ok:
-            raise ServiceError(409, f"This GST invoice cannot be printed: {outcome.reason}")
+    # Slice 06A/06B: version 1 keeps the historical rate-based title and is never gated. Version 2 uses the
+    # classified resolver; any unknown future version is refused instead of being rendered with a newer policy.
+    gst_title = None
+    if gst is not None:
+        rules_version = gst.get("rules_version")
+        historical = isinstance(rules_version, int) and not isinstance(rules_version, bool) and rules_version == 1
+        if not historical:
+            outcome = resolve_for_version(lines, gst.get("recipient_type"), rules_version)
+            if not outcome.ok:
+                raise ServiceError(409, f"This GST invoice cannot be printed: {outcome.reason}")
+            gst_title = outcome.title
 
     customer = None
     if bill["customer_id"] is not None:
@@ -224,7 +227,7 @@ def build_invoice(db, bill: dict, copy: str) -> dict:
         if gst["delivery_address"]:
             delivery = {"address": gst["delivery_address"], "state": state_line(gst["delivery_state_code"])}
         walk_in = not gst["recipient_name"]
-        title = outcome.title if new_title_rules else _snapshot_title(gst, lines)
+        title = gst_title if gst_title is not None else _snapshot_title(gst, lines)
         lines = [{**line, "product": f"{line['product']} ({CLASS_WORDS[line['tax_class']]})"}
                  if line.get("tax_class") in CLASS_WORDS else line for line in lines]
     day, clock = _split_date_time(bill["bill_at"])

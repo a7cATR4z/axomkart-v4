@@ -1,4 +1,4 @@
-"""Slice 06A: deterministic GST document titles, version-gated (throwaway databases only)."""
+"""Slice 06A/06B: deterministic GST document titles, exact-version dispatch and checkout preflight."""
 import re
 import sqlite3
 import sys
@@ -179,8 +179,11 @@ def test_resolver_is_deterministic_and_does_not_mutate_saved_lines():
     second = titles.resolve_title(lines, "unregistered")
     assert first == second and first.title == "INVOICE-CUM-BILL OF SUPPLY"
     assert lines == before
-    assert titles.uses_classified_titles(2) is True
-    assert titles.uses_classified_titles(1) is False and titles.uses_classified_titles(None) is False
+    assert titles.resolve_for_version(lines, "unregistered", 2) == first
+    for version in (1, 3, None, True, "2"):
+        result = titles.resolve_for_version(lines, "unregistered", version)
+        assert result.status == "unresolved" and result.code == "unsupported_rules_version"
+        assert "not supported by this application" in result.reason
 
 
 # ---------- rules_version 2: end-to-end titles and refusals ----------
@@ -213,26 +216,82 @@ def test_v2_supported_titles_use_saved_classification_and_recipient_type(shop, v
     ([NULL_ITEM], None, ("no saved tax classification", "never inferred from the GST rate")),
     ([TAX_ITEM, NULL_ITEM], 11, ("no saved tax classification", "Line 2")),
 ])
-def test_v2_unresolved_baskets_gate_the_gst_invoice_only_and_write_nothing(shop, v2, item_ids, customer, phrases):
+def test_v2_unresolved_baskets_are_refused_before_any_writes(shop, v2, item_ids, customer, phrases):
     client, db = shop
     cut_over(db)
-    saved = bill(client, customer=customer, lines=lines_of(*item_ids), key=f"s06a-blocked-{uuid4()}")
-    assert saved["gst"]["rules_version"] == 2
     before = fingerprint(db)
-    for fmt in ("invoice_a5", "invoice_a5_portrait"):
-        response = invoice(client, saved["id"], fmt)
-        assert response.status_code == 409, response.text
-        assert "Cannot print this sale" in response.text
-        for phrase in phrases:
-            assert phrase in response.text, (phrase, response.text)
-    # The existing operational receipt path is unchanged and is not gated by the title resolver.
-    for fmt in ("80mm", "a5"):
-        receipt = invoice(client, saved["id"], fmt)
-        assert receipt.status_code == 200, receipt.text
-        assert "SALES RECEIPT" in receipt.text and "NOT A TAX INVOICE" in receipt.text
-        assert "INVOICE-CUM-BILL OF SUPPLY" not in receipt.text
+    tracked = ("bills", "bill_lines", "bill_gst", "payments", "stock_movements", "journal_entries",
+               "journal_lines", "document_sequences", "idempotency_keys")
+    counts_before = {table: q(db, f"SELECT COUNT(*) FROM {table}")[0][0] for table in tracked}
+    body = {"customer_id": customer, "lines": lines_of(*item_ids)}
+    preview = client.post("/api/bills/preview", json=body)
+    assert preview.status_code == 409, preview.text
+    for phrase in phrases:
+        assert phrase in preview.json()["detail"], (phrase, preview.text)
+
+    key = f"s06b-refused-{uuid4()}"
+    response = client.post("/api/bills",
+                           json={**body, "payments": [{"mode": "cash", "amount": 100000}]},
+                           headers={"Idempotency-Key": key})
+    assert response.status_code == 409, response.text
+    for phrase in phrases:
+        assert phrase in response.json()["detail"], (phrase, response.text)
+    assert "This sale cannot be completed" in response.json()["detail"]
+
+    # Nothing was numbered, stocked, paid, journalised or recorded for idempotency.
     assert fingerprint(db) == before
-    assert q(db, "SELECT status FROM bills WHERE id=?", (saved["id"],)) == [("posted",)]
+    for table in tracked:
+        assert q(db, f"SELECT COUNT(*) FROM {table}")[0][0] == counts_before[table], table
+
+
+def test_v2_refused_basket_posts_after_classification_correction(shop, v2):
+    client, db = shop
+    cut_over(db)
+    key = f"s06b-retry-{uuid4()}"
+    body = {"customer_id": None, "lines": lines_of(NULL_ITEM)}
+    refused = client.post("/api/bills",
+                          json={**body, "payments": [{"mode": "cash", "amount": 100000}]},
+                          headers={"Idempotency-Key": key})
+    assert refused.status_code == 409 and "no saved tax classification" in refused.json()["detail"]
+    assert q(db, "SELECT COUNT(*) FROM document_sequences") == [(0,)]
+    assert q(db, "SELECT COUNT(*) FROM idempotency_keys") == [(0,)]
+
+    run(db, "UPDATE items SET tax_class='nil_rated' WHERE id=?", (NULL_ITEM,))
+    preview = client.post("/api/bills/preview", json=body)
+    assert preview.status_code == 200, preview.text
+    saved_response = client.post("/api/bills", json={
+        **body, "payments": [{"mode": "cash", "amount": preview.json()["net_total"]}]},
+        headers={"Idempotency-Key": key})
+    assert saved_response.status_code == 201, saved_response.text
+    saved = saved_response.json()
+    assert saved["gst"]["rules_version"] == 2
+    assert title_of(invoice(client, saved["id"])) == "BILL OF SUPPLY"
+    assert q(db, "SELECT COUNT(*) FROM document_sequences") == [(1,)]
+    assert q(db, "SELECT COUNT(*) FROM idempotency_keys") == [(1,)]
+
+
+@pytest.mark.parametrize("version, lines, phrase", [
+    (2, [{"tax_class": "non_gst"}], "No final GST document title is approved"),
+    (3, [{"tax_class": "taxable"}], "not supported by this application"),
+])
+def test_print_gate_refuses_unresolved_and_unknown_saved_versions(shop, version, lines, phrase):
+    from app.db.engine import build_engine
+    from app.services import invoice_data
+    from app.services.db import Db
+    from app.services.errors import ServiceError
+
+    _client, db = shop
+    engine = build_engine(f"sqlite:///{db.as_posix()}")
+    try:
+        with engine.connect() as conn:
+            bill = {"status": "posted", "customer_id": None, "lines": lines, "gst": {
+                "rules_version": version, "recipient_type": "unregistered", "shop_name": "Test Shop",
+                "shop_address": "AT Road, Jorhat", "shop_gstin": SHOP}}
+            with pytest.raises(ServiceError) as exc:
+                invoice_data.build_invoice(Db(conn), bill, "duplicate")
+        assert exc.value.status_code == 409 and phrase in exc.value.detail
+    finally:
+        engine.dispose()
 
 
 def test_v2_empty_basket_reaches_a_distinct_invalid_basket_gate(shop):
@@ -305,6 +364,28 @@ def test_v2_title_and_buyer_come_from_saved_snapshot_not_the_current_customer_ma
         assert changed not in second.text
 
 
+def test_v2_reclassification_does_not_change_the_saved_title(shop, v2):
+    client, db = shop
+    cut_over(db)
+    saved = bill(client, lines=lines_of(NIL_ITEM), key="s06a-reclass")
+    line_id = saved["lines"][0]["id"]
+    before = invoice(client, saved["id"])
+    assert before.status_code == 200 and title_of(before) == "BILL OF SUPPLY"
+
+    reclassified = client.post("/api/gst/reclassifications", json={
+        "bill_line_ids": [line_id], "new_class": "non_gst", "reason": "Owner-approved reporting correction",
+        "confirm": True})
+    assert reclassified.status_code == 200, reclassified.text
+    assert reclassified.json()["saved"] is True
+    assert q(db, "SELECT tax_class FROM bill_lines WHERE id=?", (line_id,)) == [("nil_rated",)]
+    assert q(db, "SELECT tax_class FROM gst_effective_line_class WHERE bill_line_id=?", (line_id,)) == [("non_gst",)]
+
+    after = invoice(client, saved["id"])
+    assert after.status_code == 200, after.text
+    assert title_of(after) == "BILL OF SUPPLY"
+    assert title_of(after) == title_of(before)
+
+
 def test_v2_credit_note_title_and_non_tax_receipt_paths_are_unchanged(shop, v2):
     client, db = shop
     cut_over(db)
@@ -321,9 +402,8 @@ def test_v2_credit_note_title_and_non_tax_receipt_paths_are_unchanged(shop, v2):
     assert "INVOICE-CUM-BILL" not in note.text and "TAX INVOICE" not in note.text
     assert "For Test Shop" in note.text and "Authorised Signatory" in note.text
 
-    unresolved = bill(client, lines=lines_of(TAX_ITEM, NON_GST_ITEM), key="s06a-unresolved-receipt")
     for fmt in ("80mm", "a5"):
-        receipt = invoice(client, unresolved["id"], fmt)
+        receipt = invoice(client, saved["id"], fmt)
         assert receipt.status_code == 200
         assert "SALES RECEIPT" in receipt.text and "NOT A TAX INVOICE" in receipt.text
         assert "INVOICE-CUM-BILL OF SUPPLY" not in receipt.text

@@ -8,7 +8,7 @@ import unicodedata
 
 from app.services.errors import ServiceError
 from app.services import c6_support as support
-from app.services import auth, customer_receipts, gst_supply, uqc_map
+from app.services import auth, customer_receipts, gst_document_titles, gst_supply, uqc_map
 from app.services.gst_supply import late_credit_note_warning
 from app.services.gst_states import state_name
 from app.services.ledger import atomic, now_ist, post_journal, require_active_user
@@ -332,6 +332,7 @@ def _price(db, body: dict, at: str) -> dict:
     if gst is not None:
         thresholds = gst_supply.buyer_details_thresholds(lines)
         gst_supply.check_full_details(gst, thresholds["app_capture_paise"])
+        _check_title_readiness(gst, lines)
     return {"gst": gst, "tax_mode": tax_mode, "customer_id": body.get("customer_id"),
             "gross_total": sum(l["gross"] for l in lines),
             "whole_bill_discount_paise": whole_discount, "discount_total": sum(l["discount"] for l in lines),
@@ -343,6 +344,25 @@ def _price(db, body: dict, at: str) -> dict:
 def _line_class(line: dict) -> str | None:
     """A rate above 0 is taxable; a 0% item carries the class from the item master, or None while unresolved."""
     return "taxable" if line["gst_rate_bp"] > 0 else line["item"]["tax_class"]
+
+
+def _check_title_readiness(gst: dict, lines: list[dict]) -> None:
+    """Refuse a version-2 basket that cannot have a final GST title, before the bill is written.
+
+    Version 1 is the historical snapshot path and stays ungated. Any other version uses the exact
+    dispatcher, so an unknown future version is refused rather than printed under the wrong policy.
+    """
+    rules_version = gst.get("rules_version")
+    historical = isinstance(rules_version, int) and not isinstance(rules_version, bool) and rules_version == 1
+    if historical:
+        return
+    outcome = gst_document_titles.resolve_for_version(
+        [{"tax_class": _line_class(line)} for line in lines],
+        gst.get("recipient_type"),
+        rules_version,
+    )
+    if not outcome.ok:
+        raise ServiceError(409, f"This sale cannot be completed: {outcome.reason}")
 
 
 def _discount_exceeds_limit(priced: dict, limit: int) -> bool:
