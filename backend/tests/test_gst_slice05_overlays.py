@@ -18,6 +18,7 @@ import pytest
 from test_gst_workings import PERIOD, PERIOD_KEY, REPORT, TODAY, db_rows, gst_env  # noqa: F401
 from test_gst_supply import AS, MH, SHOP, gstin
 from app.services import billing, sales_returns
+from app.services.gst_export import B2CL_THRESHOLD_PAISE
 
 ATTESTATIONS = {
     "no_reverse_charge_supplies": True,
@@ -689,3 +690,69 @@ def test_unresolved_mixed_and_zero_return_cases_keep_clear_blockers(gst_env, mon
         assert zero_return["invoice_no"] == zero_sale["invoice_no"]
         assert zero_return["category"] == "not_yet_mapped"
         assert "return of a 0% line" in zero_return["message"]
+
+
+def test_snapshot_gstin_takes_precedence_when_customer_master_is_cleared(gst_env, monkeypatch):
+    client, db_path = gst_env
+    with client.acting_as(1):
+        setup_shop(db_path)
+        set_uqc_map(db_path, "kg", "0000-01-01", "KGS")
+        item_id = create_item(client, sku="S05-SNAPSHOT-GSTIN", unit="Kg",
+                              sell_price=10500, gst_rate_bp=500, hsn="1702")
+        customer_id = create_customer(client, name="Snapshot GSTIN Buyer",
+                                      gstin_value=AS, address="1 Snapshot Road")
+        post_opening(client, as_of=prev_day(20),
+                     lines=[{"item_id": item_id, "qty_milli": 5000, "unit_cost": 0}])
+        post_sale(client, monkeypatch, lines=[{"item_id": item_id, "qty_milli": 1000}],
+                  customer_id=customer_id, business_day=day(3))
+
+        report_before = get_workings(client)
+        assert report_before["outward"]["b2b"] == [{
+            "gst_rate_bp": 500, "taxable_paise": 10000, "cgst_paise": 250,
+            "sgst_paise": 250, "igst_paise": 0, "document_count": 1}]
+        assert report_before["outward"]["b2c"] == []
+        assert report_before["outward"]["gstin_exception"] == []
+
+        run(db_path, "UPDATE customers SET gstin='' WHERE id=?", (customer_id,))
+
+        report_after = get_workings(client)
+        assert without_generated_at(report_after) == without_generated_at(report_before)
+        assert report_after["outward"]["b2b"] == report_before["outward"]["b2b"]
+        assert report_after["outward"]["b2c"] == []
+        assert report_after["outward"]["gstin_exception"] == []
+
+
+def test_pure_zero_interstate_unregistered_above_b2cl_threshold_is_blocked(gst_env, monkeypatch):
+    client, db_path = gst_env
+    with client.acting_as(1):
+        setup_shop(db_path)
+        set_uqc_map(db_path, "kg", "0000-01-01", "KGS")
+        expected_net_total_paise = B2CL_THRESHOLD_PAISE + 100
+        item_id = create_item(client, sku="S05-PURE-ZERO-B2CL", unit="Kg",
+                              sell_price=expected_net_total_paise // 10,
+                              gst_rate_bp=0, hsn="1702",
+                              tax_class="exempt")
+        post_opening(client, as_of=prev_day(20),
+                     lines=[{"item_id": item_id, "qty_milli": 50000, "unit_cost": 0}])
+        sale = post_sale(client, monkeypatch,
+                         lines=[{"item_id": item_id, "qty_milli": 10000}],
+                         business_day=day(3))
+        assert sale["net_total"] == expected_net_total_paise
+
+        # Throw-away test database: snapshot immutability is bypassed to construct
+        # an interstate place of supply that the bill API has no exposed test input for.
+        run(db_path, "DROP TRIGGER IF EXISTS bill_gst_no_update")
+        run(db_path,
+            "UPDATE bill_gst SET supply_type='inter', pos_state_code='27', "
+            "recipient_state_code=NULL WHERE bill_id=?",
+            (sale["id"],))
+
+        result = preview_draft(client)
+        assert result["ready_to_download"] is False
+        assert result["payload"] is None
+        blocker = next(b for b in result["blockers"]
+                       if b["code"] == "pure_zero_above_b2cl_threshold")
+        assert blocker["category"] == "not_yet_mapped"
+        assert blocker["correction"]["type"] == "none"
+        assert blocker["invoice_no"] == sale["invoice_no"]
+        assert blocker["current_value"]["net_total_paise"] == expected_net_total_paise
