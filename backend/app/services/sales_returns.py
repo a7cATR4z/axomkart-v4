@@ -326,7 +326,7 @@ def void_bill(db, bill_id: int, body: dict, idempotency_key: str | None) -> tupl
 def record_external_refund_note(db, body: dict, idempotency_key: str | None) -> tuple[dict, bool]:
     """D14: a refund on a bill with an Other payment is made outside the app; this only records that it happened.
 
-    One audit row (no return, journal, stock or payment change). The notes for a bill together cannot exceed its net total.
+    One audit row (no return, journal, stock or payment change). Notes plus in-app returns for a bill cannot exceed what was paid on it (net total less credit_due).
     """
     key = support.require_key(idempotency_key)
     digest = support.request_hash(body)
@@ -343,8 +343,12 @@ def record_external_refund_note(db, body: dict, idempotency_key: str | None) -> 
                                     "refund other bills through a sales return")
         recorded = db.one("SELECT COALESCE(SUM(amount), 0) AS amount FROM audit_log "
                           "WHERE action = 'external_refund_note' AND reference = :r", {"r": bill["invoice_no"]})["amount"]
-        if recorded + body["amount"] > bill["net_total"]:
-            raise ServiceError(422, "External refund notes for this bill cannot add up to more than its net total")
+        returned = db.one("SELECT COALESCE(SUM(refund_amount), 0) AS amount FROM sales_returns "
+                          "WHERE bill_id = :b AND status = 'posted'", {"b": bill_id})["amount"]
+        paid = bill["net_total"] - bill["credit_due"]                    # what was actually paid at the counter
+        if recorded + returned + body["amount"] > paid:
+            raise ServiceError(422, "External refund notes plus returns already made in the app cannot add up to more than "
+                                    "what was paid on this bill")
         document = {"bill_id": bill_id, "invoice_no": bill["invoice_no"], "amount": body["amount"], "reason": body["reason"],
                     "reference": body["reference"], "recorded_by": body["user_id"], "recorded_at": now_ist()}
         support.finish(db, key=key, endpoint=EXTERNAL_REFUND_NOTE_ENDPOINT, digest=digest, user_id=body["user_id"],
