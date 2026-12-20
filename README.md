@@ -405,15 +405,13 @@ through `POST /api/gst/reclassifications` (there is no screen for it yet); the p
 SEZ buyers, exports, reverse charge and bill-to/ship-to sales are not supported and must not be billed here.
 
 
-## Frontend preview (conceptual mockups)
+## Frontend screenshots
 
-These illustrations are **conceptual mockups**, not screenshots from a running installation. They use synthetic example values and are intended to give visitors a quick visual sense of the frontend. See [mockup notes](docs/mockups/README.md).
+The following screenshots were supplied from the AxomKart V4 application. They show the actual frontend screens, not redesigned concepts. The sample workspace contains smoke-test/demo data; values are illustrative and should not be treated as live business records.
 
-| Sales & billing | Stock overview |
-|---|---|
-| ![Conceptual sales and billing mockup](docs/mockups/sales-billing.svg) | ![Conceptual stock overview mockup](docs/mockups/stock-overview.svg) |
+![AxomKart V4 — Sales, Purchases, Day close, Stock and Receipts](docs/mockups/axomkart-v4-screens.webp)
 
-Actual application screenshots should be captured from a dedicated synthetic-data environment before being presented as real product screenshots.
+Individual screens: [Sales & billing](docs/mockups/sales-billing.webp) · [Purchases](docs/mockups/purchases.webp) · [Day close](docs/mockups/day-close.webp) · [Stock & expiry](docs/mockups/stock-expiry.webp) · [Receipts & khata](docs/mockups/receipts-khata.webp)
 
 ## Licensing and contribution
 

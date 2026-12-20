@@ -1,5 +1,5 @@
-# Frontend showcase assets
+# AxomKart V4 frontend screenshots
 
-The SVG files in this directory are **conceptual UI mockups**, not screenshots captured from a running AxomKart installation. They are based on the current frontend's navigation, visual tokens, and screen structure, and use illustrative synthetic data only.
+These images were supplied by the project owner from the AxomKart V4 application. They are actual application screenshots, not conceptual mockups or AI-generated redesigns. The displayed workspace uses smoke-test/demo data. Review images before publication to ensure no real customer, supplier, employee, credential, or confidential business information is visible.
 
-For accurate release screenshots, run the application against a dedicated synthetic-data database and capture the real screens. Never publish live shop, customer, supplier, employee, credential, or financial data.
+The README also includes a combined overview image for convenient browsing.
