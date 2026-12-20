@@ -17,8 +17,8 @@ CREATE_RETURN_ENDPOINT = "POST /api/returns"
 VOID_ENDPOINT = "POST /api/bills/{bill_id}/void"
 EXTERNAL_REFUND_NOTE_ENDPOINT = "POST /api/returns/external-refund-note"
 OTHER_PAYMENT_REFUND_MESSAGE = (
-    "Cash, UPI and card refunds are not available for a bill with an Other payment, because Other money is not cash, UPI "
-    "or card money received. Refund it outside the app and record it with an external refund note")
+    "Cash, UPI, card and credit-adjustment refunds are not available for a bill with an Other payment, because Other money "
+    "is not cash, UPI or card money received. Handle it outside the app and record it with an external refund note")
 
 
 def get_return(db, return_id: int) -> dict:
@@ -95,12 +95,12 @@ def _has_other_payment(db, bill_id: int) -> bool:
 
 
 def _check_refund_mode(db, bill: dict, refund_mode: str) -> None:
+    if _has_other_payment(db, bill["id"]):            # D14: Other is not money received, so no automated refund or credit
+        raise ServiceError(409, OTHER_PAYMENT_REFUND_MESSAGE)
     if refund_mode == "credit_adjust":
         if bill["customer_id"] is None:
             raise ServiceError(400, "credit_adjust needs a bill with a customer")
         return
-    if _has_other_payment(db, bill["id"]):            # D14: Other is not cash, UPI or card money received
-        raise ServiceError(409, OTHER_PAYMENT_REFUND_MESSAGE)
     applied = db.one(
         "SELECT COALESCE(SUM(effective), 0) AS amount FROM sales_return_credit_application "
         "WHERE bill_id = :b AND effective > 0", {"b": bill["id"]})
