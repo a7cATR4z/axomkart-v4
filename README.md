@@ -411,7 +411,7 @@ The following screenshots were supplied from the AxomKart V4 application. They s
 
 ![AxomKart V4 — Sales, Purchases, Day close, Stock and Receipts](docs/mockups/axomkart-v4-screens.webp)
 
-Individual screens: [Sales & billing](docs/mockups/sales-billing.webp) · [Purchases](docs/mockups/purchases.webp) · [Day close](docs/mockups/day-close.webp) · [Stock & expiry](docs/mockups/stock-expiry.webp) · [Receipts & khata](docs/mockups/receipts-khata.webp)
+The combined preview contains the five supplied screens: Sales & billing, Purchases, Day close, Stock & expiry, and Receipts & khata.
 
 ## Licensing and contribution
 
