@@ -409,7 +409,7 @@ SEZ buyers, exports, reverse charge and bill-to/ship-to sales are not supported 
 
 The following screenshots were supplied from the AxomKart V4 application. They show the actual frontend screens, not redesigned concepts. The sample workspace contains smoke-test/demo data; values are illustrative and should not be treated as live business records.
 
-![AxomKart V4 — Sales, Purchases, Day close, Stock and Receipts](docs/mockups/axomkart-v4-screens.webp)
+![AxomKart V4 — Sales, Purchases, Day close, Stock and Receipts](https://raw.githubusercontent.com/a7cATR4z/axomkart-v4/docs/product-showcase-dual-licensing/docs/mockups/axomkart-v4-screens.webp)
 
 The combined preview contains the five supplied screens: Sales & billing, Purchases, Day close, Stock & expiry, and Receipts & khata.
 
