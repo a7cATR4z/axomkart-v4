@@ -15,6 +15,10 @@ RETURN_COLUMNS = ("id, return_no, return_at, bill_id, customer_id, refund_mode, 
 LINE_COLUMNS = "id, return_id, bill_line_id, item_id, qty_milli, taxable, cgst, sgst, igst, cogs"
 CREATE_RETURN_ENDPOINT = "POST /api/returns"
 VOID_ENDPOINT = "POST /api/bills/{bill_id}/void"
+EXTERNAL_REFUND_NOTE_ENDPOINT = "POST /api/returns/external-refund-note"
+OTHER_PAYMENT_REFUND_MESSAGE = (
+    "Cash, UPI and card refunds are not available for a bill with an Other payment, because Other money is not cash, UPI "
+    "or card money received. Refund it outside the app and record it with an external refund note")
 
 
 def get_return(db, return_id: int) -> dict:
@@ -86,11 +90,17 @@ def _verify_approver(db, user_id: int, approved_by: int | None, approver_pin: st
     return auth.verify_approver_in_transaction(db, approver_id=approved_by, pin=approver_pin)
 
 
+def _has_other_payment(db, bill_id: int) -> bool:
+    return db.one("SELECT 1 AS found FROM payments WHERE bill_id = :b AND mode = 'other' LIMIT 1", {"b": bill_id}) is not None
+
+
 def _check_refund_mode(db, bill: dict, refund_mode: str) -> None:
     if refund_mode == "credit_adjust":
         if bill["customer_id"] is None:
             raise ServiceError(400, "credit_adjust needs a bill with a customer")
         return
+    if _has_other_payment(db, bill["id"]):            # D14: Other is not cash, UPI or card money received
+        raise ServiceError(409, OTHER_PAYMENT_REFUND_MESSAGE)
     applied = db.one(
         "SELECT COALESCE(SUM(effective), 0) AS amount FROM sales_return_credit_application "
         "WHERE bill_id = :b AND effective > 0", {"b": bill["id"]})
@@ -310,4 +320,33 @@ def void_bill(db, bill_id: int, body: dict, idempotency_key: str | None) -> tupl
                            amount=document["amount_reversed"])
     if refusal is not None:
         raise ServiceError(*refusal)
+    return document, False
+
+
+def record_external_refund_note(db, body: dict, idempotency_key: str | None) -> tuple[dict, bool]:
+    """D14: a refund on a bill with an Other payment is made outside the app; this only records that it happened.
+
+    One audit row (no return, journal, stock or payment change). The notes for a bill together cannot exceed its net total.
+    """
+    key = support.require_key(idempotency_key)
+    digest = support.request_hash(body)
+    bill_id = body["bill_id"]
+    document = None
+    with atomic(db, immediate=True):
+        support.require_role(db, body["user_id"], ("owner", "manager"), "Recording user")
+        prior = support.replay(db, key, EXTERNAL_REFUND_NOTE_ENDPOINT, digest)
+        if prior is not None:
+            return prior, True
+        bill = _get_bill(db, bill_id)
+        if not _has_other_payment(db, bill_id):
+            raise ServiceError(409, "An external refund note is only for a bill with an Other payment; "
+                                    "refund other bills through a sales return")
+        recorded = db.one("SELECT COALESCE(SUM(amount), 0) AS amount FROM audit_log "
+                          "WHERE action = 'external_refund_note' AND reference = :r", {"r": bill["invoice_no"]})["amount"]
+        if recorded + body["amount"] > bill["net_total"]:
+            raise ServiceError(422, "External refund notes for this bill cannot add up to more than its net total")
+        document = {"bill_id": bill_id, "invoice_no": bill["invoice_no"], "amount": body["amount"], "reason": body["reason"],
+                    "reference": body["reference"], "recorded_by": body["user_id"], "recorded_at": now_ist()}
+        support.finish(db, key=key, endpoint=EXTERNAL_REFUND_NOTE_ENDPOINT, digest=digest, user_id=body["user_id"],
+                       action="external_refund_note", reference=bill["invoice_no"], document=document, amount=body["amount"])
     return document, False

@@ -39,6 +39,14 @@ class VoidIn(BaseModel):
     reason: str = Field(min_length=1)
 
 
+class ExternalRefundNoteIn(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    bill_id: StrictInt = Field(gt=0)
+    amount: StrictInt = Field(gt=0, le=100_000_000_000)           # paise refunded outside the app
+    reason: str = Field(min_length=1, max_length=200)
+    reference: str = Field(min_length=1, max_length=100)          # e.g. the cheque or transfer reference of the refund
+
+
 @router.post("/returns/preview")
 def preview_return(body: ReturnIn, user: Principal = Depends(require_user), db=Depends(get_db)):
     data = body.model_dump(mode="json")
@@ -53,6 +61,19 @@ def create_return(body: ReturnIn, response: Response, idempotency_key: str | Non
     data = body.model_dump(mode="json")
     data["cashier_id"] = user.id
     document, replayed = sales_returns.create_return(db, data, idempotency_key)
+    if replayed:
+        response.status_code = 200
+        response.headers["Idempotent-Replay"] = "true"
+    return document
+
+
+@router.post("/returns/external-refund-note", status_code=201)
+def record_external_refund_note(body: ExternalRefundNoteIn, response: Response,
+                                idempotency_key: str | None = Header(default=None),
+                                user: Principal = Depends(require_user), db=Depends(get_db)):
+    data = body.model_dump(mode="json")
+    data["user_id"] = user.id
+    document, replayed = sales_returns.record_external_refund_note(db, data, idempotency_key)
     if replayed:
         response.status_code = 200
         response.headers["Idempotent-Replay"] = "true"
