@@ -81,8 +81,10 @@ def buy(client):
     assert client.post(f"/api/purchases/{pid}/post", json={"user_id": 1}).status_code == 200
 
 
-def sale(client, payments, units=1):
+def sale(client, payments, units=1, customer_id=None):
     body = {"cashier_id": 2, "lines": [{"item_id": 3, "qty_milli": units * 1000}], "payments": payments}
+    if customer_id is not None:
+        body["customer_id"] = customer_id
     response = client.post("/api/bills", json=body, headers={"Idempotency-Key": f"d14-sale-{uuid4()}"})
     assert response.status_code == 201, response.text
     return response.json()
@@ -306,6 +308,79 @@ def test_notes_for_one_bill_cannot_add_up_to_more_than_its_net_total(env):
     assert post_note(client, bill, amount=7001).status_code == 422
     assert snapshot(db_path) == before
     assert post_note(client, bill, amount=7000).status_code == 201
+
+
+def seed_posted_return(db_path, bill, refund_amount):
+    """A return already posted on the bill (for example from before D14), made directly so the test does not depend on
+    which refund modes the app currently allows for Other bills."""
+    taxable = refund_amount * 20952 // 22000
+    cgst = (refund_amount - taxable) // 2
+    sgst = refund_amount - taxable - cgst
+    con = sqlite3.connect(db_path)
+    try:
+        return_id = con.execute(
+            "INSERT INTO sales_returns(return_no,return_at,bill_id,refund_mode,refund_amount,taxable,cgst,sgst,cashier_id,status) "
+            "VALUES ('SR-LEGACY-1','2026-11-02 10:00:00',?,'cash',?,?,?,?,2,'open')",
+            (bill["id"], refund_amount, taxable, cgst, sgst)).lastrowid
+        con.execute(
+            "INSERT INTO sales_return_lines(return_id,bill_line_id,item_id,qty_milli,taxable,cgst,sgst) VALUES (?,?,3,?,?,?,?)",
+            (return_id, bill["lines"][0]["id"], max(1, refund_amount * 1000 // UNIT), taxable, cgst, sgst))
+        con.execute("UPDATE sales_returns SET status='posted' WHERE return_no='SR-LEGACY-1'")
+        con.commit()
+    finally:
+        con.close()
+
+
+def test_note_cannot_exceed_what_is_left_after_returns_already_made_in_the_app(env):
+    client, db_path = env
+    bill = other_bill(client)
+    seed_posted_return(db_path, bill, 12000)
+    before = snapshot(db_path)
+    assert post_note(client, bill, amount=10001).status_code == 422
+    assert snapshot(db_path) == before
+    assert post_note(client, bill, amount=10000).status_code == 201
+
+
+def test_note_is_refused_on_a_bill_that_is_already_fully_returned(env):
+    client, db_path = env
+    bill = other_bill(client)
+    seed_posted_return(db_path, bill, UNIT)
+    before = snapshot(db_path)
+    assert post_note(client, bill, amount=1).status_code == 422
+    assert snapshot(db_path) == before
+
+
+def test_note_cap_is_what_was_paid_not_the_net_total_when_part_of_the_bill_is_on_credit(env):
+    client, db_path = env
+    bill = sale(client, [{"mode": "other", "amount": 10000, "ref": "CHQ-0003"}, {"mode": "credit", "amount": UNIT - 10000}],
+                units=1, customer_id=1)
+    assert bill["credit_due"] == UNIT - 10000
+    assert post_note(client, bill, amount=UNIT).status_code == 422
+    assert post_note(client, bill, amount=10001).status_code == 422
+    assert post_note(client, bill, amount=10000).status_code == 201
+
+
+def test_note_with_an_unknown_field_is_rejected_with_no_writes(env):
+    client, db_path = env
+    bill = other_bill(client)
+    before = snapshot(db_path)
+    assert post_note(client, bill, status="CLEARED").status_code == 422
+    assert snapshot(db_path) == before
+
+
+def test_audit_row_holds_the_recorded_user_bill_amount_reason_and_reference(env):
+    import json
+
+    client, db_path = env
+    bill = other_bill(client)
+    assert post_note(client, bill, user_id=4, amount=5000, reason="Cheque handed back", reference="CHQ-9").status_code == 201
+    rows = q(db_path, "SELECT user_id, reference, amount, details FROM audit_log WHERE action = 'external_refund_note'")
+    assert len(rows) == 1
+    user_id, reference, amount, details = rows[0]
+    assert (user_id, reference, amount) == (4, bill["invoice_no"], 5000)
+    details = json.loads(details)
+    assert details["bill_id"] == bill["id"] and details["amount"] == 5000
+    assert details["reason"] == "Cheque handed back" and details["reference"] == "CHQ-9" and details["recorded_by"] == 4
 
 
 def test_note_is_only_for_bills_that_have_an_other_payment(env):
