@@ -403,3 +403,23 @@ That step is written once and cannot be undone. Do not run it until the release 
 stays disabled and there is no portal JSON export. An unresolved 0% line on a saved bill is classified by an owner or manager
 through `POST /api/gst/reclassifications` (there is no screen for it yet); the pending list is on the GST workings screen.
 SEZ buyers, exports, reverse charge and bill-to/ship-to sales are not supported and must not be billed here.
+
+
+## Frontend preview (conceptual mockups)
+
+These illustrations are **conceptual mockups**, not screenshots from a running installation. They use synthetic example values and are intended to give visitors a quick visual sense of the frontend. See [mockup notes](docs/mockups/README.md).
+
+| Sales & billing | Stock overview |
+|---|---|
+| ![Conceptual sales and billing mockup](docs/mockups/sales-billing.svg) | ![Conceptual stock overview mockup](docs/mockups/stock-overview.svg) |
+
+Actual application screenshots should be captured from a dedicated synthetic-data environment before being presented as real product screenshots.
+
+## Licensing and contribution
+
+- [Contributor guidance](CONTRIBUTING.md)
+- [Contributor License Agreement draft](CLA.md) — proposed draft; legal review and formal adoption required.
+- [Commercial licensing framework](COMMERCIAL-LICENSING.md) — discussion draft, subject to rights and dependency review.
+- [Trademark guidance](TRADEMARKS.md) — does not assert registration or ownership.
+
+The repository's existing [AGPL-3.0 licence](LICENSE) is unchanged by these draft documents. The presence of a CLA draft does not itself grant the project rights to commercially relicense contributions.
