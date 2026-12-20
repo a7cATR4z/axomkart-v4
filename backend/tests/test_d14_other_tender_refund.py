@@ -27,6 +27,7 @@ INSERT INTO items(id,sku,name,unit,sell_price,cost_price,gst_rate_bp) VALUES (3,
 """
 UNIT = 22000
 MODES = ("cash", "upi", "card")
+ALL_MODES = MODES + ("credit_adjust",)          # credit_adjust is refused on Other bills too (owner decision F1/N1)
 TABLES = ("bills", "bill_lines", "payments", "sales_returns", "sales_return_lines", "stock_movements", "journal_entries",
           "journal_lines", "document_sequences", "idempotency_keys", "audit_log", "bill_voids")
 
@@ -91,11 +92,12 @@ def sale(client, payments, units=1, customer_id=None):
 
 
 def other_bill(client):
-    return sale(client, [{"mode": "other", "amount": UNIT, "ref": "CHQ-0001"}])
+    return sale(client, [{"mode": "other", "amount": UNIT, "ref": "CHQ-0001"}], customer_id=1)
 
 
 def split_bill(client):
-    return sale(client, [{"mode": "upi", "amount": 10000}, {"mode": "other", "amount": UNIT - 10000, "ref": "CHQ-0002"}])
+    return sale(client, [{"mode": "upi", "amount": 10000}, {"mode": "other", "amount": UNIT - 10000, "ref": "CHQ-0002"}],
+                customer_id=1)
 
 
 def return_body(bill, mode, units=1):
@@ -121,7 +123,7 @@ def assert_refused(response):
 
 # ---------- refused: bills with an other payment ----------
 
-@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("mode", ALL_MODES)
 def test_full_other_bill_refuses_automated_return_with_no_writes(env, mode):
     client, db_path = env
     bill = other_bill(client)
@@ -130,7 +132,7 @@ def test_full_other_bill_refuses_automated_return_with_no_writes(env, mode):
     assert snapshot(db_path) == before
 
 
-@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("mode", ALL_MODES)
 def test_split_upi_plus_other_bill_refuses_automated_return_with_no_writes(env, mode):
     client, db_path = env
     bill = split_bill(client)
@@ -139,7 +141,7 @@ def test_split_upi_plus_other_bill_refuses_automated_return_with_no_writes(env, 
     assert snapshot(db_path) == before
 
 
-@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("mode", ALL_MODES)
 def test_return_preview_is_refused_too(env, mode):
     client, db_path = env
     bill = other_bill(client)
@@ -149,7 +151,7 @@ def test_return_preview_is_refused_too(env, mode):
     assert snapshot(db_path) == before
 
 
-@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("mode", ALL_MODES)
 def test_void_of_an_other_bill_is_refused_with_no_writes(env, mode):
     client, db_path = env
     bill = split_bill(client)
@@ -176,6 +178,30 @@ def seed_legacy_other_bill(db_path):
         return {"id": bill_id, "lines": [{"id": line_id}]}
     finally:
         con.close()
+
+
+def test_note_first_then_credit_adjust_is_refused_so_the_customer_is_not_paid_twice(env):
+    client, db_path = env
+    bill = other_bill(client)
+    assert post_note(client, bill, amount=UNIT).status_code == 201
+    before = snapshot(db_path)
+    assert_refused(post_return(client, bill, "credit_adjust"))
+    assert_refused(post_void(client, bill, "credit_adjust"))
+    assert snapshot(db_path) == before
+
+
+def test_credit_adjust_on_an_other_bill_with_no_customer_is_refused_by_d14(env):
+    client, db_path = env
+    bill = sale(client, [{"mode": "other", "amount": UNIT, "ref": "CHQ-0004"}])
+    before = snapshot(db_path)
+    assert_refused(post_return(client, bill, "credit_adjust"))
+    assert snapshot(db_path) == before
+
+
+def test_credit_adjust_on_a_pure_cash_bill_with_a_customer_is_unaffected(env):
+    client, _ = env
+    bill = sale(client, [{"mode": "cash", "amount": UNIT}], customer_id=1)
+    assert post_return(client, bill, "credit_adjust").status_code == 201
 
 
 def test_legacy_other_bill_without_a_reference_is_refused_too(env):
