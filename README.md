@@ -403,3 +403,21 @@ That step is written once and cannot be undone. Do not run it until the release 
 stays disabled and there is no portal JSON export. An unresolved 0% line on a saved bill is classified by an owner or manager
 through `POST /api/gst/reclassifications` (there is no screen for it yet); the pending list is on the GST workings screen.
 SEZ buyers, exports, reverse charge and bill-to/ship-to sales are not supported and must not be billed here.
+
+
+## Frontend screenshots
+
+The following screenshots were supplied from the AxomKart V4 application. They show the actual frontend screens, not redesigned concepts. The sample workspace contains smoke-test/demo data; values are illustrative and should not be treated as live business records.
+
+![AxomKart V4 — Sales, Purchases, Day close, Stock and Receipts](https://raw.githubusercontent.com/a7cATR4z/axomkart-v4/docs/product-showcase-dual-licensing/docs/mockups/axomkart-v4-screens.webp)
+
+The combined preview contains the five supplied screens: Sales & billing, Purchases, Day close, Stock & expiry, and Receipts & khata.
+
+## Licensing and contribution
+
+- [Contributor guidance](CONTRIBUTING.md)
+- [Contributor License Agreement draft](CLA.md) — proposed draft; legal review and formal adoption required.
+- [Commercial licensing framework](COMMERCIAL-LICENSING.md) — discussion draft, subject to rights and dependency review.
+- [Trademark guidance](TRADEMARKS.md) — does not assert registration or ownership.
+
+The repository's existing [AGPL-3.0 licence](LICENSE) is unchanged by these draft documents. The presence of a CLA draft does not itself grant the project rights to commercially relicense contributions.
